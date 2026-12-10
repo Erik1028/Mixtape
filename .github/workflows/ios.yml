@@ -1,0 +1,182 @@
+# Builds Mixtape for iPhone as an UNSIGNED .ipa for LiveContainer (it signs on install), and, in the
+# simulator job, fills the app with a small invented library (ios/tools/make_test_music.py: synthesised
+# songs, AAC + FLAC + an untagged WAV, with covers) and screenshots every screen in both looks --
+# real import code, real playback, real Liquid Glass on the iOS 26 simulator.
+# Runs only when the iOS sources change (or by hand), so the Windows app is unaffected.
+name: iOS app (.ipa)
+
+on:
+  push:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 26 (Liquid Glass SDK)
+        run: |
+          XC=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+
+      - name: Build (unsigned)
+        run: |
+          set +e
+          xcodebuild -project ios/Mixtape.xcodeproj -scheme Mixtape -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build > build.log 2>&1
+          rc=$?
+          echo "---- errors ----"
+          grep -E "error:" build.log | sort -u | head -80
+          echo "---- errors in context ----"
+          grep -B2 -A6 "error:" build.log | head -200
+          echo "---- tail ----"
+          tail -25 build.log
+          exit $rc
+
+      - name: Package Mixtape.ipa
+        run: |
+          APP=build/Build/Products/Release-iphoneos/Mixtape.app
+          test -d "$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry Mixtape.ipa Payload
+          ls -la Mixtape.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mixtape-ipa
+          path: Mixtape.ipa
+
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Select Xcode 26
+        run: |
+          XC=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XC"
+
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+
+      - name: Build for the simulator
+        run: |
+          set +e
+          xcodebuild -project ios/Mixtape.xcodeproj -scheme Mixtape -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO build > sim-build.log 2>&1
+          rc=$?
+          grep -E "error:" sim-build.log | sort -u | head -60
+          grep -B2 -A6 "error:" sim-build.log | head -200
+          tail -5 sim-build.log
+          exit $rc
+
+      - name: Make the test music
+        run: |
+          pip install pillow mutagen
+          python ios/tools/make_test_music.py testmusic
+
+      - name: Boot an iPhone simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python ios/tools/pick_sim.py)
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 \
+            --wifiBars 3 --cellularBars 4 || true
+
+      - name: Screenshots of every screen
+        run: |
+          APP=$(ls -d build-sim/Build/Products/*-iphonesimulator/Mixtape.app | head -1)
+          xcrun simctl install "$UDID" "$APP"
+          mkdir -p shots
+          shot() {
+            name=$1; wait=$2; shift 2
+            xcrun simctl launch --terminate-running-process "$UDID" mixtape.phone.app "$@"
+            sleep "$wait"
+            xcrun simctl io "$UDID" screenshot "shots/$name.png"
+          }
+          MODERN="-mixLook glass -mixSeedPlaylist 1"
+          PLAYING="-mixPlay 1 -mixSpectrumDemo 1"
+
+          # an empty library first, then the songs go where the Files app would put them
+          shot 01-empty 7 -mixLook glass -mixScreen songs
+          xcrun simctl terminate "$UDID" mixtape.phone.app || true
+          DATA=$(xcrun simctl get_app_container "$UDID" mixtape.phone.app data)
+          mkdir -p "$DATA/Documents/Music"
+          cp testmusic/* "$DATA/Documents/Music/"
+          ls -la "$DATA/Documents/Music"
+
+          # the first launch imports everything (and makes the playlists "Road Trip" and "Late Night")
+          shot 02-songs 14 $MODERN -mixScreen songs
+          shot 03-albums 8 $MODERN -mixScreen albums
+          shot 04-album 8 $MODERN -mixScreen album
+          shot 05-artists 8 $MODERN -mixScreen artists
+          shot 06-artist 8 $MODERN -mixScreen artist
+          shot 07-playlists 8 $MODERN -mixScreen playlists
+          shot 08-playlist 8 $MODERN -mixScreen playlist
+          shot 09-search 8 $MODERN -mixScreen search
+          shot 10-nowplaying 9 $MODERN $PLAYING -mixScreen nowplaying
+          shot 11-queue 9 $MODERN $PLAYING -mixScreen queue
+          shot 12-eq 9 $MODERN $PLAYING -mixScreen eq
+          shot 13-settings 8 $MODERN -mixScreen settings
+
+          RETRO="-mixLook retro $PLAYING"
+          shot 14-retro-songs 9 $RETRO -mixScreen songs
+          shot 15-retro-albums 8 $RETRO -mixScreen albums
+          shot 16-retro-album 8 $RETRO -mixScreen album
+          shot 17-retro-playlists 8 $RETRO -mixScreen playlists
+          shot 18-retro-playlist 8 $RETRO -mixScreen playlist
+          shot 19-retro-eq 9 $RETRO -mixScreen eq
+          ls -la shots
+
+      - name: Collect the library file and the app log
+        if: always()
+        run: |
+          if [ -n "$UDID" ]; then
+            DATA=$(xcrun simctl get_app_container "$UDID" mixtape.phone.app data 2>/dev/null || true)
+            if [ -n "$DATA" ]; then
+              cp "$DATA/Library/Application Support/Mixtape/library.json" library.json || true
+              ls -laR "$DATA/Documents" || true
+            fi
+            xcrun simctl spawn "$UDID" log show --last 10m --predicate 'process == "Mixtape"' --style compact \
+              > app.log || true
+          fi
+          touch app.log
+
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-screenshots
+          path: |
+            shots
+            app.log
+            library.json
+            sim-build.log

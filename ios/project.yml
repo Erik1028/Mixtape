@@ -1,0 +1,72 @@
+# XcodeGen spec for Mixtape for iPhone. The GitHub Actions workflow (.github/workflows/ios.yml) runs
+# `xcodegen generate` on a macOS runner and builds an unsigned .ipa; LiveContainer signs it on install.
+name: Mixtape
+options:
+  bundleIdPrefix: mixtape.phone
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+
+targets:
+  Mixtape:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: Mixtape
+    scheme: {}
+    info:
+      path: Mixtape/Info.plist
+      properties:
+        CFBundleDisplayName: Mixtape
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        CFBundleIconName: AppIcon
+        LSRequiresIPhoneOS: true
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIStatusBarStyle: UIStatusBarStyleLightContent
+        UIViewControllerBasedStatusBarAppearance: true
+        ITSAppUsesNonExemptEncryption: false
+        # keeps playing with the screen locked / the app in the background (lock-screen controls)
+        UIBackgroundModes:
+          - audio
+        # Documents (Documents/Music) shows in the Files app and over USB: songs dropped there are imported
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        # "Open in Mixtape" / Share > Mixtape for audio files
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Audio
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.audio
+              - public.mp3
+              - public.mpeg-4-audio
+              - org.xiph.flac
+              - com.microsoft.waveform-audio
+              - public.aiff-audio
+    settings:
+      base:
+        PRODUCT_NAME: Mixtape
+        PRODUCT_BUNDLE_IDENTIFIER: mixtape.phone.app
+        TARGETED_DEVICE_FAMILY: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_VERSION: "5.0"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        ENABLE_BITCODE: NO
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""

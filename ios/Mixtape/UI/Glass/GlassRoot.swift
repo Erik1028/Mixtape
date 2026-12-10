@@ -1,0 +1,196 @@
+import SwiftUI
+
+// The modern look: three tabs (Library, Playlists, Settings) on Mixtape's dark ground, the mini player above the
+// tab bar (the tab view's own bottom accessory on iOS 26), Now Playing as a full-screen cover, and the two sheets
+// any screen can raise (Add to Playlist, Get Info).
+
+/// The modern look's root.
+struct GlassRoot: View {
+    @EnvironmentObject var app: AppModel
+    @State private var tab: GlassRootTab = .initial
+    @State private var harnessOpened = false
+
+    var body: some View {
+        ZStack {
+            GlassBackdrop()
+            tabs
+        }
+        // While Now Playing is up these two are presented from inside it (GlassNowPlayingHost): a view that is
+        // already presenting cannot present again.
+        .sheet(item: gated($app.addToPlaylist, blocked: app.showNowPlaying)) { request in
+            PlaylistPickerSheet(request: request)
+                .glassRootEnvironment(app)
+        }
+        .background(
+            Color.clear
+                .sheet(item: gated($app.infoFor, blocked: app.showNowPlaying)) { track in
+                    TrackInfoSheet(track: track)
+                        .glassRootEnvironment(app)
+                }
+        )
+        .fullScreenCover(isPresented: $app.showNowPlaying) {
+            GlassNowPlayingHost()
+                .glassRootEnvironment(app)
+        }
+        .task { await openHarnessScreen() }
+    }
+
+    private var tabs: some View {
+        TabView(selection: $tab) {
+            NavStack { GlassLibraryTab() }
+                .glassMiniPlayerInset()
+                .tabItem { Label("Library", systemImage: "square.stack.fill") }
+                .tag(GlassRootTab.library)
+            NavStack { GlassPlaylistsTab() }
+                .glassMiniPlayerInset()
+                .tabItem { Label("Playlists", systemImage: "music.note.list") }
+                .tag(GlassRootTab.playlists)
+            NavStack { SettingsScreen() }
+                .glassMiniPlayerInset()
+                .tabItem { Label("Settings", systemImage: "gearshape.fill") }
+                .tag(GlassRootTab.settings)
+        }
+        .modifier(GlassTabBarAccessory())
+    }
+
+    /// A sheet binding that reads as empty while `blocked` (the request waits in the model meanwhile).
+    private func gated<T>(_ base: Binding<T?>, blocked: Bool) -> Binding<T?> {
+        Binding(get: { blocked ? nil : base.wrappedValue },
+                set: { base.wrappedValue = $0 })
+    }
+
+    /// The harness's Now Playing screens open a moment after the tabs (NowPlayingView opens the queue or the
+    /// equalizer itself for "queue" and "eq").
+    private func openHarnessScreen() async {
+        guard !harnessOpened else { return }
+        harnessOpened = true
+        switch Harness.screen {
+        case "nowplaying", "queue", "eq":
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            app.showNowPlaying = true
+        default:
+            break
+        }
+    }
+}
+
+private enum GlassRootTab: Hashable {
+    case library, playlists, settings
+
+    /// The tab the harness's screen lives in.
+    static var initial: GlassRootTab {
+        switch Harness.screen {
+        case "playlists", "playlist": return .playlists
+        case "settings": return .settings
+        default: return .library
+        }
+    }
+}
+
+/// Now Playing, able to raise Add to Playlist and Get Info over itself.
+private struct GlassNowPlayingHost: View {
+    @EnvironmentObject var app: AppModel
+
+    var body: some View {
+        ZStack {
+            NowPlayingView()
+                .sheet(item: $app.addToPlaylist) { request in
+                    PlaylistPickerSheet(request: request)
+                        .glassRootEnvironment(app)
+                }
+        }
+        .background(
+            Color.clear
+                .sheet(item: $app.infoFor) { track in
+                    TrackInfoSheet(track: track)
+                        .glassRootEnvironment(app)
+                }
+        )
+        // the root's toast sits under this cover: "Added to …" and player errors show here while it is up
+        .overlay(ToastOverlay())
+    }
+}
+
+// MARK: - Mini player hosting
+
+/// iOS 26: the mini player is the tab view's bottom accessory (Liquid Glass, over the tab bar, folding into it
+/// when the tab bar minimizes on scroll). Before that the tabs carry it themselves (glassMiniPlayerInset).
+private struct GlassTabBarAccessory: ViewModifier {
+    @EnvironmentObject var app: AppModel
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .tabViewBottomAccessory {
+                    MiniPlayer(standalone: false)
+                        .glassRootEnvironment(app)
+                }
+                .tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            content
+        }
+    }
+}
+
+/// Before iOS 26: the mini player sits just above the tab bar while something is loaded, and the tab's lists
+/// scroll clear of it. On iOS 26 the tab view's accessory does this, so here it is nothing.
+private struct GlassMiniPlayerInset: ViewModifier {
+    @EnvironmentObject var player: Player
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+        } else {
+            content
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if player.current != nil {
+                        MiniPlayer(standalone: true)
+                            .padding(.horizontal, 10)
+                            .padding(.bottom, 6)
+                    }
+                }
+        }
+    }
+}
+
+extension View {
+    /// A tab's root content carries the mini player above the tab bar (before iOS 26; nothing on iOS 26, where
+    /// the tab view's bottom accessory holds it).
+    func glassMiniPlayerInset() -> some View {
+        modifier(GlassMiniPlayerInset())
+    }
+}
+
+private extension View {
+    /// Everything a presented screen may read, handed on explicitly.
+    func glassRootEnvironment(_ app: AppModel) -> some View {
+        self
+            .environmentObject(app)
+            .environmentObject(app.library)
+            .environmentObject(app.player)
+            .environmentObject(app.player.clock)
+            .environmentObject(app.eq)
+            .environmentObject(app.spectrum)
+            .tint(Theme.accent)
+    }
+}
+
+// MARK: - Ground
+
+/// The modern look's ground: near-black Graphite with soft teal and blue glows.
+struct GlassBackdrop: View {
+    var body: some View {
+        ZStack {
+            Theme.bg
+            RadialGradient(colors: [Theme.accent.opacity(0.20), Color.clear],
+                           center: UnitPoint(x: 0.06, y: -0.04), startRadius: 0, endRadius: 520)
+            RadialGradient(colors: [Color(red: 0.25, green: 0.45, blue: 1.0).opacity(0.17), Color.clear],
+                           center: UnitPoint(x: 1.06, y: 0.34), startRadius: 0, endRadius: 470)
+            RadialGradient(colors: [Theme.accentDeep.opacity(0.34), Color.clear],
+                           center: UnitPoint(x: 0.30, y: 1.08), startRadius: 0, endRadius: 540)
+        }
+        .ignoresSafeArea()
+    }
+}

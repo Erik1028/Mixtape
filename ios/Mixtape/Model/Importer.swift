@@ -1,0 +1,354 @@
+import Foundation
+import AVFoundation
+import AudioToolbox
+import ImageIO
+import UIKit
+
+/// What one file's tags and audio stream say.
+struct FileTags {
+    var title = ""
+    var artist = ""
+    var album = ""
+    var albumArtist = ""
+    var genre = ""
+    var year = 0
+    var trackNumber = 0
+    var discNumber = 0
+    var duration: Double = 0
+    var artwork: Data?
+    var codec = ""
+    var bitrate = 0
+    var sampleRate: Double = 0
+    var size: Int64 = 0
+}
+
+/// Reads a song's tags (ID3, iTunes/MP4 atoms, QuickTime) through AVFoundation and its stream through
+/// AVAudioFile. Nil means iOS cannot play the file, so it is not imported.
+enum TagReader {
+    static func read(_ url: URL) async -> FileTags? {
+        var tags = FileTags()
+        // The stream first: a file AVAudioFile cannot open cannot be played either.
+        do {
+            let f = try AVAudioFile(forReading: url)
+            let rate = f.fileFormat.sampleRate
+            guard rate > 0 else { return nil }
+            tags.duration = Double(f.length) / rate
+            tags.sampleRate = rate
+            tags.codec = codecName(f.fileFormat.streamDescription.pointee.mFormatID, ext: url.pathExtension)
+        } catch {
+            return nil
+        }
+        tags.size = AudioFiles.size(of: url)
+        if tags.duration > 0, tags.size > 0 {
+            tags.bitrate = Int((Double(tags.size) * 8 / tags.duration / 1000).rounded())
+        }
+
+        let asset = AVURLAsset(url: url)
+        var items: [AVMetadataItem] = []
+        if let common = try? await asset.load(.commonMetadata) { items += common }
+        if let all = try? await asset.load(.metadata) { items += all }
+
+        tags.title = await string(items, [.commonIdentifierTitle, .id3MetadataTitleDescription, .iTunesMetadataSongName,
+                                          .quickTimeMetadataTitle]) ?? ""
+        tags.artist = await string(items, [.commonIdentifierArtist, .id3MetadataLeadPerformer, .iTunesMetadataArtist,
+                                           .quickTimeMetadataArtist]) ?? ""
+        tags.album = await string(items, [.commonIdentifierAlbumName, .id3MetadataAlbumTitle, .iTunesMetadataAlbum,
+                                          .quickTimeMetadataAlbum]) ?? ""
+        tags.albumArtist = await string(items, [.iTunesMetadataAlbumArtist, .id3MetadataBand]) ?? ""
+        tags.genre = cleanGenre(await string(items, [.iTunesMetadataUserGenre, .id3MetadataContentType,
+                                                     .quickTimeMetadataGenre]) ?? "")
+        tags.year = await year(items)
+        tags.trackNumber = await number(items, [.iTunesMetadataTrackNumber, .id3MetadataTrackNumber])
+        tags.discNumber = await number(items, [.iTunesMetadataDiscNumber, .id3MetadataPartOfASet])
+        tags.artwork = await artwork(items)
+
+        // No title in the tags: the file name, and "Artist - Title" names split the way people write them.
+        if tags.title.isEmpty {
+            var base = url.deletingPathExtension().lastPathComponent
+            base = stripLeadingNumber(base)
+            if let r = base.range(of: " - ") {
+                let left = String(base[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
+                let right = String(base[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+                if tags.artist.isEmpty, !left.isEmpty, !right.isEmpty {
+                    tags.artist = left
+                    base = right
+                }
+            }
+            tags.title = base.replacingOccurrences(of: "_", with: " ")
+        }
+        return tags
+    }
+
+    static func codecName(_ id: AudioFormatID, ext: String) -> String {
+        switch id {
+        case kAudioFormatMPEGLayer3: return "MP3"
+        case kAudioFormatMPEGLayer2: return "MP2"
+        case kAudioFormatMPEG4AAC, kAudioFormatMPEG4AAC_HE, kAudioFormatMPEG4AAC_HE_V2, kAudioFormatMPEG4AAC_LD,
+             kAudioFormatMPEG4AAC_ELD: return "AAC"
+        case kAudioFormatAppleLossless: return "ALAC"
+        case kAudioFormatFLAC: return "FLAC"
+        case kAudioFormatOpus: return "Opus"
+        case kAudioFormatAMR: return "AMR"
+        case kAudioFormatLinearPCM:
+            let e = ext.lowercased()
+            if e.hasPrefix("aif") { return "AIFF" }
+            if e == "caf" { return "CAF" }
+            return "WAV"
+        default:
+            return ext.uppercased()
+        }
+    }
+
+    private static func string(_ items: [AVMetadataItem], _ ids: [AVMetadataIdentifier]) async -> String? {
+        for id in ids {
+            for item in AVMetadataItem.metadataItems(from: items, filteredByIdentifier: id) {
+                if let s = try? await item.load(.stringValue) {
+                    let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !t.isEmpty { return t }
+                }
+            }
+        }
+        return nil
+    }
+
+    /// "3/12" (ID3) or the iTunes 8-byte pair; the first number.
+    private static func number(_ items: [AVMetadataItem], _ ids: [AVMetadataIdentifier]) async -> Int {
+        for id in ids {
+            for item in AVMetadataItem.metadataItems(from: items, filteredByIdentifier: id) {
+                if let s = try? await item.load(.stringValue) {
+                    let head = s.split(separator: "/").first.map(String.init) ?? s
+                    if let n = Int(head.trimmingCharacters(in: .whitespaces)), n > 0 { return n }
+                }
+                if let d = try? await item.load(.dataValue), d.count >= 4 {
+                    let b = [UInt8](d)
+                    let n = Int(b[2]) << 8 | Int(b[3])
+                    if n > 0 { return n }
+                }
+                if let num = try? await item.load(.numberValue), num.intValue > 0 { return num.intValue }
+            }
+        }
+        return 0
+    }
+
+    private static func year(_ items: [AVMetadataItem]) async -> Int {
+        let ids: [AVMetadataIdentifier] = [.id3MetadataYear, .id3MetadataRecordingTime, .iTunesMetadataReleaseDate,
+                                           .quickTimeMetadataYear, .commonIdentifierCreationDate]
+        guard let s = await string(items, ids) else { return 0 }
+        // the first run of four digits: "2004", "2004-05-01", "2004-05-01T00:00:00Z"
+        var digits = ""
+        for ch in s {
+            if ch.isASCII, ch.isNumber {
+                digits.append(ch)
+                if digits.count == 4 { break }
+            } else if !digits.isEmpty {
+                digits = ""
+            }
+        }
+        if digits.count == 4, let y = Int(digits), y > 1000 { return y }
+        return 0
+    }
+
+    private static func artwork(_ items: [AVMetadataItem]) async -> Data? {
+        let ids: [AVMetadataIdentifier] = [.commonIdentifierArtwork, .id3MetadataAttachedPicture, .iTunesMetadataCoverArt]
+        for id in ids {
+            for item in AVMetadataItem.metadataItems(from: items, filteredByIdentifier: id) {
+                if let d = try? await item.load(.dataValue), !d.isEmpty { return d }
+            }
+        }
+        return nil
+    }
+
+    /// ID3v1-style genres come as "(17)" or "(17)Rock": keep the words.
+    private static func cleanGenre(_ g: String) -> String {
+        var s = g
+        while s.hasPrefix("("), let close = s.firstIndex(of: ")") {
+            s = String(s[s.index(after: close)...])
+        }
+        return s.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// "01 - Song", "01. Song", "1 Song" -> "Song" (only when something is left).
+    private static func stripLeadingNumber(_ s: String) -> String {
+        var i = s.startIndex
+        var sawDigit = false
+        while i < s.endIndex, s[i].isASCII, s[i].isNumber { i = s.index(after: i); sawDigit = true }
+        guard sawDigit, i < s.endIndex else { return s }
+        while i < s.endIndex, " .-_)".contains(s[i]) { i = s.index(after: i) }
+        let rest = String(s[i...])
+        return rest.isEmpty || i == s.startIndex ? s : rest
+    }
+}
+
+/// Covers are kept as JPEGs (one per song that had one), downscaled once at import, and decoded at the size a
+/// view needs through ImageIO, which never holds the full picture in memory.
+final class ArtworkStore: @unchecked Sendable {
+    static let shared = ArtworkStore()
+    private let cache = NSCache<NSString, UIImage>()
+
+    init() { cache.countLimit = 400 }
+
+    func url(_ trackID: String) -> URL { Paths.artwork.appendingPathComponent(trackID + ".jpg") }
+
+    /// Stores a song's cover from the bytes in its tags. False when they were not a picture.
+    @discardableResult
+    func save(_ data: Data, for trackID: String) -> Bool {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 900,
+              ] as CFDictionary) else { return false }
+        guard let jpeg = UIImage(cgImage: cg).jpegData(compressionQuality: 0.88) else { return false }
+        do {
+            try jpeg.write(to: url(trackID), options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func delete(_ trackID: String) {
+        try? FileManager.default.removeItem(at: url(trackID))
+        cache.removeAllObjects()
+    }
+
+    func cached(_ trackID: String, pixels: Int) -> UIImage? {
+        cache.object(forKey: key(trackID, pixels))
+    }
+
+    /// The cover at about `pixels` on its longer side (decoded off the main thread).
+    func image(_ trackID: String, pixels: Int) async -> UIImage? {
+        let k = key(trackID, pixels)
+        if let hit = cache.object(forKey: k) { return hit }
+        let file = url(trackID)
+        let img: UIImage? = await Task.detached(priority: .userInitiated) {
+            guard let src = CGImageSourceCreateWithURL(file as CFURL, nil),
+                  let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceThumbnailMaxPixelSize: max(16, pixels),
+                  ] as CFDictionary) else { return nil }
+            return UIImage(cgImage: cg)
+        }.value
+        if let img { cache.setObject(img, forKey: k) }
+        return img
+    }
+
+    private func key(_ id: String, _ px: Int) -> NSString {
+        // sizes are bucketed so a list and a grid share their decodes
+        let bucket = px <= 96 ? 96 : (px <= 256 ? 256 : (px <= 600 ? 600 : 900))
+        return "\(id)@\(bucket)" as NSString
+    }
+}
+
+/// Copies picked files and folders into Documents/Music. Synchronous file work: run it off the main thread.
+enum FileStager {
+    enum Mode { case copied, moved, inPlace }
+
+    struct Staged {
+        let url: URL          // the file in Documents/Music
+        let key: String       // its dedupe key (name|size of the original)
+        let source: URL       // where it came from
+        let mode: Mode
+    }
+
+    /// Undoes the staging of a file that is not going into the library: a copy is deleted, a moved file goes
+    /// back where the listener put it, a file that was already in Music stays (the caller remembers to skip it).
+    static func discard(_ s: Staged) {
+        let fm = FileManager.default
+        switch s.mode {
+        case .copied:
+            try? fm.removeItem(at: s.url)
+        case .moved:
+            if !fm.fileExists(atPath: s.source.path) { try? fm.moveItem(at: s.url, to: s.source) }
+        case .inPlace:
+            break
+        }
+    }
+
+    struct Outcome {
+        var staged: [Staged] = []
+        var duplicates = 0
+        var unsupported = 0
+        var failed = 0
+    }
+
+    /// `move`: files already inside the app's Documents (Files-app drops, the Inbox) are moved, not copied.
+    static func stage(_ urls: [URL], known: Set<String>, move: Bool, progress: @escaping (String) -> Void) -> Outcome {
+        var out = Outcome()
+        var seen = known
+        let fm = FileManager.default
+        Paths.ensure()
+
+        func handle(_ file: URL) {
+            guard AudioFiles.isAudio(file) else { out.unsupported += 1; return }
+            let size = AudioFiles.size(of: file)
+            let key = AudioFiles.key(name: file.lastPathComponent, size: size)
+            if seen.contains(key) {
+                out.duplicates += 1                          // the listener's own file is left where it is
+                return
+            }
+            progress(file.deletingPathExtension().lastPathComponent)
+            // already in Documents/Music (a rescan): import in place
+            if Paths.same(file.deletingLastPathComponent(), Paths.music) {
+                seen.insert(key)
+                out.staged.append(Staged(url: file, key: key, source: file, mode: .inPlace))
+                return
+            }
+            let dest = uniqueDestination(for: file.lastPathComponent)
+            var ok = false
+            var coordError: NSError?
+            NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: file, options: [], error: &coordError) { readURL in
+                do {
+                    if move { try fm.moveItem(at: readURL, to: dest) } else { try fm.copyItem(at: readURL, to: dest) }
+                    ok = true
+                } catch {
+                    ok = false
+                }
+            }
+            if ok {
+                seen.insert(key)
+                out.staged.append(Staged(url: dest, key: key, source: file, mode: move ? .moved : .copied))
+            } else {
+                out.failed += 1
+            }
+        }
+
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { out.failed += 1; continue }
+            if isDir.boolValue {
+                // a folder: every audio file in it and below, in name order (album folders come out in track order)
+                var files: [URL] = []
+                if let e = fm.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey],
+                                         options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
+                    for case let f as URL in e {
+                        let regular = (try? f.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile ?? false
+                        if regular, AudioFiles.isAudio(f) { files.append(f) }
+                    }
+                }
+                files.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+                for f in files { handle(f) }
+            } else {
+                handle(url)
+            }
+        }
+        return out
+    }
+
+    static func uniqueDestination(for name: String) -> URL {
+        let fm = FileManager.default
+        var dest = Paths.music.appendingPathComponent(name)
+        let base = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        var n = 2
+        while fm.fileExists(atPath: dest.path) {
+            dest = Paths.music.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
+            n += 1
+        }
+        return dest
+    }
+}
