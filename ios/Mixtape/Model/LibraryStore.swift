@@ -14,6 +14,8 @@ struct ImportSummary {
     var duplicates = 0
     var unsupported = 0
     var failed = 0
+    /// The songs that went in: file name in Documents/Music -> the new song's id.
+    var ids: [String: String] = [:]
 
     var message: String {
         var parts: [String] = []
@@ -33,6 +35,8 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var albums: [Album] = []          // by title
     @Published private(set) var artists: [Artist] = []        // by name
     @Published private(set) var importProgress: ImportProgress?
+    /// Every counted listen, oldest first (the Stats page). Kept to the last 50 000.
+    @Published private(set) var plays: [PlayEvent] = []
 
     private var index: [String: Int] = [:]
     private var saveWork: DispatchWorkItem?
@@ -92,6 +96,26 @@ final class LibraryStore: ObservableObject {
     @discardableResult
     func importItems(_ urls: [URL]) async -> ImportSummary {
         await run(urls, move: false)
+    }
+
+    /// Adds files a download already put in Documents/Music (Wi-Fi transfer from the PC): read in place, and each
+    /// song remembers the PC song it came from (`sourceIDs[i]` for `files[i]`). The summary's `ids` says which went
+    /// in; a file left out (unplayable, or a song the library already has) is the caller's to delete.
+    @discardableResult
+    func adoptDownloads(_ files: [URL], sourceIDs: [String]) async -> ImportSummary {
+        var summary = await run(files, move: false)
+        var changed = false
+        for (n, url) in files.enumerated() where n < sourceIDs.count {
+            let name = url.lastPathComponent
+            // a rescan (the app coming to the front) may have taken the file in first: it is ours all the same
+            if summary.ids[name] == nil, let had = tracks.first(where: { $0.file == name }) { summary.ids[name] = had.id }
+            if let id = summary.ids[name], let i = index[id] {
+                tracks[i].sourceID = sourceIDs[n]
+                changed = true
+            }
+        }
+        if changed { scheduleSave() }
+        return summary
     }
 
     /// Picks up audio files that reached Documents some other way (the Files app, "Open in", a copy over USB)
@@ -166,7 +190,8 @@ final class LibraryStore: ObservableObject {
                              albumArtist: tags.albumArtist, genre: tags.genre, year: tags.year,
                              trackNumber: tags.trackNumber, discNumber: tags.discNumber, duration: tags.duration,
                              hasArtwork: hasArt, addedAt: Date(), codec: tags.codec, bitrate: tags.bitrate,
-                             sampleRate: tags.sampleRate, size: tags.size)
+                             sampleRate: tags.sampleRate, size: tags.size, trackGain: tags.trackGain,
+                             albumGain: tags.albumGain, peak: tags.peak)
             }.value
             if let t = made {
                 if isDuplicate(t, among: fresh) {
@@ -178,6 +203,7 @@ final class LibraryStore: ObservableObject {
                 } else {
                     fresh.append(t)
                     summary.added += 1
+                    summary.ids[t.file] = t.id
                 }
             } else {
                 // iOS cannot play it: nothing of ours is left behind, and the listener's file is where it was
@@ -237,11 +263,29 @@ final class LibraryStore: ObservableObject {
     }
 
     /// A song reached the point where it counts as played (half of it, or four minutes, like the PC app).
-    func notePlayed(_ id: String) {
+    /// `seconds`: how long it had played by then (the Stats page adds up listening time from these).
+    func notePlayed(_ id: String, seconds: Double = 0) {
         guard let i = index[id] else { return }
         tracks[i].playCount += 1
         tracks[i].lastPlayed = Date()
+        plays.append(PlayEvent(trackID: id, at: Date(), seconds: max(0, seconds)))
+        if plays.count > 50_000 { plays.removeFirst(plays.count - 50_000) }
         scheduleSave()
+    }
+
+    /// Changes one song in place without regrouping albums (levelling, lyrics state, cover lookups, ...).
+    /// Use `update(_:)` for edits that can move a song to another album or artist.
+    func modify(_ id: String, _ change: (inout Track) -> Void) {
+        guard let i = index[id] else { return }
+        change(&tracks[i])
+        scheduleSave()
+    }
+
+    /// A cover was found for these songs after import (online, or from the PC): their rows and albums show it.
+    func coverAdded(_ ids: [String]) {
+        var any = false
+        for id in ids { if let i = index[id], !tracks[i].hasArtwork { tracks[i].hasArtwork = true; any = true } }
+        if any { rebuild(); scheduleSave() }
     }
 
     func setRating(_ id: String, _ stars: Int) {
@@ -371,6 +415,7 @@ final class LibraryStore: ObservableObject {
             let file = try JSONDecoder().decode(LibraryFile.self, from: data)
             tracks = file.tracks
             playlists = file.playlists
+            plays = file.plays
             sortPlaylists()
         } catch {
             // a library this build cannot read is kept aside rather than overwritten
@@ -393,7 +438,7 @@ final class LibraryStore: ObservableObject {
     func saveNow() {
         saveWork?.cancel()
         saveWork = nil
-        let file = LibraryFile(version: 1, tracks: tracks, playlists: playlists)
+        let file = LibraryFile(version: 2, tracks: tracks, playlists: playlists, plays: plays)
         DispatchQueue.global(qos: .utility).async {
             guard let data = try? JSONEncoder().encode(file) else { return }
             try? data.write(to: Paths.libraryFile, options: .atomic)

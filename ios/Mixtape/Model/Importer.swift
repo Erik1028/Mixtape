@@ -20,6 +20,10 @@ struct FileTags {
     var bitrate = 0
     var sampleRate: Double = 0
     var size: Int64 = 0
+    /// ReplayGain / Sound Check: dB to add for this song and for its album, and the linear sample peak (nil = no tag).
+    var trackGain: Double?
+    var albumGain: Double?
+    var peak: Double?
 }
 
 /// Reads a song's tags (ID3, iTunes/MP4 atoms, QuickTime) through AVFoundation and its stream through
