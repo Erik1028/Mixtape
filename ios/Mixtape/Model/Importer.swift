@@ -62,6 +62,14 @@ enum TagReader {
         tags.discNumber = await number(items, [.iTunesMetadataDiscNumber, .id3MetadataPartOfASet])
         tags.artwork = await artwork(items)
 
+        // FLAC and Ogg keep Vorbis comments (TRACKNUMBER=3, DATE=2004, ...): read by name when the usual
+        // identifiers gave nothing.
+        if tags.albumArtist.isEmpty { tags.albumArtist = await named(items, ["albumartist", "album artist", "album_artist"]) ?? "" }
+        if tags.genre.isEmpty { tags.genre = cleanGenre(await named(items, ["genre"]) ?? "") }
+        if tags.year == 0, let s = await named(items, ["date", "year", "originaldate"]) { tags.year = firstYear(s) }
+        if tags.trackNumber == 0, let s = await named(items, ["tracknumber", "track"]) { tags.trackNumber = leadingNumber(s) }
+        if tags.discNumber == 0, let s = await named(items, ["discnumber", "disc"]) { tags.discNumber = leadingNumber(s) }
+
         // No title in the tags: the file name, and "Artist - Title" names split the way people write them.
         if tags.title.isEmpty {
             var base = url.deletingPathExtension().lastPathComponent
@@ -134,7 +142,11 @@ enum TagReader {
         let ids: [AVMetadataIdentifier] = [.id3MetadataYear, .id3MetadataRecordingTime, .iTunesMetadataReleaseDate,
                                            .quickTimeMetadataYear, .commonIdentifierCreationDate]
         guard let s = await string(items, ids) else { return 0 }
-        // the first run of four digits: "2004", "2004-05-01", "2004-05-01T00:00:00Z"
+        return firstYear(s)
+    }
+
+    /// The first run of four digits: "2004", "2004-05-01", "2004-05-01T00:00:00Z".
+    private static func firstYear(_ s: String) -> Int {
         var digits = ""
         for ch in s {
             if ch.isASCII, ch.isNumber {
@@ -146,6 +158,26 @@ enum TagReader {
         }
         if digits.count == 4, let y = Int(digits), y > 1000 { return y }
         return 0
+    }
+
+    /// "3/12" -> 3.
+    private static func leadingNumber(_ s: String) -> Int {
+        let head = s.split(separator: "/").first.map(String.init) ?? s
+        return max(0, Int(head.trimmingCharacters(in: .whitespaces)) ?? 0)
+    }
+
+    /// A tag found by its own name, whatever key space it is in (Vorbis comments have no AVFoundation identifiers).
+    private static func named(_ items: [AVMetadataItem], _ names: Set<String>) async -> String? {
+        for item in items {
+            guard let raw = item.identifier?.rawValue else { continue }
+            let last = (raw.split(separator: "/").last.map(String.init) ?? raw).lowercased()
+            guard names.contains(last) else { continue }
+            if let v = try? await item.load(.stringValue) {
+                let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { return t }
+            }
+        }
+        return nil
     }
 
     private static func artwork(_ items: [AVMetadataItem]) async -> Data? {
