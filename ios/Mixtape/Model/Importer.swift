@@ -74,6 +74,13 @@ enum TagReader {
         if tags.trackNumber == 0, let s = await named(items, ["tracknumber", "track"]) { tags.trackNumber = leadingNumber(s) }
         if tags.discNumber == 0, let s = await named(items, ["discnumber", "disc"]) { tags.discNumber = leadingNumber(s) }
 
+        // Volume levelling: what the file says about its own loudness (nil = nothing; the loudness scanner then
+        // measures it).
+        let gain = await levelling(items)
+        tags.trackGain = gain.track
+        tags.albumGain = gain.album
+        tags.peak = gain.peak
+
         // No title in the tags: the file name, and "Artist - Title" names split the way people write them.
         if tags.title.isEmpty {
             var base = url.deletingPathExtension().lastPathComponent
@@ -182,6 +189,155 @@ enum TagReader {
             }
         }
         return nil
+    }
+
+    // MARK: - ReplayGain and Sound Check
+
+    /// Only the levelling tags, for songs imported before Mixtape read them (the loudness scanner asks first and
+    /// measures only when the file has none).
+    static func gainTags(_ url: URL) async -> (track: Double?, album: Double?, peak: Double?) {
+        let asset = AVURLAsset(url: url)
+        var items: [AVMetadataItem] = []
+        if let common = try? await asset.load(.commonMetadata) { items += common }
+        if let all = try? await asset.load(.metadata) { items += all }
+        return await levelling(items)
+    }
+
+    /// The file's own levelling tags, wherever its tagger kept them: ReplayGain as ID3 TXXX frames (MP3), iTunes
+    /// freeform atoms ("----" com.apple.iTunes:replaygain_track_gain, M4A) or Vorbis comments (FLAC); R128 gains
+    /// (Opus) when there is no ReplayGain; iTunes' Sound Check (iTunNORM, in an MP4 atom or an ID3 comment) last.
+    /// Gains are dB to add, the peak is linear (1.0 = full scale).
+    private static func levelling(_ items: [AVMetadataItem]) async -> (track: Double?, album: Double?, peak: Double?) {
+        var track: Double?
+        var album: Double?
+        var peak: Double?
+        var r128Track: Double?
+        var r128Album: Double?
+        var soundCheck: (gain: Double, peak: Double?)?
+        for item in items {
+            guard let tag = await gainTag(item) else { continue }
+            let name = tag.name
+            if name.contains("replaygain_track_gain") {
+                if track == nil { track = decibels(tag.value) }
+            } else if name.contains("replaygain_album_gain") {
+                if album == nil { album = decibels(tag.value) }
+            } else if name.contains("replaygain_track_peak") {
+                if peak == nil { peak = linearPeak(tag.value) }
+            } else if name.contains("r128_track_gain") {
+                if r128Track == nil { r128Track = r128(tag.value) }
+            } else if name.contains("r128_album_gain") {
+                if r128Album == nil { r128Album = r128(tag.value) }
+            } else if name.contains("itunnorm") {
+                if soundCheck == nil { soundCheck = soundCheckGain(tag.value) }
+            }
+        }
+        if track == nil { track = r128Track ?? soundCheck?.gain }
+        if album == nil { album = r128Album }
+        if peak == nil { peak = soundCheck?.peak }
+        return (track, album, peak)
+    }
+
+    private static let gainNames = ["replaygain_track_gain", "replaygain_album_gain", "replaygain_track_peak",
+                                    "r128_track_gain", "r128_album_gain", "itunnorm"]
+
+    /// A tag that may be about loudness: its name as one lower-cased string (the identifier, its key, and the
+    /// description an ID3 TXXX or COMM frame or an iTunes freeform atom carries in its extra attributes) and its
+    /// value as text. Nil for every other tag.
+    private static func gainTag(_ item: AVMetadataItem) async -> (name: String, value: String)? {
+        var name = (item.identifier?.rawValue ?? "").lowercased()
+        if let key = item.key as? String { name += " " + key.lowercased() }
+        var known = gainNames.contains { name.contains($0) }
+        // ID3 TXXX (TXX in old v2.2 tags) / COMM frames and iTunes "----" atoms: named by their description
+        let userDefined = name.contains("/txx") || name.contains("/comm") || name.contains("----")
+        // A user-defined frame keeps its own name in the description, not in the identifier ("id3/TXXX"):
+        // AVFoundation hands it over as an extra attribute (.info), so every text attribute is read.
+        if !known, userDefined {
+            if let extra = try? await item.load(.extraAttributes) {
+                if let info = extra[.info] as? String { name += " " + info.lowercased() }
+                for (key, value) in extra where key != .info {
+                    if let s = value as? String { name += " " + s.lowercased() }
+                }
+            }
+            known = gainNames.contains { name.contains($0) }
+        }
+        guard known || userDefined, var value = await text(of: item) else { return nil }
+        // Some taggers put the description into the value itself ("REPLAYGAIN_TRACK_GAIN=-6.54 dB"): read the
+        // name from there and keep what follows it.
+        if !known {
+            let lower = value.lowercased()
+            guard let hit = gainNames.first(where: { lower.contains($0) }),
+                  let r = lower.range(of: hit) else { return nil }
+            let offset = lower.distance(from: lower.startIndex, to: r.upperBound)
+            value = String(value.dropFirst(offset))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "=: \t\0"))
+            name += " " + hit
+        }
+        return (name, value)
+    }
+
+    /// An item's value as text, whichever way the container stored it.
+    private static func text(of item: AVMetadataItem) async -> String? {
+        if let s = try? await item.load(.stringValue) {
+            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { return t }
+        }
+        if let d = try? await item.load(.dataValue), !d.isEmpty,
+           let s = String(data: d, encoding: .utf8) ?? String(data: d, encoding: .isoLatin1) {
+            let t = s.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\0")))
+            if !t.isEmpty { return t }
+        }
+        if let n = try? await item.load(.numberValue) { return n.stringValue }
+        return nil
+    }
+
+    /// The leading number of "-6.54 dB", "+3.20 dB", "-6,54": nil when there is none.
+    private static func leadingDecimal(_ s: String) -> Double? {
+        var num = ""
+        for ch in s.replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: "\u{2212}", with: "-") {
+            if num.isEmpty, ch == " " || ch == "\t" { continue }
+            let digit = ch.isASCII && (ch.isNumber || ch == ".")
+            let sign = num.isEmpty && (ch == "-" || ch == "+")
+            if digit || sign { num.append(ch) } else { break }
+        }
+        if num.hasPrefix("+") { num.removeFirst() }
+        guard let v = Double(num), v.isFinite else { return nil }
+        return v
+    }
+
+    /// A ReplayGain gain in dB; anything beyond +-60 dB is not a real gain.
+    private static func decibels(_ s: String) -> Double? {
+        guard let v = leadingDecimal(s), abs(v) <= 60 else { return nil }
+        return v
+    }
+
+    /// A ReplayGain peak: linear, 1.0 = full scale (floating-point files can go a little over).
+    private static func linearPeak(_ s: String) -> Double? {
+        guard let v = leadingDecimal(s), v > 0, v <= 10 else { return nil }
+        return v
+    }
+
+    /// An R128 gain (Opus): a Q7.8 integer, dB relative to -23 LUFS. ReplayGain aims at -18 LUFS, so 5 dB more.
+    private static func r128(_ s: String) -> Double? {
+        guard let q = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        let db = Double(q) / 256 + 5
+        return abs(db) <= 60 ? db : nil
+    }
+
+    /// Sound Check (iTunNORM): ten hex words. The first two are the left and right channel's loudness on a
+    /// 1000-is-0-dB scale (the louder one counts), the seventh and eighth their sample peaks on a 16-bit scale.
+    private static func soundCheckGain(_ s: String) -> (gain: Double, peak: Double?)? {
+        let words = s.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\0" || $0 == "\n" || $0 == "\r" })
+            .compactMap { UInt32($0, radix: 16) }
+        guard words.count >= 2 else { return nil }
+        let loudest = max(words[0], words[1])
+        guard loudest > 0 else { return nil }
+        let gain = min(24, max(-24, -10 * log10(Double(loudest) / 1000)))
+        var peak: Double?
+        if words.count >= 8 {
+            let p = Double(max(words[6], words[7])) / 32768
+            if p > 0, p <= 2 { peak = p }
+        }
+        return (gain, peak)
     }
 
     private static func artwork(_ items: [AVMetadataItem]) async -> Data? {

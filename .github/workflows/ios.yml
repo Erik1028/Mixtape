@@ -1,7 +1,9 @@
 # Builds Mixtape for iPhone as an UNSIGNED .ipa for LiveContainer (it signs on install), and, in the
 # simulator job, fills the app with a small invented library (ios/tools/make_test_music.py: synthesised
-# songs, AAC + FLAC + an untagged WAV, with covers) and screenshots every screen in both looks --
-# real import code, real playback, real Liquid Glass on the iOS 26 simulator.
+# songs, AAC + FLAC + an untagged WAV, with covers, two with ReplayGain tags, and an .lrc beside one) and
+# screenshots every screen in both looks -- real import code, real playback, real Liquid Glass on the
+# iOS 26 simulator. A stand-in PC (ios/tools/mock_pc.py, on the Mac's loopback) serves its own folder of
+# songs for the "Your PC" screens, and the copies from it run for real.
 # Runs only when the iOS sources change (or by hand), so the Windows app is unaffected.
 name: iOS app (.ipa)
 
@@ -68,7 +70,7 @@ jobs:
 
   simulator:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -101,7 +103,7 @@ jobs:
       - name: Make the test music
         run: |
           pip install pillow mutagen
-          python ios/tools/make_test_music.py testmusic
+          python ios/tools/make_test_music.py testmusic --pc pcmusic
 
       - name: Boot an iPhone simulator
         run: |
@@ -132,6 +134,8 @@ jobs:
           DATA=$(xcrun simctl get_app_container "$UDID" mixtape.phone.app data)
           mkdir -p "$DATA/Documents/Music"
           cp testmusic/* "$DATA/Documents/Music/"
+          # timed lyrics beside "Operator, Hold the Night" (the first song -mixPlay plays)
+          cp ios/tools/fixtures/*.lrc "$DATA/Documents/Music/"
           ls -la "$DATA/Documents/Music"
 
           # the first launch imports everything (and makes the playlists "Road Trip" and "Late Night")
@@ -155,6 +159,35 @@ jobs:
           shot 17-retro-playlists 8 $RETRO -mixScreen playlists
           shot 18-retro-playlist 8 $RETRO -mixScreen playlist
           shot 19-retro-eq 9 $RETRO -mixScreen eq
+
+          # playback settings, lyrics, the sleep timer, stats, Cover Flow, the retro Options dialog
+          # (-mixCrossfade is saved like the setting: later runs keep 6 s, which never crossfades an album in order)
+          shot 20-settings-playback 9 $MODERN $PLAYING -mixCrossfade 6 -mixSleep 30 -mixScreen settingsPlayback
+          shot 21-settings-online 8 $MODERN -mixScreen settingsOnline
+          shot 22-nowplaying-sleep 9 $MODERN $PLAYING -mixSleep 30 -mixScreen nowplaying
+          shot 23-lyrics 10 $MODERN $PLAYING -mixScreen lyrics
+          shot 24-stats 9 $MODERN -mixScreen stats
+          shot 25-coverflow 10 $MODERN $PLAYING -mixScreen coverflow -mixCoverFlow 1
+          shot 26-retro-lyrics 10 $RETRO -mixScreen retroLyrics
+          shot 27-retro-stats 9 $RETRO -mixScreen retroStats
+          shot 28-retro-options 9 $RETRO -mixSleep 30 -mixScreen retroOptions
+          shot 29-retro-options-online 9 $RETRO -mixScreen retroOptions -mixOptionsTab online
+          shot 30-retro-coverflow 10 $RETRO -mixScreen coverflow -mixCoverFlow 1
+
+          # "Your PC" last (a copy adds songs to the phone). The stand-in PC has its own copy of one album the
+          # phone has and two albums only it has; it sends slowly, so a copy is still running at the screenshot.
+          python -u ios/tools/mock_pc.py pcmusic 8781 --rate 24 --minutes 20 > mock_pc.log 2>&1 &
+          MOCK=$!
+          sleep 2
+          PC=(-mixPC "http://127.0.0.1:8781/?k=simkey")
+          shot 31-pc-connect 8 $MODERN -mixScreen pcConnect
+          shot 32-pc 10 $MODERN "${PC[@]}" -mixScreen pc
+          shot 33-pc-album 10 $MODERN "${PC[@]}" -mixScreen pcAlbum
+          shot 34-pc-transfer 14 $MODERN "${PC[@]}" -mixScreen pcTransfer
+          shot 35-retro-pc 10 $RETRO "${PC[@]}" -mixScreen retroPC
+          shot 36-retro-pc-copy 14 $RETRO "${PC[@]}" -mixScreen retroPCCopy
+          xcrun simctl terminate "$UDID" mixtape.phone.app || true
+          kill "$MOCK" 2>/dev/null || true
           ls -la shots
 
       - name: Collect the library file and the app log
@@ -166,10 +199,10 @@ jobs:
               cp "$DATA/Library/Application Support/Mixtape/library.json" library.json || true
               ls -laR "$DATA/Documents" || true
             fi
-            xcrun simctl spawn "$UDID" log show --last 10m --predicate 'process == "Mixtape"' --style compact \
+            xcrun simctl spawn "$UDID" log show --last 15m --predicate 'process == "Mixtape"' --style compact \
               > app.log || true
           fi
-          touch app.log
+          touch app.log mock_pc.log
 
       - if: always()
         uses: actions/upload-artifact@v4
@@ -178,5 +211,6 @@ jobs:
           path: |
             shots
             app.log
+            mock_pc.log
             library.json
             sim-build.log

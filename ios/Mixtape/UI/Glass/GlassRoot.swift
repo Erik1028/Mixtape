@@ -1,8 +1,8 @@
 import SwiftUI
 
 // The modern look: three tabs (Library, Playlists, Settings) on Mixtape's dark ground, the mini player above the
-// tab bar (the tab view's own bottom accessory on iOS 26), Now Playing as a full-screen cover, and the two sheets
-// any screen can raise (Add to Playlist, Get Info).
+// tab bar (the tab view's own bottom accessory on iOS 26), Now Playing as a full-screen cover, and the sheets any
+// screen can raise (Add to Playlist, Get Info, Your PC).
 
 /// The modern look's root.
 struct GlassRoot: View {
@@ -28,6 +28,13 @@ struct GlassRoot: View {
                         .glassRootEnvironment(app)
                 }
         )
+        .background(
+            Color.clear
+                .sheet(isPresented: gatedFlag($app.showPC, blocked: app.showNowPlaying)) {
+                    GlassPCSheet()
+                        .glassRootEnvironment(app)
+                }
+        )
         .fullScreenCover(isPresented: $app.showNowPlaying) {
             GlassNowPlayingHost()
                 .glassRootEnvironment(app)
@@ -45,7 +52,7 @@ struct GlassRoot: View {
                 .glassMiniPlayerInset()
                 .tabItem { Label("Playlists", systemImage: "music.note.list") }
                 .tag(GlassRootTab.playlists)
-            NavStack { SettingsScreen() }
+            NavStack { GlassSettingsTab() }
                 .glassMiniPlayerInset()
                 .tabItem { Label("Settings", systemImage: "gearshape.fill") }
                 .tag(GlassRootTab.settings)
@@ -59,13 +66,19 @@ struct GlassRoot: View {
                 set: { base.wrappedValue = $0 })
     }
 
+    /// The same for a sheet shown by a flag.
+    private func gatedFlag(_ base: Binding<Bool>, blocked: Bool) -> Binding<Bool> {
+        Binding(get: { blocked ? false : base.wrappedValue },
+                set: { base.wrappedValue = $0 })
+    }
+
     /// The harness's Now Playing screens open a moment after the tabs (NowPlayingView opens the queue or the
     /// equalizer itself for "queue" and "eq").
     private func openHarnessScreen() async {
         guard !harnessOpened else { return }
         harnessOpened = true
         switch Harness.screen {
-        case "nowplaying", "queue", "eq":
+        case "nowplaying", "queue", "eq", "lyrics":
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             app.showNowPlaying = true
         default:
@@ -81,9 +94,43 @@ private enum GlassRootTab: Hashable {
     static var initial: GlassRootTab {
         switch Harness.screen {
         case "playlists", "playlist": return .playlists
-        case "settings": return .settings
-        default: return .library
+        case "settings", "settingsPlayback", "settingsOnline", "stats": return .settings
+        default: return Harness.screen.hasPrefix("pc") ? .settings : .library
         }
+    }
+}
+
+/// The Settings tab's root. The harness can open Listening Stats or the "Your PC" screens there directly (both
+/// push their own pages, so they need the tab's NavStack).
+private struct GlassSettingsTab: View {
+    @EnvironmentObject var app: AppModel
+
+    var body: some View {
+        if Harness.screen == "stats" {
+            GlassStatsScreen()
+        } else if Harness.screen.hasPrefix("pc") {
+            GlassPCScreen(store: app.pc)
+        } else {
+            SettingsScreen()
+        }
+    }
+}
+
+/// "Your PC" as a sheet (Library ▸ + ▸ From Your PC…), with its own NavStack for the album and playlist pages.
+private struct GlassPCSheet: View {
+    @EnvironmentObject var app: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavStack {
+            GlassPCScreen(store: app.pc)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                }
+        }
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -173,6 +220,12 @@ private extension View {
             .environmentObject(app.player.clock)
             .environmentObject(app.eq)
             .environmentObject(app.spectrum)
+            .environmentObject(app.lyrics)
+            .environmentObject(app.pc)
+            .environmentObject(app.pc.transfers)
+            .environmentObject(Prefs.shared)
+            .environmentObject(LoudnessScanner.shared)
+            .environmentObject(CoverFetcher.shared)
             .tint(Theme.accent)
     }
 }

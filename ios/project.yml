@@ -42,6 +42,14 @@ targets:
         # Documents (Documents/Music) shows in the Files app and over USB: songs dropped there are imported
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        # Copying from Mixtape on the PC: the QR code is read with the camera, and the PC is reached over the
+        # home Wi-Fi (iOS asks once for the local network)
+        NSCameraUsageDescription: "Mixtape reads the QR code your PC shows, to copy songs from it."
+        NSLocalNetworkUsageDescription: "Mixtape copies songs from Mixtape on your PC over your home Wi-Fi."
+        # The PC answers plain http at its LAN address (http://192.168.x.y:8780). NSAllowsLocalNetworking is
+        # left out on purpose: on iOS 10+ its presence makes iOS ignore NSAllowsArbitraryLoads.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
         # "Open in Mixtape" / Share > Mixtape for audio files
         CFBundleDocumentTypes:
           - CFBundleTypeName: Audio

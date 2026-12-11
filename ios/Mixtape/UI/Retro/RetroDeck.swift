@@ -1,7 +1,8 @@
 import SwiftUI
 
-// The deck: a sunken black LCD (status mark, the big time, the analyzer, a stepped scroller, the format cells),
-// the seek and volume trackbars, and a row of square push buttons.
+// The deck: a sunken black LCD (status mark, the big time, the analyzer, a stepped scroller that shows the sung
+// line of timed lyrics, the format cells and the sleep timer's mark), the seek and volume trackbars, and a row of
+// square push buttons.
 
 /// The top half of the retro window.
 struct RetroDeck: View {
@@ -22,6 +23,7 @@ enum RetroPlayState {
 // MARK: - LCD
 
 struct RetroLCD: View {
+    @EnvironmentObject var app: AppModel
     @EnvironmentObject var player: Player
     @EnvironmentObject var nav: RetroNav
 
@@ -36,7 +38,8 @@ struct RetroLCD: View {
                     .frame(height: 32)
             }
             .frame(height: 38)
-            RetroMarquee(text: scrollText, restartKey: player.currentID ?? "", dim: !player.isPlaying)
+            RetroLCDScroller(lyrics: app.lyrics, songText: scrollText, songKey: player.currentID ?? "",
+                             dim: !player.isPlaying)
                 .frame(height: 17)
             RetroLCDInfo()
                 .frame(height: 15)
@@ -193,6 +196,11 @@ struct RetroLCDInfo: View {
             Text("STEREO")
                 .font(Retro.lcdFont(10))
                 .foregroundColor(player.current != nil ? Retro.lcdText : RetroLCDTone.unlit)
+            // lit while the sleep timer runs, like a clock radio's
+            Text("SLEEP")
+                .font(Retro.lcdFont(10))
+                .foregroundColor(sleeping ? Retro.lcdText : RetroLCDTone.unlit)
+                .accessibilityLabel(sleeping ? "Sleep timer on" : "Sleep timer off")
             Spacer(minLength: 2)
             Text(place)
                 .font(Retro.lcdFont(10))
@@ -215,6 +223,8 @@ struct RetroLCDInfo: View {
         guard player.hasQueue, player.current != nil else { return "" }
         return "\(player.index + 1)/\(player.queue.count)"
     }
+
+    private var sleeping: Bool { player.sleepEndsAt != nil || player.sleepAfterSong }
 }
 
 /// A value in a thin green frame, with its unit after it.

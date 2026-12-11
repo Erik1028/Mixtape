@@ -39,8 +39,18 @@ enum RetroMetrics {
     static let lcdTimeChar: CGFloat = monoWidth(30)
     /// The width of one character of the LCD's scroller (monospaced, 13 pt).
     static let lcdTextChar: CGFloat = monoWidth(13)
-    /// Where each tab of the lower pane sits (unselected), left to right.
-    static let tabRects: [CGRect] = layoutTabs()
+    /// The lower pane's tabs laid out with roomy, closer and closest spacing (seven tabs on a 375-point phone need
+    /// the closer one).
+    private static let tabPads: [CGFloat] = [18, 13, 9]
+    private static let tabLayouts: [[CGRect]] = tabPads.map { layoutTabs(pad: $0) }
+
+    /// Where each tab of the lower pane sits (unselected), left to right: the roomiest spacing that fits `width`.
+    static func tabRects(fitting width: CGFloat) -> [CGRect] {
+        for rects in tabLayouts {
+            if let last = rects.last, last.maxX <= width - 2 { return rects }
+        }
+        return tabLayouts[tabLayouts.count - 1]
+    }
 
     static func monoWidth(_ size: CGFloat) -> CGFloat {
         let font = UIFont.monospacedSystemFont(ofSize: size, weight: .semibold)
@@ -53,11 +63,11 @@ enum RetroMetrics {
         return ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
 
-    private static func layoutTabs() -> [CGRect] {
+    private static func layoutTabs(pad: CGFloat) -> [CGRect] {
         var x: CGFloat = 2
         var out: [CGRect] = []
         for tab in RetroTab.allCases {
-            let w = textWidth(tab.title) + 18
+            let w = textWidth(tab.title) + pad
             out.append(CGRect(x: x, y: 2, width: w, height: tabH - 2))
             x += w
         }
@@ -800,6 +810,8 @@ struct RetroGroupBox<Content: View>: View {
 struct RetroTitleBar: View {
     @EnvironmentObject var app: AppModel
     @EnvironmentObject var nav: RetroNav
+    /// Watched so the File menu's playlist list is current.
+    @EnvironmentObject var library: LibraryStore
 
     var body: some View {
         HStack(spacing: 0) {
@@ -852,7 +864,7 @@ struct RetroMenuBar: View {
     var body: some View {
         HStack(spacing: 0) {
             Menu {
-                RetroMenus.file(app)
+                RetroMenus.file(app, nav)
             } label: {
                 RetroMenuTitle(key: "F", rest: "ile")
             }
@@ -897,18 +909,37 @@ enum RetroMenus {
     /// The caption's menu: everything a listener needs to find, including the way back to the modern look.
     @ViewBuilder
     static func main(_ app: AppModel, _ nav: RetroNav) -> some View {
-        file(app)
+        file(app, nav)
         Divider()
+        Button { nav.showOptions = true } label: { Label("Options…", systemImage: "gearshape") }
         look(app)
         Divider()
         about(nav)
     }
 
     @ViewBuilder
-    static func file(_ app: AppModel) -> some View {
+    static func file(_ app: AppModel, _ nav: RetroNav) -> some View {
         Button { app.importFiles() } label: { Label("Add Files…", systemImage: "doc.badge.plus") }
         Button { app.importFolder() } label: { Label("Add Folder…", systemImage: "folder.badge.plus") }
+        Button { nav.show(.pc) } label: { Label("Copy from PC…", systemImage: "desktopcomputer") }
         Button { Task { await app.refresh() } } label: { Label("Look for New Files", systemImage: "arrow.clockwise") }
+        Divider()
+        Button { app.importPlaylistFile() } label: { Label("Import Playlist…", systemImage: "square.and.arrow.down") }
+        exportPlaylist(app, nav)
+    }
+
+    /// File ▸ Export Playlist: one item per playlist, each written as an .m3u8 for the share sheet.
+    @ViewBuilder
+    static func exportPlaylist(_ app: AppModel, _ nav: RetroNav) -> some View {
+        let lists = app.library.playlists
+        Menu {
+            ForEach(lists) { p in
+                Button(p.name) { nav.exported = app.exportPlaylist(p) }
+            }
+        } label: {
+            Label("Export Playlist", systemImage: "square.and.arrow.up")
+        }
+        .disabled(lists.isEmpty)
     }
 
     @ViewBuilder
@@ -947,6 +978,25 @@ enum RetroMenus {
         } label: {
             Label("Repeat", systemImage: "repeat")
         }
+        Divider()
+        sleepTimer(player)
+    }
+
+    /// Play ▸ Sleep Timer: the music fades out and stops after a while, or at the end of the song. Its own title
+    /// says when (a clock time, which stays right however long ago the menu was built).
+    @ViewBuilder
+    static func sleepTimer(_ player: Player) -> some View {
+        let off = player.sleepEndsAt == nil && !player.sleepAfterSong
+        Menu {
+            ForEach(SleepTimerChoices.minutes, id: \.self) { m in
+                Button(SleepTimerChoices.title(m)) { player.setSleepTimer(minutes: m) }
+            }
+            check("End of Song", player.sleepAfterSong) { player.sleepAfterCurrentSong() }
+            Divider()
+            check("Off", off) { player.setSleepTimer(minutes: nil) }
+        } label: {
+            Label(SleepTimerChoices.menuTitle(player), systemImage: "moon.zzz")
+        }
     }
 
     @ViewBuilder
@@ -955,6 +1005,10 @@ enum RetroMenus {
             check(tab.menuTitle, nav.tab == tab) { nav.show(tab) }
         }
         Divider()
+        Button { nav.showStats = true } label: { Label("Statistics…", systemImage: "chart.bar") }
+        Button { app.showCoverFlow = true } label: { Label("Cover Flow", systemImage: "square.stack") }
+        Divider()
+        Button { nav.showOptions = true } label: { Label("Options…", systemImage: "gearshape") }
         look(app)
     }
 

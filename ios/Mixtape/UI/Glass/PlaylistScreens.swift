@@ -48,8 +48,16 @@ private struct PlaylistsHome: View {
         .navigationTitle("Playlists")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { showNew = true } label: { Image(systemName: "plus") }
-                    .accessibilityLabel("New Playlist")
+                Menu {
+                    Button { showNew = true } label: { Label("New Playlist\u{2026}", systemImage: "plus") }
+                    // an .m3u / .m3u8 from the Files app; its songs are found in the library
+                    Button { app.importPlaylistFile() } label: {
+                        Label("Import Playlist\u{2026}", systemImage: "square.and.arrow.down")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("Add Playlist")
             }
         }
         .sheet(isPresented: $showNew) {
@@ -311,6 +319,8 @@ private struct PlaylistDetail: View {
     let playlist: Playlist
     @State private var sheet: PlaylistSheetKind?
     @State private var confirmDelete = false
+    /// The playlist written as an .m3u8, waiting in the share sheet.
+    @State private var exported: ExportedFile?
 
     var body: some View {
         List {
@@ -328,12 +338,22 @@ private struct PlaylistDetail: View {
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 EditButton()
-                PlaylistMenu(sheet: $sheet, confirmDelete: $confirmDelete)
+                PlaylistMenu(sheet: $sheet, confirmDelete: $confirmDelete) {
+                    exported = app.exportPlaylist(library.playlist(playlist.id) ?? playlist)
+                }
             }
         }
         .sheet(item: $sheet) { kind in
             sheetContent(kind)
         }
+        // a second sheet hangs off a background view (one view presents one sheet reliably on iOS 15)
+        .background(
+            Color.clear
+                .sheet(item: $exported) { file in
+                    ShareSheet(items: [file.url])
+                        .ignoresSafeArea()
+                }
+        )
         .confirmationDialog("Delete \u{201C}\(playlist.name)\u{201D}?", isPresented: $confirmDelete,
                             titleVisibility: .visible) {
             Button("Delete Playlist", role: .destructive) { deletePlaylist() }
@@ -398,11 +418,14 @@ private struct PlaylistDetail: View {
 private struct PlaylistMenu: View {
     @Binding var sheet: PlaylistSheetKind?
     @Binding var confirmDelete: Bool
+    /// Writes the playlist as an .m3u8 and offers it to the share sheet.
+    let export: () -> Void
 
     var body: some View {
         Menu {
             Button { sheet = .rename } label: { Label("Rename\u{2026}", systemImage: "pencil") }
             Button { sheet = .addSongs } label: { Label("Add Songs\u{2026}", systemImage: "plus") }
+            Button(action: export) { Label("Export as M3U\u{2026}", systemImage: "square.and.arrow.up") }
             Button(role: .destructive) { confirmDelete = true } label: {
                 Label("Delete Playlist\u{2026}", systemImage: "trash")
             }

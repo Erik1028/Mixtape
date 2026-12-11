@@ -80,6 +80,8 @@ private struct LibraryHome: View {
                     Menu {
                         Button { app.importFiles() } label: { Label("Import Files\u{2026}", systemImage: "doc.badge.plus") }
                         Button { app.importFolder() } label: { Label("Import Folder\u{2026}", systemImage: "folder.badge.plus") }
+                        Divider()
+                        Button { app.showPC = true } label: { Label("From Your PC\u{2026}", systemImage: "desktopcomputer") }
                     } label: {
                         Image(systemName: "plus")
                     }
@@ -246,7 +248,7 @@ private struct LibraryEmptyState: View {
                 .font(.title2.bold())
                 .foregroundColor(Theme.text)
                 .multilineTextAlignment(.center)
-            Text("Import songs from Files, or drop them into Mixtape's folder in the Files app.")
+            Text("Import songs from Files, copy them from Mixtape on your PC over Wi-Fi, or drop them into Mixtape's folder in the Files app.")
                 .font(.subheadline)
                 .foregroundColor(Theme.dim)
                 .multilineTextAlignment(.center)
@@ -257,6 +259,9 @@ private struct LibraryEmptyState: View {
                 }
                 GlassPillButton(title: "Import Folder", systemName: "folder.badge.plus") {
                     app.importFolder()
+                }
+                GlassPillButton(title: "From Your PC", systemName: "desktopcomputer") {
+                    app.showPC = true
                 }
             }
             .frame(maxWidth: 300)

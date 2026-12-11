@@ -2,13 +2,14 @@ import SwiftUI
 
 // The retro look: a 1990s desktop music player in Mixtape's own Windows 95 skin. One window on the teal
 // desktop: the navy caption, a menu bar, the deck (LCD, seek and volume, transport), a property sheet with the
-// library's lists and the equalizer, and a status bar. Nothing animates.
+// library's lists, the PC, the lyrics and the equalizer, and a status bar. Statistics and Options open as windows
+// of their own over it. Nothing animates.
 
 // MARK: - Navigation
 
 /// The tabs of the property sheet in the lower half of the window.
 enum RetroTab: Int, CaseIterable, Identifiable {
-    case songs, albums, artists, lists, eq
+    case songs, albums, artists, lists, pc, lyrics, eq
 
     var id: Int { rawValue }
 
@@ -19,6 +20,8 @@ enum RetroTab: Int, CaseIterable, Identifiable {
         case .albums: return "Albums"
         case .artists: return "Artists"
         case .lists: return "Lists"
+        case .pc: return "PC"
+        case .lyrics: return "Lyrics"
         case .eq: return "EQ"
         }
     }
@@ -30,7 +33,17 @@ enum RetroTab: Int, CaseIterable, Identifiable {
         case .albums: return "Albums"
         case .artists: return "Artists"
         case .lists: return "Playlists"
+        case .pc: return "Your PC"
+        case .lyrics: return "Lyrics"
         case .eq: return "Equalizer"
+        }
+    }
+
+    /// The library's tabs open albums, artists and playlists inside them; the PC, Lyrics and EQ pages do not.
+    var opensPages: Bool {
+        switch self {
+        case .songs, .albums, .artists, .lists: return true
+        case .pc, .lyrics, .eq: return false
         }
     }
 }
@@ -190,6 +203,12 @@ final class RetroNav: ObservableObject {
     @Published var stopped = false
     @Published var alert: RetroAlert?
     @Published var prompt: RetroPrompt?
+    /// The Statistics window is open (View ▸ Statistics…).
+    @Published var showStats = false
+    /// The Options dialog is open (View ▸ Options…).
+    @Published var showOptions = false
+    /// A playlist written as an .m3u8, waiting in the share sheet (File ▸ Export Playlist).
+    @Published var exported: ExportedFile?
     /// The tab the deck's EQ key goes back to.
     private(set) var eqReturn: RetroTab = .songs
 
@@ -244,7 +263,15 @@ struct RetroRoot: View {
             RetroWindow()
                 .transaction { t in t.animation = nil }
                 .padding(3)
+            // windows of their own, over the main one (no animation, as on the desktop)
+            if nav.showStats {
+                RetroStatsPanel { nav.showStats = false }
+            }
+            if nav.showOptions {
+                RetroOptionsPanel { nav.showOptions = false }
+            }
         }
+        .transaction { t in t.animation = nil }
         .environmentObject(nav)
         .sheet(item: $app.addToPlaylist) { request in
             PlaylistPickerSheet(request: request)
@@ -260,6 +287,10 @@ struct RetroRoot: View {
                 .environmentObject(app)
                 .environmentObject(library)
                 .halfSheet()
+        }
+        .sheet(item: $nav.exported) { file in
+            ShareSheet(items: [file.url])
+                .ignoresSafeArea()
         }
         .alert(nav.alert?.title ?? "", isPresented: alertShown, presenting: nav.alert) { alert in
             alertButtons(alert)
@@ -332,6 +363,14 @@ struct RetroRoot: View {
             nav.show(.eq)
         case "search":
             nav.search = "night"
+        case "lyrics", "retroLyrics":
+            nav.show(.lyrics)
+        case "retroPC", "retroPCCopy":
+            nav.show(.pc)
+        case "stats", "retroStats":
+            nav.showStats = true
+        case "retroOptions":
+            nav.showOptions = true
         default:
             break
         }

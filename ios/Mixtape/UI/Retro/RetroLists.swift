@@ -1,9 +1,9 @@
 import SwiftUI
 import UIKit
 
-// The lower pane: a 1995 property sheet (Songs, Albums, Artists, Lists, EQ) whose page holds white sunken list
-// boxes with a navy selection. A tap selects a song; a tap on the selected one (so a double tap too) plays the
-// list from it. Albums, artists and playlists open inside the same page, with a "< Back" button.
+// The lower pane: a 1995 property sheet (Songs, Albums, Artists, Lists, PC, Lyrics, EQ) whose library pages hold
+// white sunken list boxes with a navy selection. A tap selects a song; a tap on the selected one (so a double tap
+// too) plays the list from it. Albums, artists and playlists open inside the same page, with a "< Back" button.
 
 // MARK: - The sheet
 
@@ -30,16 +30,24 @@ struct RetroPane: View {
     }
 }
 
-/// The tab row: the chosen tab stands taller and joins the page under it.
+/// The tab row: the chosen tab stands taller and joins the page under it. Seven tabs are close to a small phone's
+/// width, so the tabs move closer together when the roomy spacing does not fit.
 struct RetroTabStrip: View {
     let selected: RetroTab
     let select: (RetroTab) -> Void
 
     var body: some View {
-        let rects = RetroMetrics.tabRects
+        GeometryReader { geo in
+            strip(RetroMetrics.tabRects(fitting: geo.size.width))
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: RetroMetrics.tabH + 2)
+    }
+
+    private func strip(_ rects: [CGRect]) -> some View {
         let index = selected.rawValue
         let tabH = RetroMetrics.tabH
-        ZStack(alignment: .topLeading) {
+        return ZStack(alignment: .topLeading) {
             Canvas { g, size in
                 RetroDraw.tabStrip(g, size, rects: rects, selected: index, tabH: tabH)
             }
@@ -49,8 +57,7 @@ struct RetroTabStrip: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: tabH + 2)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
@@ -95,7 +102,7 @@ struct RetroPageBody: View {
     @EnvironmentObject var nav: RetroNav
 
     var body: some View {
-        if let page = nav.page, nav.tab != .eq {
+        if let page = nav.page, nav.tab.opensPages {
             RetroDetailPage(page: page)
                 .id(page)
         } else {
@@ -106,6 +113,7 @@ struct RetroPageBody: View {
 
 struct RetroTabRoot: View {
     let tab: RetroTab
+    @EnvironmentObject var app: AppModel
 
     var body: some View {
         switch tab {
@@ -113,6 +121,8 @@ struct RetroTabRoot: View {
         case .albums: RetroAlbumsPage()
         case .artists: RetroArtistsPage()
         case .lists: RetroListsPage()
+        case .pc: RetroPCPanel(store: app.pc)
+        case .lyrics: RetroLyricsPanel(lyrics: app.lyrics)
         case .eq: RetroEqualizerPane()
         }
     }

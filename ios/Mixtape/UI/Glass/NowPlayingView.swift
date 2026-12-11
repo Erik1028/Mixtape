@@ -4,9 +4,9 @@ import CoreImage
 
 /// Full-screen Now Playing (shown in a fullScreenCover). The screen takes on the song's colours: its cover,
 /// blurred and saturated, under a dark gradient (or the generated cover's hue when the song has none), as
-/// Mixtape's adaptive cover tint does on the PC. The cover, the spectrum, the song and its rating, the scrubber,
-/// the transport, the volume, and a row of glass buttons: shuffle, repeat, AirPlay, the equalizer and Up Next.
-/// Pull down (or the chevron) closes it.
+/// Mixtape's adaptive cover tint does on the PC. The cover (or the lyrics in its place), the spectrum, the song and
+/// its rating, the scrubber, the transport, the volume, and a row of glass buttons: shuffle, repeat, AirPlay, the
+/// equalizer, lyrics and Up Next. The "..." menu holds the sleep timer. Pull down (or the chevron) closes it.
 struct NowPlayingView: View {
     @EnvironmentObject var app: AppModel
     @EnvironmentObject var library: LibraryStore
@@ -16,6 +16,8 @@ struct NowPlayingView: View {
     @State private var sheet: NowPlayingSheet?
     /// How far the screen has been pulled down.
     @State private var drag: CGFloat = 0
+    /// The lyrics stand in the cover's place.
+    @State private var showLyrics = Harness.screen == "lyrics"
 
     var body: some View {
         ZStack {
@@ -72,7 +74,16 @@ struct NowPlayingView: View {
             header
                 .padding(.top, 6)
             Spacer(minLength: 8)
-            cover(side)
+            if showLyrics {
+                // no pull-to-close here: the lyrics scroll vertically
+                GlassLyricsPanel(lyrics: app.lyrics)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: side)
+                    .transition(.opacity)
+            } else {
+                cover(side)
+                    .transition(.opacity)
+            }
             Spacer(minLength: 12)
             songBlock(spectrumHeight)
             Spacer(minLength: 10)
@@ -127,6 +138,8 @@ struct NowPlayingView: View {
             } label: {
                 Label("Get Info", systemImage: "info.circle")
             }
+            Divider()
+            sleepMenu
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 16, weight: .semibold))
@@ -134,10 +147,48 @@ struct NowPlayingView: View {
                 .frame(width: 40, height: 40)
                 .contentShape(Circle())
                 .glassSurface(Circle(), interactive: true)
+                .overlay(alignment: .topTrailing) {
+                    if sleeping { sleepBadge }
+                }
         }
         .disabled(track == nil)
         .opacity(track == nil ? 0.5 : 1)
         .accessibilityLabel("More")
+        .accessibilityValue(sleeping ? "Sleep timer on" : "")
+    }
+
+    // MARK: - Sleep timer
+
+    private var sleeping: Bool { player.sleepEndsAt != nil || player.sleepAfterSong }
+
+    /// The sleep timer's choices. The title says when the music stops (a clock time, which a menu built a while
+    /// ago still has right; a countdown would not be).
+    private var sleepMenu: some View {
+        Menu {
+            ForEach(SleepTimerChoices.minutes, id: \.self) { m in
+                Button(SleepTimerChoices.title(m)) { player.setSleepTimer(minutes: m) }
+            }
+            Button("End of Song") { player.sleepAfterCurrentSong() }
+            if sleeping {
+                Divider()
+                Button(role: .destructive) { player.setSleepTimer(minutes: nil) } label: {
+                    Label("Turn Off Sleep Timer", systemImage: "moon.zzz")
+                }
+            }
+        } label: {
+            Label(SleepTimerChoices.menuTitle(player), systemImage: sleeping ? "moon.zzz.fill" : "moon.zzz")
+        }
+    }
+
+    /// A small moon on the "..." button while a sleep timer runs.
+    private var sleepBadge: some View {
+        Image(systemName: "moon.fill")
+            .font(.system(size: 8, weight: .bold))
+            .foregroundColor(Theme.onAccent)
+            .frame(width: 16, height: 16)
+            .background(Circle().fill(Theme.accent))
+            .offset(x: 3, y: -3)
+            .accessibilityHidden(true)
     }
 
     private func cover(_ side: CGFloat) -> some View {
@@ -187,7 +238,9 @@ struct NowPlayingView: View {
             NowPlayingVolume()
                 .padding(.top, 18)
             NowPlayingActions(openEqualizer: { openSheet(.equalizer) },
-                              openQueue: { openSheet(.queue) })
+                              openQueue: { openSheet(.queue) },
+                              lyricsOn: showLyrics,
+                              toggleLyrics: { withAnimation(Theme.spring) { showLyrics.toggle() } })
                 .padding(.top, 18)
         }
     }
@@ -606,6 +659,8 @@ private struct NowPlayingTransport: View {
 private struct NowPlayingActions: View {
     let openEqualizer: () -> Void
     let openQueue: () -> Void
+    let lyricsOn: Bool
+    let toggleLyrics: () -> Void
 
     @EnvironmentObject var player: Player
     @EnvironmentObject var eq: Equalizer
@@ -625,6 +680,8 @@ private struct NowPlayingActions: View {
                 Spacer(minLength: 0)
                 GlassIconButton(systemName: "slider.vertical.3", active: eq.enabled, label: "Equalizer",
                                 action: openEqualizer)
+                Spacer(minLength: 0)
+                GlassIconButton(systemName: "quote.bubble", active: lyricsOn, label: "Lyrics", action: toggleLyrics)
                 Spacer(minLength: 0)
                 GlassIconButton(systemName: "list.bullet", label: "Up Next", action: openQueue)
             }

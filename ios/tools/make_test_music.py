@@ -10,9 +10,15 @@ Writes into <out_dir>:
     genre, track n/total, disc 1/1 and a 600x600 JPEG cover drawn with Pillow (one design per album)
   - 1 song as FLAC (afconvert), tagged with Vorbis comments and a picture block
   - 1 untagged WAV named "07 - Artist - Title.wav", for the app's file-name fallback
+  Two of them carry ReplayGain tags, for the app's volume levelling: "Glass Coral Avenue" as iTunes
+  freeform atoms (----:com.apple.iTunes:replaygain_track_gain / _peak), the FLAC as Vorbis comments
+  (REPLAYGAIN_TRACK_GAIN / _PEAK). The rest have none, so the app measures them.
+
+With --pc <pc_dir>, also a second folder for the stand-in PC (mock_pc.py): a copy of one album that is
+also in <out_dir> (so the phone shows those songs as already copied) and two albums only the PC has.
 
 Needs: python3, Pillow, mutagen, and macOS's own afconvert (the CI runner has all four).
-Usage:  python3 make_test_music.py <out_dir>
+Usage:  python3 make_test_music.py <out_dir> [--pc <pc_dir>]
         python3 make_test_music.py <out_dir> --wav-only   (any OS: keeps the raw WAVs and the covers,
                                                            no afconvert / mutagen, to listen and look)
 """
@@ -64,6 +70,29 @@ ALBUMS = [
         "flac_last": True,
     },
 ]
+
+# only on the stand-in PC (--pc): the phone shows these as "not on this iPhone yet"
+PC_ONLY_ALBUMS = [
+    {
+        "artist": "Copperline Radio", "album": "Long Distance Calls", "year": 2024, "genre": "Electronic",
+        "root": 50, "scale": MINOR, "bpm": 118, "design": "grid",
+        "tracks": [("Collect Call from Orbit", 26), ("Static on Line Two", 24), ("Area Code Aurora", 28),
+                   ("Hang Up Slowly", 22)],
+    },
+    {
+        "artist": "Pocket Satellites", "album": "Window Seats", "year": 2022, "genre": "Indie Pop",
+        "root": 60, "scale": MAJOR, "bpm": 96, "design": "lanterns",
+        "tracks": [("Boarding Group Nine", 25), ("Tray Tables Up", 21), ("Contrail Postcard", 27)],
+    },
+]
+# the phone's album the PC also has (copied over as it is)
+PC_SHARED_ALBUM = "Neon Tidepools"
+
+# ReplayGain tags, by song title: (track gain, track peak)
+REPLAYGAIN = {
+    "Glass Coral Avenue": ("-6.54 dB", "0.988586"),
+    "Orchard Night Bus": ("-3.10 dB", "0.912201"),
+}
 
 # no tags at all: the app has to read artist and title from the file name
 UNTAGGED = {"file": "07 - Pocket Satellites - Window Seat Sunrise.wav", "root": 60, "scale": MAJOR,
@@ -504,7 +533,7 @@ def afconvert(args):
 
 
 def tag_mp4(path, album, title, n, total, art):
-    from mutagen.mp4 import MP4, MP4Cover
+    from mutagen.mp4 import MP4, MP4Cover, MP4FreeForm, AtomDataType
     audio = MP4(path)
     if audio.tags is None:
         audio.add_tags()
@@ -518,6 +547,11 @@ def tag_mp4(path, album, title, n, total, art):
     t["trkn"] = [(n, total)]
     t["disk"] = [(1, 1)]
     t["covr"] = [MP4Cover(art, imageformat=MP4Cover.FORMAT_JPEG)]
+    if title in REPLAYGAIN:
+        gain, peak = REPLAYGAIN[title]
+        # where iTunes-style taggers (foobar2000, Mp3tag) keep ReplayGain in an MP4
+        t["----:com.apple.iTunes:replaygain_track_gain"] = [MP4FreeForm(gain.encode(), dataformat=AtomDataType.UTF8)]
+        t["----:com.apple.iTunes:replaygain_track_peak"] = [MP4FreeForm(peak.encode(), dataformat=AtomDataType.UTF8)]
     audio.save()
 
 
@@ -533,6 +567,10 @@ def tag_flac(path, album, title, n, total, art):
     audio["tracknumber"] = str(n)
     audio["tracktotal"] = str(total)
     audio["discnumber"] = "1"
+    if title in REPLAYGAIN:
+        gain, peak = REPLAYGAIN[title]
+        audio["REPLAYGAIN_TRACK_GAIN"] = gain
+        audio["REPLAYGAIN_TRACK_PEAK"] = peak
     pic = Picture()
     pic.type = 3                       # front cover
     pic.mime = "image/jpeg"
@@ -548,10 +586,51 @@ def safe(name):
     return "".join("_" if ch in '/\\:*?"<>|' else ch for ch in name)
 
 
+def make_pc_folder(pc_dir, out_dir, work):
+    """The stand-in PC's music: the shared album copied from out_dir, and the PC-only albums made here."""
+    os.makedirs(pc_dir, exist_ok=True)
+    made = 0
+    prefix = None
+    for album in ALBUMS:
+        if album["album"] == PC_SHARED_ALBUM:
+            prefix = safe("%s - %s - " % (album["artist"], album["album"]))
+    for name in sorted(os.listdir(out_dir)):
+        if prefix and name.startswith(prefix):
+            shutil.copy2(os.path.join(out_dir, name), os.path.join(pc_dir, name))
+            made += 1
+    for ai, album in enumerate(PC_ONLY_ALBUMS):
+        _img, art = cover_jpeg(album)
+        total = len(album["tracks"])
+        for ti, (title, seconds) in enumerate(album["tracks"]):
+            n = ti + 1
+            bpm = album["bpm"] + (0, 4, -3, 6)[ti % 4]
+            left, right = synth_song(album["root"], album["scale"], bpm, seconds, 5000 + 1000 * ai + n, ai + ti + 1)
+            base = safe("%s - %s - %02d %s" % (album["artist"], album["album"], n, title))
+            wav = os.path.join(work, base + ".wav")
+            write_wav(wav, left, right)
+            dst = os.path.join(pc_dir, base + ".m4a")
+            ok, msg = afconvert(["-f", "m4af", "-d", "aac", "-b", "192000", wav, dst])
+            if not ok:
+                sys.exit("afconvert failed on %s: %s" % (base, msg))
+            tag_mp4(dst, album, title, n, total, art)
+            os.remove(wav)
+            made += 1
+    print("stand-in PC: %d songs (%s shared with the phone, %d albums only on the PC) -> %s"
+          % (made, PC_SHARED_ALBUM, len(PC_ONLY_ALBUMS), pc_dir))
+
+
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    wav_only = "--wav-only" in sys.argv
-    if len(args) != 1:
+    argv = sys.argv[1:]
+    pc_dir = None
+    if "--pc" in argv:
+        i = argv.index("--pc")
+        if i + 1 >= len(argv):
+            sys.exit(__doc__)
+        pc_dir = os.path.abspath(argv[i + 1])
+        del argv[i:i + 2]
+    args = [a for a in argv if not a.startswith("--")]
+    wav_only = "--wav-only" in argv
+    if len(args) != 1 or (wav_only and pc_dir):
         sys.exit(__doc__)
     out_dir = os.path.abspath(args[0])
     if not wav_only and shutil.which("afconvert") is None:
@@ -603,6 +682,9 @@ def main():
         left, right = synth_song(u["root"], u["scale"], u["bpm"], u["seconds"], u["seed"], 2)
         length = write_wav(os.path.join(out_dir, u["file"]), left, right)
         made.append((u["file"], "WAV, no tags", "", "", "", length))
+
+        if pc_dir:
+            make_pc_folder(pc_dir, out_dir, work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
