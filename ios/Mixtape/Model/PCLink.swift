@@ -663,10 +663,13 @@ struct PCClient {
         return (data, http)
     }
 
-    /// A failed connection: cancelled stays cancelled, everything else means the PC is out of reach.
+    /// A failed connection: cancelled stays cancelled, a download the phone could not write is this phone's lack of
+    /// room, everything else means the PC is out of reach.
     static func network(_ error: Error) -> Error {
         if error is CancellationError { return error }
         if let u = error as? URLError, u.code == .cancelled { return CancellationError() }
+        // the system could not write the download's temporary file (the phone is full): not the PC's fault
+        if let u = error as? URLError, u.code == .cannotWriteToFile || u.code == .cannotCreateFile { return PCError.noRoom }
         return PCError.unreachable
     }
 
@@ -956,12 +959,17 @@ final class PCTransfers: ObservableObject {
 
     func state(_ id: String) -> PCSongState? { states[id] }
 
-    /// The share of these songs copied so far (queued ones count as 0), nil when none of them is in the queue.
-    func fraction(of ids: [String]) -> Double? {
+    /// The share of these songs copied so far (queued ones count as 0, ones on the phone as 1), nil when none of them
+    /// is in the queue. `onPhone` is PCStore.phoneIDs: a song that lands leaves the queue and is put there at the same
+    /// moment, so the share only grows while songs finish.
+    func fraction(of ids: [String], onPhone: [String: String]) -> Double? {
         var any = false
         var sum = 0.0
         for id in ids {
-            guard let s = states[id] else { continue }
+            guard let s = states[id] else {
+                if onPhone[id] != nil { sum += 1 }
+                continue
+            }
             switch s {
             case .queued: any = true
             case .copying(let f): any = true; sum += f
@@ -1014,6 +1022,19 @@ final class PCStore: ObservableObject {
     private var nextToken = 0
     private var arrived: [(file: URL, song: PCSong)] = []
     private var adopting = false
+    /// The songs of the batch being read in now (taken out of `arrived`), so a Stop meanwhile still lets them land.
+    private var adoptingIDs = Set<String>()
+    /// How often a song's transfer broke off while the PC still answered (each is tried again twice).
+    private var retries: [String: Int] = [:]
+    /// No new song starts: transfers broke off while the app was away from the screen, and the queue waits for the
+    /// app to be in front again.
+    private var paused = false
+    /// Counts the app's trips to and from the background, so a copy can tell it was suspended while it ran.
+    private var awayCount = 0
+    /// PC playlist id -> the phone playlist a copy made from it. Only that one is refreshed by a later copy, never a
+    /// playlist the listener made that has the same name.
+    private var madeLists: [String: String] = [:]
+    private static let madeListsKey = "mix.pc.playlists"
     private var playlistsToMake: [PCPlaylist] = []
     private var coverData: [String: Data] = [:]
     private var noCover = Set<String>()
@@ -1029,11 +1050,23 @@ final class PCStore: ObservableObject {
         self.library = library
         self.isHarness = harness != nil
         self.link = harness ?? PCLink.saved()
+        if !isHarness {
+            madeLists = UserDefaults.standard.dictionary(forKey: PCStore.madeListsKey) as? [String: String] ?? [:]
+        }
         DispatchQueue.global(qos: .utility).async { PCCache.clearIncoming() }
         // a song added or deleted on the phone changes which PC songs are "on the phone"
         library.$tracks
             .debounce(for: .milliseconds(400), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in self?.rematch() }
+            .store(in: &bag)
+        // a transfer that breaks off after the app was in the background was cut by iOS suspending the app, not by
+        // the PC going away
+        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .merge(with: NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification))
+            .sink { [weak self] _ in self?.awayCount += 1 }
+            .store(in: &bag)
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in self?.becameActive() }
             .store(in: &bag)
         if link != nil {
             Task { await self.connect() }
@@ -1089,8 +1122,17 @@ final class PCStore: ObservableObject {
             }
         }
         do {
-            // a quick hello first: a PC that is off is known in seconds, not after the library's long timeout
-            let hello = try await client.hello()
+            // a quick hello first: a PC that is off is known in seconds, not after the library's long timeout.
+            // Asked twice: the very first connection of the app waits on iOS's "Local Network" question and
+            // fails while it is up; once the listener has answered it, the second try gets through.
+            let hello: PCHello
+            do {
+                hello = try await client.hello()
+            } catch PCError.unreachable {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard gen == connectGen else { return }
+                hello = try await client.hello()
+            }
             guard gen == connectGen else { return }
             if !hello.name.isEmpty, hello.name != link?.name { rename(hello.name) }
             let answer = try await client.library(etag: shelf != nil ? cached?.etag : nil)
@@ -1234,8 +1276,8 @@ final class PCStore: ObservableObject {
 
     // MARK: Copying
 
-    /// Queues songs for copying (the ones on the phone or already queued are skipped). With `playlist`, the phone
-    /// playlist of that name is made (or refreshed) from these songs once the copy ends.
+    /// Queues songs for copying (the ones on the phone or already queued are skipped). With `playlist`, a phone
+    /// playlist is made from these songs once the copy ends (or the one an earlier copy of it made is refreshed).
     func download(_ songs: [PCSong], playlist: PCPlaylist? = nil) {
         guard link != nil else { return }
         if let playlist, !playlistsToMake.contains(where: { $0.id == playlist.id }) {
@@ -1253,9 +1295,14 @@ final class PCStore: ObservableObject {
             bytes += s.size
         }
         if added > 0 {
-            if transfers.summary == nil {
+            if cancelled || stopReason != nil {
+                // a stopped copy is still reading in its last songs: this starts a new copy (its own count, bytes
+                // and closing message) that those last songs join, not more of the stopped one
                 cancelled = false
                 stopReason = nil
+                finishedBytes = 0
+                retries.removeAll()
+                transfers.summary = PCTransferSummary(total: waitingToLand.count)
             }
             transfers.states = states
             var sum = transfers.summary ?? PCTransferSummary()
@@ -1295,7 +1342,7 @@ final class PCStore: ObservableObject {
     }
 
     private func pump() {
-        while active.count < 2, pendingAt < pending.count {
+        while !paused, active.count < 2, pendingAt < pending.count {
             let song = pending[pendingAt]
             pendingAt += 1
             guard queued.contains(song.id), active[song.id] == nil else { continue }
@@ -1319,6 +1366,7 @@ final class PCStore: ObservableObject {
         }
         guard let current = link else { return }
         let client = PCClient(base: current.base, key: current.key)
+        let away = awayCount
         setState(song.id, .copying(0))
         if var sum = transfers.summary {
             sum.current = song.displayTitle
@@ -1349,7 +1397,28 @@ final class PCStore: ObservableObject {
             flushArrived()
         } catch let e as PCError {
             guard active[song.id]?.token == token else { return }
-            if e == .unreachable || e == .refused {
+            if e == .unreachable {
+                let inFront = UIApplication.shared.applicationState == .active
+                if awayCount != away || !inFront {
+                    // the app left the screen while this song copied: once its background time runs out iOS
+                    // suspends it and the transfer breaks off, though the PC is fine. The song waits in the queue
+                    // again, and the queue waits for the app to be in front again; nothing is reported.
+                    requeue(song)
+                    if !inFront { paused = true }
+                    return
+                }
+                // a transfer also breaks off on a Wi-Fi blip: only a PC that no longer answers stops the copy
+                let alive = (try? await client.hello(timeout: 4)) != nil
+                guard active[song.id]?.token == token else { return }
+                if !alive {
+                    stop(e)
+                } else if retries[song.id, default: 0] < 2 {
+                    retries[song.id, default: 0] += 1
+                    requeue(song)
+                } else {
+                    fail(song, "The transfer kept breaking off. Try this song again.")
+                }
+            } else if e == .refused {
                 stop(e)
             } else {
                 fail(song, e.message)
@@ -1405,9 +1474,11 @@ final class PCStore: ObservableObject {
         adopting = true
         let batch = Array(arrived.prefix(6))
         arrived.removeFirst(batch.count)
+        adoptingIDs = Set(batch.map { $0.song.id })
         Task { [weak self] in
             guard let self else { return }
             await self.bringIn(batch)
+            self.adoptingIDs = []
             self.adopting = false
             if self.arrived.isEmpty {
                 self.pump()
@@ -1430,17 +1501,27 @@ final class PCStore: ObservableObject {
                 continue
             }
             // not taken in: delete the file. The same song may be here under another name already (the library
-            // keeps the one it has): then it counts as copied, and remembers the PC song it is.
-            try? FileManager.default.removeItem(at: item.file)
-            if index == nil { index = PCMatcher.Index(library.tracks) }
-            if let tid = index?.match(item.song) {
+            // keeps the one it has): then it counts as copied, and remembers the PC song it is. The library judges
+            // that by the tags iOS reads from the file, which can differ from the PC's (another artist field, a
+            // VBR length), so the file is read here the same way first; only a file iOS cannot read is unplayable.
+            let file = item.file
+            let tags = await Task.detached(priority: .utility) { await TagReader.read(file) }.value
+            try? FileManager.default.removeItem(at: file)
+            var same = tags.flatMap { sameSong(as: $0) }
+            if same == nil {
+                if index == nil { index = PCMatcher.Index(library.tracks) }
+                same = index?.match(item.song)
+            }
+            if let tid = same {
                 if library.track(tid)?.sourceID == nil {
                     let source = item.song.id
                     library.modify(tid) { $0.sourceID = source }
                 }
                 landed(item.song, as: tid)
-            } else {
+            } else if tags == nil {
                 fail(item.song, "iOS can't play this file, so it was not kept.")
+            } else {
+                fail(item.song, "The library did not take this song in.")
             }
         }
         var covered: [String] = []
@@ -1449,6 +1530,17 @@ final class PCStore: ObservableObject {
             if saved { covered.append(need.trackID) }
         }
         if !covered.isEmpty { library.coverAdded(covered) }
+    }
+
+    /// The phone song the library's import takes to be the same as a file with these tags (its duplicate rule: same
+    /// title, artist and album, lengths within a second and a half).
+    private func sameSong(as tags: FileTags) -> String? {
+        library.tracks.first { t in
+            t.title.caseInsensitiveCompare(tags.title) == .orderedSame
+                && t.artist.caseInsensitiveCompare(tags.artist) == .orderedSame
+                && t.album.caseInsensitiveCompare(tags.album) == .orderedSame
+                && abs(t.duration - tags.duration) < 1.5
+        }?.id
     }
 
     /// The PC's cover for a song whose file carried none (one download per album cover).
@@ -1497,6 +1589,34 @@ final class PCStore: ObservableObject {
         if transfers.states[id] != state { transfers.states[id] = state }
     }
 
+    /// Puts a song whose transfer broke off back at the end of the queue (it is still in `queued`, so pump starts
+    /// it again); its row shows it waiting, and its bytes so far no longer count.
+    private func requeue(_ song: PCSong) {
+        partial[song.id] = nil
+        setState(song.id, .queued)
+        pending.append(song)
+        if var sum = transfers.summary {
+            sum.bytesDone = finishedBytes + partial.values.reduce(0, +)
+            transfers.summary = sum
+        }
+    }
+
+    /// Copied songs still waiting to be read into the library, or being read in now (not counted as done yet).
+    private var waitingToLand: Set<String> {
+        Set(arrived.map { $0.song.id }).union(adoptingIDs).intersection(queued)
+    }
+
+    /// The app is in front again: the next trip to the background gets its own time, and a queue that waited for
+    /// the app goes on.
+    private func becameActive() {
+        guard isCopying else { return }
+        keepAwake(true)
+        if paused {
+            paused = false
+            pump()
+        }
+    }
+
     /// The PC went away or refused the key: the rest of the queue is dropped (each would only time out).
     private func stop(_ e: PCError) {
         stopReason = e
@@ -1509,13 +1629,23 @@ final class PCStore: ObservableObject {
         active.removeAll()
         pending.removeAll()
         pendingAt = 0
-        let keep = Set(arrived.map { $0.song.id })
+        // the songs already copied (waiting to be read in, or in the batch being read in now) still go in
+        let keep = waitingToLand
         queued = keep
         partial.removeAll()
+        retries.removeAll()
+        paused = false
         transfers.states = transfers.states.filter { pair in
             if keep.contains(pair.key) { return true }
             if case .failed = pair.value { return true }
             return false
+        }
+        // the dropped songs no longer count: the bar shows only what is still being read in
+        if var sum = transfers.summary {
+            sum.total = sum.finished + keep.count
+            sum.bytesTotal = finishedBytes
+            sum.bytesDone = finishedBytes
+            transfers.summary = sum
         }
         pump()
     }
@@ -1542,6 +1672,8 @@ final class PCStore: ObservableObject {
         coverData.removeAll()
         noCover.removeAll()
         partial.removeAll()
+        retries.removeAll()
+        paused = false
         finishedBytes = 0
         cancelled = false
         stopReason = nil
@@ -1551,7 +1683,8 @@ final class PCStore: ObservableObject {
     }
 
     /// The phone playlists for the PC playlists that were copied: made, or refreshed to the PC's songs in its
-    /// order (the songs that are on the phone).
+    /// order (the songs that are on the phone). Only a playlist an earlier copy made is refreshed; a playlist the
+    /// listener made is never touched, even when it has the same name (the copy is then named "<name> (PC)").
     private func makePlaylists() -> String? {
         guard !playlistsToMake.isEmpty else { return nil }
         let lists = playlistsToMake
@@ -1562,19 +1695,31 @@ final class PCStore: ObservableObject {
         for pl in lists {
             let ids = shelf.songs(pl.songs).compactMap { index.match($0) }
             guard !ids.isEmpty else { continue }
-            let name = pl.displayName
-            if let mine = library.playlists.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-                if mine.trackIDs != ids {
-                    if !mine.trackIDs.isEmpty {
-                        library.removeFromPlaylist(mine.id, at: IndexSet(integersIn: 0..<mine.trackIDs.count))
+            // the name as the library keeps it (it trims), so it can be compared with the name it was given
+            let trimmed = pl.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = trimmed.isEmpty ? "Playlist" : trimmed
+            // the PC numbers its playlists by position ("pc:0"), so the one made from this id is only refreshed
+            // while it still has the name it was given: renamed on the phone it is the listener's, and a PC
+            // playlist deleted on the PC may have handed its id to another
+            if let madeID = madeLists[pl.id], let made = library.playlist(madeID),
+               made.name == name || made.name == name + " (PC)" {
+                if made.trackIDs != ids {
+                    if !made.trackIDs.isEmpty {
+                        library.removeFromPlaylist(made.id, at: IndexSet(integersIn: 0..<made.trackIDs.count))
                     }
-                    library.addToPlaylist(mine.id, trackIDs: ids)
+                    library.addToPlaylist(made.id, trackIDs: ids)
                 }
+                names.append(made.name)
             } else {
-                library.createPlaylist(name, trackIDs: ids)
+                let taken = library.playlists.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+                let made = library.createPlaylist(taken ? name + " (PC)" : name, trackIDs: ids)
+                madeLists[pl.id] = made.id
+                names.append(made.name)
             }
-            names.append(name)
         }
+        // playlists deleted on the phone are forgotten, so the list stays small
+        madeLists = madeLists.filter { library.playlist($0.value) != nil }
+        if !isHarness { UserDefaults.standard.set(madeLists, forKey: PCStore.madeListsKey) }
         if names.isEmpty { return nil }
         return names.count == 1 ? "Playlist \u{201C}\(names[0])\u{201D} is on your iPhone"
             : "\(names.count) playlists are on your iPhone"
@@ -1590,7 +1735,12 @@ final class PCStore: ObservableObject {
             }
             if background == .invalid {
                 background = app.beginBackgroundTask(withName: "Copying songs from the PC") { [weak self] in
-                    Task { @MainActor in self?.endBackgroundTime() }
+                    // iOS calls this on the main thread and suspends the app (or ends it, if the time is still
+                    // held) once it returns, so the time is handed back here and now, not in a task for later
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.endBackgroundTime()
+                    }
                 }
             }
         } else {

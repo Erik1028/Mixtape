@@ -43,7 +43,10 @@ enum M3U {
         for t in library.tracks(playlist.trackIDs) {
             let seconds = t.duration > 0 ? Int(t.duration.rounded()) : -1
             let label = t.artist.isEmpty ? t.displayTitle : t.artist + " - " + t.displayTitle
-            text += "#EXTINF:\(seconds),\(oneLine(label))\n\(t.file)\n"
+            // a file named "#9 Dream.mp3" would read as a comment line (here and in every other player), so it
+            // goes out as "./#9 Dream.mp3": the same file, and the import takes the part after the slash
+            let path = t.file.hasPrefix("#") ? "./" + t.file : t.file
+            text += "#EXTINF:\(seconds),\(oneLine(label))\n\(path)\n"
         }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Playlists", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

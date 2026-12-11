@@ -178,7 +178,11 @@ jobs:
           # phone has and two albums only it has; it sends slowly, so a copy is still running at the screenshot.
           python -u ios/tools/mock_pc.py pcmusic 8781 --rate 24 --minutes 20 > mock_pc.log 2>&1 &
           MOCK=$!
-          sleep 2
+          # wait until it answers (it reads the songs' tags first), at most 30 s
+          for i in $(seq 1 30); do
+            curl -s -m 2 http://127.0.0.1:8781/api/hello > /dev/null && break
+            sleep 1
+          done
           PC=(-mixPC "http://127.0.0.1:8781/?k=simkey")
           shot 31-pc-connect 8 $MODERN -mixScreen pcConnect
           shot 32-pc 10 $MODERN "${PC[@]}" -mixScreen pc

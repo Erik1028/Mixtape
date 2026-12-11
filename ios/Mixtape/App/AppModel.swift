@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import UIKit
 
 /// The simulator job's launch arguments (.github/workflows/ios.yml). A phone never starts the app with them.
 ///   -mixScreen <name>      opens one state for its screenshot (see each root's harness switch): songs, albums,
@@ -136,6 +137,8 @@ final class AppModel: ObservableObject {
     /// Files dropped into Documents while the app was away, then the harness's set-up, then the background passes.
     private func startUp() async {
         let s = await library.rescanDocuments()
+        // songs whose file was deleted while the app was away leave the restored queue too
+        if !s.removedIDs.isEmpty { player.forget(s.removedIDs) }
         if s.added > 0 { say(s.message) }
         if Harness.seedPlaylist, library.playlists.isEmpty, !library.tracks.isEmpty {
             library.createPlaylist("Road Trip", trackIDs: Array(library.tracks.prefix(8)).map(\.id))
@@ -161,6 +164,8 @@ final class AppModel: ObservableObject {
     /// looking up covers (both were paused when the app went to the background).
     func refresh() async {
         let s = await library.rescanDocuments()
+        // songs deleted in the Files app leave the queue as well (a deleted playing song moves on to the next)
+        if !s.removedIDs.isEmpty { player.forget(s.removedIDs) }
         if s.added > 0 { say(s.message) }
         startBackgroundWork()
     }
@@ -174,6 +179,10 @@ final class AppModel: ObservableObject {
     /// Measures the loudness of songs without levelling tags and looks up missing covers, when the settings allow.
     /// Safe to call again and again: a pass that is running picks the new songs up by itself.
     func startBackgroundWork() {
+        // Never in the background: music keeps the app alive there, and an import or a PC copy that ends then (or a
+        // rescan the listener left during) would start the passes again after the pause. Coming back to the front
+        // starts them (refresh).
+        guard UIApplication.shared.applicationState != .background else { return }
         LoudnessScanner.shared.run(library)
         startCoverFinder()
     }
@@ -214,11 +223,11 @@ final class AppModel: ObservableObject {
         say(ids.isEmpty ? "Made \u{201C}\(p.name)\u{201D}" : "Added to new playlist \u{201C}\(p.name)\u{201D}")
     }
 
-    /// Deletes songs from the phone (the files too, and their cached lyrics). Views confirm first.
+    /// Deletes songs from the phone (the files too; the library drops their cover and cached lyrics). Views
+    /// confirm first.
     func delete(_ ids: [String]) {
         player.forget(ids)
         library.remove(ids)
-        for id in ids { LyricsFiles.forget(id) }
         say(ids.count == 1 ? "Song deleted" : Fmt.count(ids.count, "song") + " deleted")
     }
 

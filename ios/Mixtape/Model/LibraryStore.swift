@@ -16,6 +16,8 @@ struct ImportSummary {
     var failed = 0
     /// The songs that went in: file name in Documents/Music -> the new song's id.
     var ids: [String: String] = [:]
+    /// Songs a rescan took out because their file was gone (the player has to let go of them too).
+    var removedIDs: [String] = []
 
     var message: String {
         var parts: [String] = []
@@ -40,6 +42,8 @@ final class LibraryStore: ObservableObject {
 
     private var index: [String: Int] = [:]
     private var saveWork: DispatchWorkItem?
+    /// The library file's writes, one at a time.
+    private let saveQueue = DispatchQueue(label: "Mixtape.librarySave", qos: .utility)
     private var busy = false
     /// Files in Music that are not songs we can play (or repeat one we have): not tried again this session.
     private var skipped: Set<String> = []
@@ -119,7 +123,7 @@ final class LibraryStore: ObservableObject {
     }
 
     /// Picks up audio files that reached Documents some other way (the Files app, "Open in", a copy over USB)
-    /// and forgets songs whose file was deleted there.
+    /// and forgets songs whose file was deleted there (their ids are in the summary's `removedIDs`).
     @discardableResult
     func rescanDocuments() async -> ImportSummary {
         let fm = FileManager.default
@@ -143,6 +147,7 @@ final class LibraryStore: ObservableObject {
             }
         }
         var summary = ImportSummary()
+        summary.removedIDs = missing
         if !inMusic.isEmpty {
             let s = await run(inMusic, move: false)
             summary.added += s.added; summary.failed += s.failed
@@ -246,15 +251,18 @@ final class LibraryStore: ObservableObject {
         scheduleSave()
     }
 
-    /// Takes songs out of the library (and every playlist). `deleteFiles`: also delete the audio and cover files.
+    /// Takes songs out of the library (and every playlist), with the cover and cached lyrics Mixtape kept for
+    /// them. `deleteFiles`: also delete the audio files.
     func remove(_ ids: [String], deleteFiles: Bool = true) {
         let gone = Set(ids)
         guard !gone.isEmpty else { return }
-        if deleteFiles {
-            for t in tracks where gone.contains(t.id) {
-                try? FileManager.default.removeItem(at: fileURL(t))
-                if t.hasArtwork { ArtworkStore.shared.delete(t.id) }
-            }
+        for t in tracks where gone.contains(t.id) {
+            if deleteFiles { try? FileManager.default.removeItem(at: fileURL(t)) }
+            // these go whichever way the song left (a rescan finding its file deleted in the Files app too): a
+            // re-added song gets a new id, so they would never be used or cleaned up again. The cover file is tried
+            // whatever hasArtwork says (one saved by a lookup that had not noted it yet); a missing one is no harm.
+            ArtworkStore.shared.delete(t.id)
+            LyricsFiles.forget(t.id)
         }
         tracks.removeAll { gone.contains($0.id) }
         for i in playlists.indices { playlists[i].trackIDs.removeAll { gone.contains($0) } }
@@ -278,6 +286,21 @@ final class LibraryStore: ObservableObject {
     func modify(_ id: String, _ change: (inout Track) -> Void) {
         guard let i = index[id] else { return }
         change(&tracks[i])
+        scheduleSave()
+    }
+
+    /// The same for several songs at once (the loudness pass's batches): the list changes in one go, so the views
+    /// hear of it once and the library is saved once. Ids no longer in the library are skipped.
+    func modify(each ids: [String], _ change: (inout Track) -> Void) {
+        var changed = tracks
+        var any = false
+        for id in ids {
+            guard let i = index[id] else { continue }
+            change(&changed[i])
+            any = true
+        }
+        guard any else { return }
+        tracks = changed
         scheduleSave()
     }
 
@@ -439,7 +462,9 @@ final class LibraryStore: ObservableObject {
         saveWork?.cancel()
         saveWork = nil
         let file = LibraryFile(version: 2, tracks: tracks, playlists: playlists, plays: plays)
-        DispatchQueue.global(qos: .utility).async {
+        // one write after another, in the order asked: on a shared queue a large library's older snapshot could
+        // finish last and be what is left on disk
+        saveQueue.async {
             guard let data = try? JSONEncoder().encode(file) else { return }
             try? data.write(to: Paths.libraryFile, options: .atomic)
         }

@@ -216,6 +216,9 @@ final class Player: ObservableObject {
     func clearUpNext() {
         guard queue.indices.contains(index) else { return }
         queue = [queue[index]]
+        // the playing song is the queue's only one now, so its place is the first; the old place would point past
+        // the end, and the next song or one added after it would be read from the wrong place
+        index = 0
         baseQueue = queue
         checkSpare()
         scheduleStateSave()
@@ -246,12 +249,17 @@ final class Player: ObservableObject {
     func togglePlayPause() { isPlaying ? pause() : resume() }
 
     func resume() {
-        guard current != nil else {
-            if !queue.isEmpty { load(index, autoplay: true) }
-            return
-        }
         // a sleep timer that ran out while the music was paused is over
         if let end = sleepEndsAt, end <= Date() { setSleepTimer(minutes: nil) }
+        // nothing on the deck (no song yet, or the song would not open and its deck was emptied): open it again,
+        // which goes on to the next song that opens if it still cannot play, so Play never does nothing
+        guard current != nil, deck.isLoaded else {
+            if !queue.isEmpty {
+                failures = 0
+                load(index, autoplay: true)
+            }
+            return
+        }
         guard !isPlaying else { return }
         if deck.isLoaded, deck.pausedFrame >= deck.length {
             // paused on the very end of the song: go on to what comes after it, not back to its top
@@ -313,6 +321,8 @@ final class Player: ObservableObject {
             if index == 0, repeatMode == .all, pos <= 3, queue.count > 1 {
                 load(queue.count - 1, autoplay: isPlaying, quick: true)
             } else {
+                // back to its top: listening to it again counts again, even if it was counted already
+                newSong()
                 seek(to: 0)
             }
             return
@@ -418,7 +428,15 @@ final class Player: ObservableObject {
     /// the listener asked for; with crossfading on and a song playing, the old song fades out over a moment on the
     /// other deck instead of stopping dead.
     private func load(_ i: Int, autoplay: Bool, at time: Double = 0, quick: Bool = false) {
-        guard queue.indices.contains(i) else { return }
+        if let problem = openSong(i, autoplay: autoplay, at: time, quick: quick) {
+            skipBroken(problem, autoplay: autoplay)
+        }
+    }
+
+    /// The work of `load`. Nil when the song opened (or `i` is not in the queue), else what is wrong with it. It
+    /// never calls skipBroken itself, so skipBroken can walk a long run of bad songs in a loop.
+    private func openSong(_ i: Int, autoplay: Bool, at time: Double = 0, quick: Bool = false) -> String? {
+        guard queue.indices.contains(i) else { return nil }
         let fadeOut = quick && autoplay && isPlaying && prefs.crossfade > 0 && deck.node.isPlaying
         let outLevel = deck.fader.outputVolume
         settle(resetFader: !fadeOut)
@@ -431,8 +449,7 @@ final class Player: ObservableObject {
         index = i
         guard let t = library.track(queue[i]) else {
             settle()
-            skipBroken("That song is no longer in the library", autoplay: autoplay)
-            return
+            return "That song is no longer in the library"
         }
         let f: AVAudioFile
         do {
@@ -440,8 +457,7 @@ final class Player: ObservableObject {
         } catch {
             current = t
             settle()
-            skipBroken("\u{201C}\(t.displayTitle)\u{201D} could not be opened", autoplay: autoplay)
-            return
+            return "\u{201C}\(t.displayTitle)\u{201D} could not be opened"
         }
         deck.load(f, track: t, in: engine, at: time)
         current = t
@@ -469,21 +485,30 @@ final class Player: ObservableObject {
             if engine.isRunning { engine.pause() }
             updateNowPlaying()
         }
+        return nil
     }
 
-    /// A song that cannot play: say so and go on to the next, unless every song in the queue failed.
+    /// A song that cannot play: say so and go on to the next, unless every song in the queue failed. A loop, not
+    /// a call back into load per bad song: a long run of missing songs (a folder deleted in the Files app) would
+    /// otherwise nest one call per song on the main thread and could overflow its stack.
     private func skipBroken(_ message: String, autoplay: Bool) {
-        lastError = message
-        failures += 1
-        deck.clear()
-        isPlaying = false
-        stopTicker()
-        if autoplay, failures < queue.count, index + 1 < queue.count || repeatMode == .all {
+        var message = message
+        while true {
+            lastError = message
+            failures += 1
+            deck.clear()
+            isPlaying = false
+            stopTicker()
+            guard autoplay, failures < queue.count, index + 1 < queue.count || repeatMode == .all else { break }
             let nextIndex = index + 1 < queue.count ? index + 1 : 0
-            load(nextIndex, autoplay: true)
-        } else {
-            updateNowPlaying()
+            guard let problem = openSong(nextIndex, autoplay: true) else { return }
+            message = problem
         }
+        // nothing left to try: the engine stops too, or it would go on rendering silence with the session active and
+        // keep the app awake in the background
+        stopRamp()
+        if engine.isRunning { engine.pause() }
+        updateNowPlaying()
     }
 
     /// Plays the playing deck's song from where it stands.
@@ -526,7 +551,8 @@ final class Player: ObservableObject {
             load(index + 1, autoplay: keepPlaying, quick: !auto)
         } else if repeatMode == .all || (!auto && queue.count > 1) {
             if shuffle, auto {
-                let cur = queue[index]
+                // currentID, not queue[index]: a place past the end must not trap here
+                let cur = currentID
                 var rest = queue
                 rest.shuffle()
                 if rest.first == cur, rest.count > 1 { rest.swapAt(0, rest.count - 1) }
@@ -539,6 +565,8 @@ final class Player: ObservableObject {
             settle()
             deck.stop()
             deck.pausedFrame = 0
+            // playing it again from its top is a new listen, which counts again
+            newSong()
             isPlaying = false
             clock.position = 0
             lastHeardPos = 0
@@ -922,6 +950,8 @@ final class Player: ObservableObject {
             load(n, autoplay: false)
         } else {
             deck.pausedFrame = 0
+            // playing it again from its top is a new listen, which counts again
+            newSong()
             clock.position = 0
             lastHeardPos = 0
             updateNowPlaying()
@@ -1280,7 +1310,12 @@ final class Player: ObservableObject {
         guard !known.isEmpty else { return }
         queue = known
         baseQueue = s.baseQueue.filter { library.track($0) != nil }
-        let i = min(max(0, s.index), known.count - 1)
-        load(i, autoplay: false, at: s.position)
+        // the saved place counts songs that may be gone now: the song's place among the ones left is the number
+        // of songs left before it. Its time only means something if that song itself is still there (otherwise the
+        // next one starts from its top).
+        let cut = min(max(0, s.index), s.queue.count)
+        let before = s.queue[..<cut].filter { library.track($0) != nil }.count
+        let sameSong = cut < s.queue.count && library.track(s.queue[cut]) != nil
+        load(min(before, known.count - 1), autoplay: false, at: sameSong ? s.position : 0)
     }
 }

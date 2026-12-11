@@ -265,7 +265,25 @@ final class LoudnessScanner: ObservableObject {
 
     private func work(_ library: LibraryStore, _ gen: Int) async {
         isRunning = true
+        // What was measured waits here and goes into the library ten songs (or five seconds) at a time, and when
+        // the pass ends or is paused. One song at a time would rewrite the whole library file and redraw every
+        // song list once a song, thousands of times on a first scan.
+        var batch: [String: FoundLevels] = [:]
+        var batchStarted = Date()
+        func store() {
+            guard !batch.isEmpty else { return }
+            let results = batch
+            batch = [:]
+            library.modify(each: Array(results.keys)) { t in
+                guard let found = results[t.id] else { return }
+                if let g = found.trackGain { t.trackGain = g }
+                if let l = found.loudness { t.loudness = l }
+                if t.albumGain == nil { t.albumGain = found.albumGain }
+                if t.peak == nil { t.peak = found.peak }
+            }
+        }
         defer {
+            store()
             if gen == generation {
                 isRunning = false
                 task = nil
@@ -275,10 +293,12 @@ final class LoudnessScanner: ObservableObject {
         while gen == generation, !Task.isCancelled, Prefs.shared.measureLoudness {
             // an import is reading tags: let it have the phone first
             if library.importProgress != nil {
+                store()
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 continue
             }
-            let todo = library.tracks.filter { needsMeasuring($0) && !failed.contains($0.id) }
+            // songs measured but not yet stored still look unmeasured in the library: they are not done again
+            let todo = library.tracks.filter { needsMeasuring($0) && !failed.contains($0.id) && batch[$0.id] == nil }
             total = measured + todo.count
             guard let next = todo.first else { break }
             let id = next.id
@@ -288,13 +308,10 @@ final class LoudnessScanner: ObservableObject {
             let result = await measuring.value
             guard gen == generation, !Task.isCancelled else { break }
             if let found = result {
-                library.modify(id) { t in
-                    if let g = found.trackGain { t.trackGain = g }
-                    if let l = found.loudness { t.loudness = l }
-                    if t.albumGain == nil { t.albumGain = found.albumGain }
-                    if t.peak == nil { t.peak = found.peak }
-                }
+                if batch.isEmpty { batchStarted = Date() }
+                batch[id] = found
                 measured += 1
+                if batch.count >= 10 || Date().timeIntervalSince(batchStarted) >= 5 { store() }
             } else {
                 failed.insert(id)
             }

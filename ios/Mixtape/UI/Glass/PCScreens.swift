@@ -916,7 +916,7 @@ private struct PCGroupBadge: View {
                 .font(.system(size: 20))
                 .foregroundColor(Theme.accent.opacity(0.85))
                 .accessibilityLabel("On this iPhone")
-        } else if let f = transfers.fraction(of: ids) {
+        } else if let f = transfers.fraction(of: ids, onPhone: pc.phoneIDs) {
             PCRing(fraction: f)
         }
     }
@@ -1023,7 +1023,7 @@ private struct PCDownloadPill: View {
         let missing = pc.notOnPhone(ids)
         let size = missing.reduce(Int64(0)) { $0 + $1.size }
         VStack(spacing: 6) {
-            if let f = transfers.fraction(of: ids) {
+            if let f = transfers.fraction(of: ids, onPhone: pc.phoneIDs) {
                 GlassPillButton(title: "Copying\u{2026} \(Int((f * 100).rounded()))%", systemName: "arrow.down.circle") {}
                     .disabled(true)
             } else if missing.isEmpty {

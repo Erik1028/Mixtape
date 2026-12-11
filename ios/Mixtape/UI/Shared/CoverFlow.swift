@@ -90,8 +90,9 @@ final class CoverFlowOrientation: ObservableObject {
 }
 
 extension View {
-    /// Cover Flow over the whole screen while the phone is held on its side. Both looks' roots carry this; it stays
-    /// out of the way while Now Playing, a sheet or the file importer is up.
+    /// Cover Flow over the whole screen while the phone is held on its side, or when picked from a menu. Both
+    /// looks' roots carry this; turning the phone stays out of the way while Now Playing, a sheet or the file
+    /// importer is up.
     func coverFlowOnRotate() -> some View {
         modifier(CoverFlowOnRotate())
     }
@@ -110,7 +111,17 @@ struct CoverFlowOnRotate: ViewModifier {
 
     private var stage: some View {
         ZStack {
-            if let turn = shownTurn {
+            // Picked from a menu (View ▸ Cover Flow): shown from here too, so turning the phone the way it invites
+            // does not raise a second Cover Flow underneath. Turned as the phone is held, or for its left side while
+            // it is upright. Closed while on its side, the turned one must not come up in its place; closed upright,
+            // there is nothing to keep down (dismissing then would stop the next turn from opening Cover Flow).
+            if app.showCoverFlow {
+                CoverFlowScreen(turn: device.turn ?? .left) {
+                    app.showCoverFlow = false
+                    if device.turn != nil { device.dismiss() }
+                }
+                .transition(.opacity)
+            } else if let turn = shownTurn {
                 CoverFlowScreen(turn: turn) { device.dismiss() }
                     .transition(.opacity)
             }

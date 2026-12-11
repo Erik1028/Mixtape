@@ -56,7 +56,6 @@ struct RootSwitch: View {
         }
         // the phone turned on its side, or Cover Flow picked from a menu (shown turned, ready for the phone to be)
         .coverFlowOnRotate()
-        .overlay(CoverFlowFromMenu())
         .overlay(ToastOverlay())
         .overlay(ImportBanner(), alignment: .top)
         // one importer for songs, folders and playlists (a view keeps only one working file importer)

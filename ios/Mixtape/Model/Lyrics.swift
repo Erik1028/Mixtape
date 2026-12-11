@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import Combine
+import UIKit
 
 // Lyrics: an .lrc parser, the places a song's words can come from (an .lrc beside the song, the file's own tags,
 // LRCLIB online, and the cache of what was found before), and the store both looks read from. The store follows
@@ -544,6 +545,9 @@ final class LyricsStore: ObservableObject {
     private var work: Task<Void, Never>?
     private var viewers = 0
     private var ticker: AnyCancellable?
+    /// The app is on screen. A lyrics view stays "up" in the background (nothing disappears when the phone is
+    /// locked), so the ticker also asks this.
+    private var foreground = true
     /// The player's clock at its last tick, and when that was.
     private var clockValue: Double = 0
     private var clockStamp = Date()
@@ -560,6 +564,23 @@ final class LyricsStore: ObservableObject {
         // straight through (no hop): a seek has moved the clock by the time `seek(toLine:)` reads it
         player.clock.$position
             .sink { [weak self] p in self?.clockMoved(p) }
+            .store(in: &bag)
+        // the ticker runs only while the song plays and the app is on screen (the retro LCD is up for the whole
+        // session, and a locked phone playing for hours would otherwise wake ten times a second for nothing).
+        // After the hop to the main queue, player.isPlaying holds the new value.
+        player.$isPlaying
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateTicker() }
+            .store(in: &bag)
+        let nc = NotificationCenter.default
+        nc.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.appMoved(foreground: false) }
+            .store(in: &bag)
+        nc.publisher(for: UIApplication.willEnterForegroundNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.appMoved(foreground: true) }
             .store(in: &bag)
     }
 
@@ -604,6 +625,13 @@ final class LyricsStore: ObservableObject {
 
     func detachViewer() {
         viewers = max(0, viewers - 1)
+        updateTicker()
+    }
+
+    /// The app went to the background or came back: the lit line catches up with the song on the way back.
+    private func appMoved(foreground now: Bool) {
+        foreground = now
+        if now { updateCurrent() }
         updateTicker()
     }
 
@@ -762,6 +790,8 @@ final class LyricsStore: ObservableObject {
     private func clockMoved(_ p: Double) {
         clockValue = p
         clockStamp = Date()
+        // the ticker rests while the song is paused: a seek then still moves the lit line
+        if ticker == nil, viewers > 0, foreground { updateCurrent() }
     }
 
     /// Where the song is now. The player's clock ticks four times a second; while the song plays, the time since
@@ -786,9 +816,10 @@ final class LyricsStore: ObservableObject {
         }
     }
 
-    /// Ten looks a second, only while a lyrics view is up and there are timed lines to light.
+    /// Ten looks a second, only while a lyrics view is up, there are timed lines to light, the song plays (paused,
+    /// the clock moves only by a seek, which `clockMoved` follows) and the app is on screen.
     private func updateTicker() {
-        let wanted = viewers > 0 && canNudge
+        let wanted = viewers > 0 && canNudge && player.isPlaying && foreground
         if wanted, ticker == nil {
             ticker = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect().sink { [weak self] _ in
                 self?.updateCurrent()

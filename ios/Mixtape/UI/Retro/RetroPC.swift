@@ -859,7 +859,7 @@ private struct RetroPCGroupLine: View {
 
     private var detail: String {
         if pc.allOnPhone(ids) { return "On phone" }
-        if let f = transfers.fraction(of: ids) { return "\(Int((f * 100).rounded()))%" }
+        if let f = transfers.fraction(of: ids, onPhone: pc.phoneIDs) { return "\(Int((f * 100).rounded()))%" }
         return String(ids.count)
     }
 }
