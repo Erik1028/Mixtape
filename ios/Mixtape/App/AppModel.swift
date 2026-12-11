@@ -16,6 +16,7 @@ import UIKit
 ///   -mixCrossfade <s>      sets the crossfade (this one is saved, like the setting)
 ///   -mixCovers 1           lets the online cover finder run under the harness (off otherwise: no network)
 ///   -mixOptionsTab online  the retro Options dialog opens on its second page
+///   -mixScreen pickerHelp  the LiveContainer "Fix File Picker" help, as if Import Folder had been tapped there
 /// Read where they are used: -mixPC <link> (PCLink.harness, a PC link for this run only), -mixCoverFlow 1 and
 /// -mixCoverFlowFlip 1 (CoverFlowHarness), -mixDemoPlays 1, -mixStatsRange, -mixStatsTab (Stats, RetroStatsTab).
 enum Harness {
@@ -61,6 +62,8 @@ final class AppModel: ObservableObject {
     @Published var showImporter = false
     /// true: the importer picks folders (every song in them); false: files.
     @Published var importFolders = false
+    /// The LiveContainer "Fix File Picker" help (see LiveContainer.pickerNeedsFix).
+    @Published var pickerHelp = false
     /// true: the importer picks an M3U playlist rather than songs.
     @Published var importPlaylist = false
     /// Songs waiting for the "Add to Playlist" sheet.
@@ -242,10 +245,23 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func importFiles() { importPlaylist = false; importFolders = false; showImporter = true }
-    func importFolder() { importPlaylist = false; importFolders = true; showImporter = true }
+    func importFiles() { openImporter(folders: false, playlist: false) }
+    func importFolder() { openImporter(folders: true, playlist: false) }
     /// The importer, for an .m3u / .m3u8 playlist (its songs are found in the library).
-    func importPlaylistFile() { importFolders = false; importPlaylist = true; showImporter = true }
+    func importPlaylistFile() { openImporter(folders: false, playlist: true) }
+
+    /// Inside LiveContainer with its picker fix off, the picker's Open button would only spin: say how to fix
+    /// that first (the help's "Open Anyway" still opens it).
+    private func openImporter(folders: Bool, playlist: Bool) {
+        importFolders = folders
+        importPlaylist = playlist
+        if LiveContainer.pickerNeedsFix { pickerHelp = true } else { showImporter = true }
+    }
+
+    /// "Open Anyway" in that help: once the alert has gone (a picker asked for while it leaves would not show).
+    func openImporterAnyway() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.showImporter = true }
+    }
 
     /// What the file importer handed back.
     func imported(_ result: Result<[URL], Error>) {
