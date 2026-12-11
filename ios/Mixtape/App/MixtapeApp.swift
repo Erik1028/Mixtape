@@ -63,7 +63,7 @@ struct RootSwitch: View {
             Button("Open Anyway") { app.openImporterAnyway() }
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Mixtape runs inside LiveContainer, and there the file picker\u{2019}s Open button only spins until LiveContainer\u{2019}s file picker fix is on for Mixtape.\n\nIn LiveContainer, hold Mixtape\u{2019}s icon \u{25B8} Settings \u{25B8} turn on \u{201C}Fix File Picker\u{201D}. Then close Mixtape and open it again.\n\nYou can also copy songs from Mixtape on your PC over Wi-Fi: \(app.look == .retro ? "File \u{25B8} Copy from PC\u{2026}" : "Settings \u{25B8} Your PC").")
+            Text("Mixtape runs inside LiveContainer, and there the file picker\u{2019}s Open button only spins until LiveContainer\u{2019}s file picker fix is on for Mixtape.\n\nIn LiveContainer, hold Mixtape\u{2019}s icon \u{25B8} Settings \u{25B8} turn on \u{201C}Fix File Picker\u{201D}. Then close Mixtape and open it again.\n\nYou can also copy songs from Mixtape on your PC over Wi-Fi: \(app.look == .retro ? "File \u{25B8} Copy from PC\u{2026}" : "Settings \u{25B8} Your PC.")")
         }
         .task {
             if Harness.screen == "pickerHelp" {
