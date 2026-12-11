@@ -22,7 +22,13 @@ PC listens on TCP **8780** on all interfaces (the first time, Windows asks wheth
 Every `/api/*` request except `hello` and `pair` carries `Authorization: Bearer <key>`. A missing or wrong key → `401`
 `{"error":"key"}`. 30 bad keys or bad codes from one IP within 10 minutes → `429` `{"error":"slow down"}` for the rest
 of those 10 minutes (counted per IP, in memory). A request with the right key is never throttled. Requests whose
-`Host` is not an IP address or `localhost` are refused (`421`), against DNS rebinding.
+`Host` is not an IP address, `localhost`, the PC's computer name or `<name>.local` are refused (`421`), against DNS
+rebinding. Only the `Bearer` scheme counts; another `Authorization` scheme is treated as no key.
+
+Limits: 16 connections per address (an idle keep-alive one of its own makes room), 64 in all (the oldest one that never
+showed the key makes room); a request's head within 10 s of its first byte; 200 requests per connection; a connection
+that never showed the key lives 30 s. Song streams: 4 per address, 12 in all (beyond that `503 {"error":"busy"}` with
+`Retry-After`), and a stream that sends less than 512 KB in any 30 s is cut.
 
 ## Endpoints
 
@@ -41,8 +47,8 @@ Your PC ▸ Scan code". Never shows the key.
 its own /24 subnet to find one).
 
 ### `POST /api/pair` (no key)
-Body `{"code":"482913","device":"iPhone"}` with `Content-Type: application/json` (anything else → `415`, so a web
-page cannot post it) → `200 {"key":"<key>","name":"DESKTOP-1234"}`; a wrong code → `403` `{"error":"code"}` (counts
+Body `{"code":"482913","device":"iPhone"}` with `Content-Type: application/json` (anything else → `415`
+`{"error":"content type"}`, so a web page cannot post it) → `200 {"key":"<key>","name":"DESKTOP-1234"}`; a wrong code → `403` `{"error":"code"}` (counts
 toward the 429 limit).
 
 Pairing by code is a short window, not always on: it is open while the Phone card in Settings is on screen and for
@@ -86,7 +92,8 @@ The file's bytes. `Content-Type` by extension (`audio/mpeg`, `audio/mp4` for m4a
 Unknown id → `404`. The file is read with sharing (another program may have it open) and streamed, never loaded whole.
 
 ### `GET /api/cover/<id>?size=600`
-The cover of song `<id>` as JPEG (quality 88), longest side `size` (64–1200, default 600), never upscaled. Where from:
+The cover of song `<id>` as JPEG (quality 88), longest side `size` rounded up to 128, 300, 600 or 1200 (default 600),
+never upscaled; kept in memory per cover and size. Where from:
 the file's embedded picture, else a cover image beside it (folder.jpg, cover.jpg, front.jpg, AlbumArt*.jpg, any
 single jpg/png in the folder), else the cover Mixtape downloaded for the album. None → `404`. `Cache-Control:
 max-age=86400`.
