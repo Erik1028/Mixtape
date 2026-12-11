@@ -145,7 +145,7 @@ private struct RetroPCConnect: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 RetroGroupBox(title: "Step 1: On the PC") {
-                    Text("Open Mixtape \u{25B8} Settings \u{25B8} Phone and turn it on. The page shows a QR code, the PC's address and a pairing code.")
+                    Text("Open Mixtape \u{25B8} Settings \u{25B8} Safety \u{25B8} Phone and turn it on. The page shows a QR code, the PC's address and a pairing code.")
                         .font(Retro.font(12))
                         .foregroundColor(Retro.text)
                         .fixedSize(horizontal: false, vertical: true)
@@ -366,7 +366,7 @@ private struct RetroPCScanDialog: View {
             VStack(spacing: 0) {
                 RetroDialogCaption(title: "Scan QR Code") { dismiss() }
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(message ?? "Hold this iPhone up to the QR code in Mixtape \u{25B8} Settings \u{25B8} Phone on the PC.")
+                    Text(message ?? "Hold this iPhone up to the QR code in Mixtape \u{25B8} Settings \u{25B8} Safety \u{25B8} Phone on the PC.")
                         .font(Retro.font(12))
                         .foregroundColor(message == nil ? Retro.text : Color(red: 0.6, green: 0, blue: 0))
                         .fixedSize(horizontal: false, vertical: true)

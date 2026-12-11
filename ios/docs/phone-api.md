@@ -9,7 +9,8 @@ Settings ▸ **Phone** ▸ "Let Mixtape for iPhone copy songs from this PC over 
 PC listens on TCP **8780** on all interfaces (the first time, Windows asks whether to let Mixtape through the firewall —
 "Private networks" is enough). The card shows:
 
-- a **QR code** of the pairing link `http://<PC's LAN IPv4>:8780/?k=<key>`
+- a **QR code** of the pairing link `http://<PC's LAN IPv4>:8780/#k=<key>` (the key in the fragment, so a browser that
+  opens it never sends the key; the app also accepts `?k=`)
 - the address `192.168.1.111:8780` and a 6-digit **pairing code** (for phones that cannot scan)
 - **New link**: a new key and a new code; phones paired before are locked out until they pair again.
 
@@ -20,7 +21,8 @@ PC listens on TCP **8780** on all interfaces (the first time, Windows asks wheth
 
 Every `/api/*` request except `hello` and `pair` carries `Authorization: Bearer <key>`. A missing or wrong key → `401`
 `{"error":"key"}`. 30 bad keys or bad codes from one IP within 10 minutes → `429` `{"error":"slow down"}` for the rest
-of those 10 minutes (counted per IP, in memory).
+of those 10 minutes (counted per IP, in memory). A request with the right key is never throttled. Requests whose
+`Host` is not an IP address or `localhost` are refused (`421`), against DNS rebinding.
 
 ## Endpoints
 
@@ -39,8 +41,15 @@ Your PC ▸ Scan code". Never shows the key.
 its own /24 subnet to find one).
 
 ### `POST /api/pair` (no key)
-Body `{"code":"482913","device":"iPhone"}` → `200 {"key":"<key>","name":"DESKTOP-1234"}`; a wrong code → `403`
-`{"error":"code"}` (counts toward the 429 limit).
+Body `{"code":"482913","device":"iPhone"}` with `Content-Type: application/json` (anything else → `415`, so a web
+page cannot post it) → `200 {"key":"<key>","name":"DESKTOP-1234"}`; a wrong code → `403` `{"error":"code"}` (counts
+toward the 429 limit).
+
+Pairing by code is a short window, not always on: it is open while the Phone card in Settings is on screen and for
+10 minutes after the card was last shown (or the feature turned on). Outside it → `403 {"error":"closed"}`. Every
+successful pairing and every 20 wrong codes in total (from all addresses together) give a new code and close the
+window until the card is shown again; the card shows the new code at once. The QR code (which carries the key itself)
+does not need the window.
 
 ### `GET /api/library`
 ```json

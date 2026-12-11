@@ -32,10 +32,21 @@ struct PCLink: Equatable, Codable {
         guard let comps = URLComponents(string: s),
               let scheme = comps.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = comps.host, !host.isEmpty,
-              let key = comps.queryItems?.first(where: { $0.name == "k" })?.value, !key.isEmpty,
+              let key = PCLink.key(in: comps), !key.isEmpty,
               let base = PCLink.makeBase(scheme: scheme, host: host, port: comps.port)
         else { return nil }
         self.init(base: base, key: key, name: "")
+    }
+
+    /// The key: after "#k=" (what the PC's QR code carries - a browser never sends a fragment, so a phone that opens
+    /// the code with the Camera app does not hand the key to the network) or, from older PCs, "?k=".
+    private static func key(in comps: URLComponents) -> String? {
+        if let fragment = comps.fragment, !fragment.isEmpty {
+            var f = URLComponents()
+            f.percentEncodedQuery = fragment
+            if let k = f.queryItems?.first(where: { $0.name == "k" })?.value, !k.isEmpty { return k }
+        }
+        return comps.queryItems?.first(where: { $0.name == "k" })?.value
     }
 
     /// An address as a listener types it: "192.168.1.111", "192.168.1.111:8780", "http://192.168.1.111:8780/",
@@ -96,6 +107,8 @@ enum PCError: Error, LocalizedError, Equatable {
     case refused              // the key is old (a new link was made on the PC)
     case slowDown             // too many wrong codes or keys from this phone (429)
     case badCode              // the 6-digit code was wrong
+    case pairingClosed        // pairing by code is only open while the PC shows its Phone card (and a while after)
+    case busy                 // the PC is serving as many songs as it will at once
     case scanning             // the PC has not finished reading its music
     case noLibrary            // the PC has no music folders
     case gone                 // the PC no longer has that song (or cover)
@@ -110,13 +123,17 @@ enum PCError: Error, LocalizedError, Equatable {
     var message: String {
         switch self {
         case .unreachable:
-            return "Can't reach Mixtape on your PC. Is it running with Settings \u{25B8} Phone turned on, and is this iPhone on the same Wi-Fi?"
+            return "Can't reach Mixtape on your PC. Is it running with Settings \u{25B8} Safety \u{25B8} Phone turned on, and is this iPhone on the same Wi-Fi?"
         case .refused:
             return "This iPhone's link to the PC is no longer valid (a new link was made on the PC). Pair again."
         case .slowDown:
             return "Too many wrong tries. Wait ten minutes, then try again."
         case .badCode:
             return "That pairing code is not right. Check the 6 digits under the QR code on the PC."
+        case .pairingClosed:
+            return "Pairing is closed on the PC. Open Mixtape \u{25B8} Settings \u{25B8} Safety \u{25B8} Phone there (it shows the current code), then try again."
+        case .busy:
+            return "Your PC is busy sending songs. Try again in a moment."
         case .scanning:
             return "Mixtape on the PC is still reading your music. Try again in a moment."
         case .noLibrary:
@@ -126,7 +143,7 @@ enum PCError: Error, LocalizedError, Equatable {
         case .notMixtape:
             return "Something answered at that address, but it is not Mixtape."
         case .badLink:
-            return "That is not a Mixtape pairing link. It looks like http://192.168.1.20:8780/?k=\u{2026}"
+            return "That is not a Mixtape pairing link. It looks like http://192.168.1.20:8780/#k=\u{2026}"
         case .noRoom:
             return "The song could not be saved on this iPhone. Is there room left?"
         case .bad:
@@ -678,10 +695,10 @@ struct PCClient {
         let reason = ((try? JSONDecoder().decode(PCErrorBody.self, from: data))?.error ?? "").lowercased()
         switch code {
         case 401: return .refused
-        case 403: return reason == "code" ? .badCode : .refused
+        case 403: return reason == "code" ? .badCode : reason == "closed" ? .pairingClosed : .refused
         case 429: return .slowDown
         case 404: return .gone
-        case 503: return reason.contains("scan") ? .scanning : .noLibrary
+        case 503: return reason.contains("scan") ? .scanning : reason == "busy" ? .busy : .noLibrary
         default: return reason.isEmpty ? .bad : .server(reason)
         }
     }

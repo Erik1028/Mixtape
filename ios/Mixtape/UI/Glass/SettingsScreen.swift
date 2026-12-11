@@ -165,7 +165,7 @@ private struct SettingsPCSection: View {
         } header: {
             Text("Your PC")
         } footer: {
-            Text("Copy songs from Mixtape on your PC over your home Wi-Fi. Pair once with the QR code or the 6-digit code its Settings \u{25B8} Phone page shows.")
+            Text("Copy songs from Mixtape on your PC over your home Wi-Fi. Pair once with the QR code or the 6-digit code its Settings \u{25B8} Safety \u{25B8} Phone page shows.")
         }
         .listRowBackground(Theme.surface)
     }

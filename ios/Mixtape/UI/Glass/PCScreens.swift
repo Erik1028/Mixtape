@@ -310,7 +310,7 @@ private struct PCConnectHeader: View {
 private struct PCConnectSteps: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            step("1", "On the PC: Mixtape \u{25B8} Settings \u{25B8} Phone \u{25B8} turn it on.")
+            step("1", "On the PC: Mixtape \u{25B8} Settings \u{25B8} Safety \u{25B8} Phone \u{25B8} turn it on.")
             step("2", "Scan the QR code it shows with this button below.")
             step("3", "Pick songs, albums or playlists to copy.")
         }
@@ -444,7 +444,7 @@ private struct PCScanSheet: View {
                     Text(message == nil ? "Scan the code on your PC" : "That did not work")
                         .font(.headline)
                         .foregroundColor(Theme.text)
-                    Text(message ?? "On the PC: Mixtape \u{25B8} Settings \u{25B8} Phone. The QR code is on that page.")
+                    Text(message ?? "On the PC: Mixtape \u{25B8} Settings \u{25B8} Safety \u{25B8} Phone. The QR code is on that page.")
                         .font(.footnote)
                         .foregroundColor(Theme.dim)
                         .multilineTextAlignment(.center)
