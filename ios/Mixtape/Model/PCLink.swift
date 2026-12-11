@@ -661,10 +661,12 @@ struct PCClient {
         return c.url ?? u
     }
 
-    func request(_ url: URL, timeout: TimeInterval = 15, cached: Bool = false) -> URLRequest {
+    /// `signed`: send the key. Not for hello or pair: whatever answers at a saved address (another device that got
+    /// the PC's old address) must not be handed the key before it has said it is Mixtape.
+    func request(_ url: URL, timeout: TimeInterval = 15, cached: Bool = false, signed: Bool = true) -> URLRequest {
         var r = URLRequest(url: url, cachePolicy: cached ? .useProtocolCachePolicy : .reloadIgnoringLocalCacheData,
                            timeoutInterval: timeout)
-        if let key, !key.isEmpty { r.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
+        if signed, let key, !key.isEmpty { r.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
         return r
     }
 
@@ -705,7 +707,7 @@ struct PCClient {
 
     /// GET /api/hello: is it Mixtape, and what is the PC called.
     func hello(timeout: TimeInterval = 6) async throws -> PCHello {
-        let (data, http) = try await send(request(url("api/hello"), timeout: timeout))
+        let (data, http) = try await send(request(url("api/hello"), timeout: timeout, signed: false))
         guard http.statusCode == 200,
               let h = try? JSONDecoder().decode(PCHello.self, from: data),
               h.app.caseInsensitiveCompare("Mixtape") == .orderedSame else { throw PCError.notMixtape }
@@ -714,7 +716,7 @@ struct PCClient {
 
     /// POST /api/pair with the 6-digit code: the key, and the PC's name.
     func pair(code: String, device: String) async throws -> (key: String, name: String) {
-        var r = request(url("api/pair"))
+        var r = request(url("api/pair"), signed: false)
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.httpBody = try? JSONSerialization.data(withJSONObject: ["code": code, "device": device])
