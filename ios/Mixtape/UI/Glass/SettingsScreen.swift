@@ -415,14 +415,11 @@ private struct SettingsAboutSection: View {
 /// The app's tile: the cassette on Mixtape's teal-to-deep gradient.
 private struct SettingsAppTile: View {
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [Theme.accent, Theme.accentDeep], startPoint: .topLeading, endPoint: .bottomTrailing)
-            Image(systemName: "recordingtape")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundColor(Color.white)
-        }
-        .frame(width: 48, height: 48)
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        // Mixtape's own logo (the cassette on the green tile; ios/tools/make_ios_icon.py)
+        Image("Logo")
+            .resizable()
+            .interpolation(.high)
+            .frame(width: 48, height: 48)
     }
 }
 
