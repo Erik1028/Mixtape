@@ -1301,7 +1301,10 @@ final class PCStore: ObservableObject {
             guard queued.contains(song.id), active[song.id] == nil else { continue }
             nextToken += 1
             let token = nextToken
-            let task = Task { [weak self] in await self?.copy(song, token: token) }
+            let task = Task<Void, Never> { [weak self] in
+                guard let self else { return }
+                await self.copy(song, token: token)
+            }
             active[song.id] = (token: token, task: task)
         }
         if active.isEmpty, pendingAt >= pending.count, arrived.isEmpty, !adopting {

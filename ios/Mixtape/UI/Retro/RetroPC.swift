@@ -935,10 +935,10 @@ private struct RetroPCPageView: View {
         case .album(let a):
             var parts = [a.artist]
             if a.year > 0 { parts.append(String(a.year)) }
-            parts.append(Fmt.count(songs.count, "song") + ", " + Fmt.length(total) + ", " + Fmt.bytes(size))
+            parts.append("\(Fmt.count(songs.count, "song")), \(Fmt.length(total)), \(Fmt.bytes(size))")
             return parts.joined(separator: " \u{00B7} ")
         case .playlist:
-            return "Playlist on the PC \u{00B7} " + Fmt.count(songs.count, "song") + ", " + Fmt.length(total)
+            return "Playlist on the PC \u{00B7} \(Fmt.count(songs.count, "song")), \(Fmt.length(total))"
                 + ". Copying it makes the playlist here too."
         }
     }

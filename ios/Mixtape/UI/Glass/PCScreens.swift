@@ -632,10 +632,23 @@ private struct PCBrowserHeader: View {
     @EnvironmentObject var pc: PCStore
     let shelf: PCShelf
 
+    // built step by step: one long string sum is more than the type checker will take in a view body
+    private var summary: String {
+        let songs: String = Fmt.count(shelf.songs.count, "song")
+        let size: String = Fmt.bytes(shelf.totalSize)
+        let name: String = pc.link?.displayName ?? "your PC"
+        return "\(songs) \u{00B7} \(size) on \(name)"
+    }
+
+    private var missingLine: String {
+        let songs: String = Fmt.count(pc.missingCount, "song")
+        let size: String = Fmt.bytes(pc.missingSize)
+        return "\(songs) \u{00B7} \(size)"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(Fmt.count(shelf.songs.count, "song") + " \u{00B7} " + Fmt.bytes(shelf.totalSize) + " on "
-                 + (pc.link?.displayName ?? "your PC"))
+            Text(summary)
                 .font(.subheadline)
                 .foregroundColor(Theme.dim)
                 .lineLimit(2)
@@ -643,7 +656,7 @@ private struct PCBrowserHeader: View {
                 GlassPillButton(title: "Download All Not on iPhone", systemName: "arrow.down.circle", prominent: true) {
                     pc.downloadAllMissing()
                 }
-                Text(Fmt.count(pc.missingCount, "song") + " \u{00B7} " + Fmt.bytes(pc.missingSize))
+                Text(missingLine)
                     .font(.footnote)
                     .foregroundColor(Theme.dim)
                     .frame(maxWidth: .infinity)
@@ -1047,7 +1060,7 @@ struct PCAlbumScreen: View {
             ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
                 PCSongButton(song: s, number: s.track > 0 ? s.track : i + 1)
             }
-            Text(Fmt.count(songs.count, "song") + ", " + Fmt.length(album.duration) + " \u{00B7} " + Fmt.bytes(album.size))
+            Text("\(Fmt.count(songs.count, "song")), \(Fmt.length(album.duration)) \u{00B7} \(Fmt.bytes(album.size))")
                 .font(.footnote)
                 .foregroundColor(Theme.dim)
                 .libraryPlainRow(top: 14, bottom: 30)
@@ -1148,7 +1161,7 @@ struct PCPlaylistScreen: View {
                     .foregroundColor(Theme.text)
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
-                Text(Fmt.count(songs.count, "song") + ", " + Fmt.length(songs.reduce(0.0) { $0 + $1.duration }))
+                Text("\(Fmt.count(songs.count, "song")), \(Fmt.length(songs.reduce(0.0) { (sum: Double, s: PCSong) -> Double in sum + s.duration }))")
                     .font(.subheadline)
                     .foregroundColor(Theme.dim)
                     .padding(.top, 4)
