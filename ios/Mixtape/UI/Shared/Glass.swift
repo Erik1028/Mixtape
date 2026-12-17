@@ -78,6 +78,8 @@ struct GlassPillButton: View {
     var systemName: String? = nil
     var prominent: Bool = false
     var destructive: Bool = false
+    /// The prominent fill, when not Mixtape's teal (an album's cover accent).
+    var accent: Color? = nil
     let action: () -> Void
 
     var body: some View {
@@ -91,7 +93,7 @@ struct GlassPillButton: View {
             .frame(maxWidth: .infinity)
             .frame(height: 50)
             .contentShape(Capsule())
-            .glassSurface(Capsule(), tint: prominent ? Theme.accent : (destructive ? Theme.danger.opacity(0.35) : nil),
+            .glassSurface(Capsule(), tint: prominent ? (accent ?? Theme.accent) : (destructive ? Theme.danger.opacity(0.35) : nil),
                           interactive: true)
         }
         .buttonStyle(PressStyle())

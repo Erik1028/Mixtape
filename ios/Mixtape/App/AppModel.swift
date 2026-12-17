@@ -3,7 +3,7 @@ import Combine
 import UIKit
 
 /// The simulator job's launch arguments (.github/workflows/ios.yml). A phone never starts the app with them.
-///   -mixScreen <name>      opens one state for its screenshot (see each root's harness switch): songs, albums,
+///   -mixScreen <name>      opens one state for its screenshot (see each root's harness switch): home, songs, albums,
 ///                          album, artists, artist, playlists, playlist, search, nowplaying, queue, eq, lyrics,
 ///                          settings, settingsPlayback, settingsOnline, stats, pcConnect, pc, pcAlbum, pcTransfer,
 ///                          and in the retro look also retroLyrics, retroStats, retroOptions, retroPC, retroPCCopy

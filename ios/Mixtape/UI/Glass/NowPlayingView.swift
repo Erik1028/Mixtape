@@ -363,52 +363,12 @@ private struct NowPlayingBackdrop: View {
             withAnimation(.easeInOut(duration: 0.45)) { image = nil }
             return
         }
-        let made = await NowPlayingBlur.image(for: id)
+        let made = await CoverBlur.image(for: id)
         if Task.isCancelled { return }
         withAnimation(.easeInOut(duration: 0.45)) {
             image = made
             imageKey = id
         }
-    }
-}
-
-/// Blurred, saturated copies of covers for the backdrop: made once per song from a small decode, off the main
-/// thread, so the screen draws a plain picture rather than blurring live every frame.
-private enum NowPlayingBlur {
-    static let cache = NSCache<NSString, UIImage>()
-    static let context = CIContext(options: nil)
-
-    static func image(for trackID: String) async -> UIImage? {
-        let key = trackID as NSString
-        if let hit = cache.object(forKey: key) { return hit }
-        guard let source = await ArtworkStore.shared.image(trackID, pixels: 200) else { return nil }
-        let made: UIImage? = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-            NowPlayingBlur.blurred(source)
-        }.value
-        if let made { cache.setObject(made, forKey: key) }
-        return made
-    }
-
-    static func blurred(_ image: UIImage) -> UIImage? {
-        let input: CIImage
-        if let cg = image.cgImage {
-            input = CIImage(cgImage: cg)
-        } else if let ci = CIImage(image: image) {
-            input = ci
-        } else {
-            return nil
-        }
-        let extent = input.extent
-        guard extent.width > 0, extent.height > 0 else { return nil }
-        let sigma = Double(max(extent.width, extent.height)) * 0.075
-        let soft = input.clampedToExtent().applyingGaussianBlur(sigma: sigma)
-        let rich = soft.applyingFilter("CIColorControls", parameters: [
-            kCIInputSaturationKey: 1.7,
-            kCIInputContrastKey: 1.05,
-            kCIInputBrightnessKey: -0.02,
-        ])
-        guard let out = context.createCGImage(rich, from: extent) else { return nil }
-        return UIImage(cgImage: out)
     }
 }
 

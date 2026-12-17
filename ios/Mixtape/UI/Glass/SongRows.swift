@@ -169,10 +169,12 @@ struct LibraryPlayShuffle: View {
     @EnvironmentObject var app: AppModel
     @EnvironmentObject var player: Player
     let ids: [String]
+    /// The Play button's fill (an album's cover accent), Mixtape's teal when nil.
+    var accent: Color? = nil
 
     var body: some View {
         HStack(spacing: 12) {
-            GlassPillButton(title: "Play", systemName: "play.fill", prominent: true) {
+            GlassPillButton(title: "Play", systemName: "play.fill", prominent: true, accent: accent) {
                 player.setShuffle(false)
                 app.play(ids)
             }

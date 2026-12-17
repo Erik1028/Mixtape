@@ -1,6 +1,6 @@
 import SwiftUI
 
-// The modern look: three tabs (Library, Playlists, Settings) on Mixtape's dark ground, the mini player above the
+// The modern look: four tabs (Home, Library, Playlists, Settings) on Mixtape's dark ground, the mini player above the
 // tab bar (the tab view's own bottom accessory on iOS 26), Now Playing as a full-screen cover, and the sheets any
 // screen can raise (Add to Playlist, Get Info, Your PC).
 
@@ -44,6 +44,10 @@ struct GlassRoot: View {
 
     private var tabs: some View {
         TabView(selection: $tab) {
+            NavStack { GlassHomeTab() }
+                .glassMiniPlayerInset()
+                .tabItem { Label("Home", systemImage: "house.fill") }
+                .tag(GlassRootTab.home)
             NavStack { GlassLibraryTab() }
                 .glassMiniPlayerInset()
                 .tabItem { Label("Library", systemImage: "square.stack.fill") }
@@ -88,11 +92,13 @@ struct GlassRoot: View {
 }
 
 private enum GlassRootTab: Hashable {
-    case library, playlists, settings
+    case home, library, playlists, settings
 
-    /// The tab the harness's screen lives in.
+    /// Home, or the tab the harness's screen lives in.
     static var initial: GlassRootTab {
+        guard Harness.active else { return .home }
         switch Harness.screen {
+        case "home": return .home
         case "playlists", "playlist": return .playlists
         case "settings", "settingsPlayback", "settingsOnline", "stats": return .settings
         default: return Harness.screen.hasPrefix("pc") ? .settings : .library
@@ -161,13 +167,22 @@ private struct GlassNowPlayingHost: View {
 // MARK: - Mini player hosting
 
 /// iOS 26: the mini player is the tab view's bottom accessory (Liquid Glass, over the tab bar, folding into it
-/// when the tab bar minimizes on scroll). Before that the tabs carry it themselves (glassMiniPlayerInset).
+/// when the tab bar minimizes on scroll), from 26.1 only while a song is loaded (26.0 cannot switch it off, so
+/// there it says "Not Playing"). Before 26 the tabs carry it themselves (glassMiniPlayerInset).
 private struct GlassTabBarAccessory: ViewModifier {
     @EnvironmentObject var app: AppModel
+    @EnvironmentObject var player: Player
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.1, *) {
+            content
+                .tabViewBottomAccessory(isEnabled: player.current != nil) {
+                    MiniPlayer(standalone: false)
+                        .glassRootEnvironment(app)
+                }
+                .tabBarMinimizeBehavior(.onScrollDown)
+        } else if #available(iOS 26.0, *) {
             content
                 .tabViewBottomAccessory {
                     MiniPlayer(standalone: false)

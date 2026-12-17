@@ -192,6 +192,7 @@ jobs:
           shot 36-retro-pc-copy 14 $RETRO "${PC[@]}" -mixScreen retroPCCopy
           shot 37-picker-help 8 $MODERN -mixScreen pickerHelp
           shot 38-retro-picker-help 8 $RETRO -mixScreen pickerHelp
+          shot 39-home 12 $MODERN -mixScreen home -mixPlay 1 -mixDemoPlays 1
           xcrun simctl terminate "$UDID" mixtape.phone.app || true
           kill "$MOCK" 2>/dev/null || true
           ls -la shots

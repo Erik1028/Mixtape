@@ -77,15 +77,7 @@ private struct LibraryHome: View {
                         prompt: "Songs, artists, albums")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button { app.importFiles() } label: { Label("Import Files\u{2026}", systemImage: "doc.badge.plus") }
-                        Button { app.importFolder() } label: { Label("Import Folder\u{2026}", systemImage: "folder.badge.plus") }
-                        Divider()
-                        Button { app.showPC = true } label: { Label("From Your PC\u{2026}", systemImage: "desktopcomputer") }
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                    .accessibilityLabel("Add Music")
+                    AddMusicMenu()
                 }
             }
     }
@@ -107,6 +99,23 @@ private struct LibraryHome: View {
                 LibraryArtistsList(mode: $mode)
             }
         }
+    }
+}
+
+/// The "+" in the Library and Home bars: import files or a folder, or copy songs from the PC.
+struct AddMusicMenu: View {
+    @EnvironmentObject var app: AppModel
+
+    var body: some View {
+        Menu {
+            Button { app.importFiles() } label: { Label("Import Files\u{2026}", systemImage: "doc.badge.plus") }
+            Button { app.importFolder() } label: { Label("Import Folder\u{2026}", systemImage: "folder.badge.plus") }
+            Divider()
+            Button { app.showPC = true } label: { Label("From Your PC\u{2026}", systemImage: "desktopcomputer") }
+        } label: {
+            Image(systemName: "plus")
+        }
+        .accessibilityLabel("Add Music")
     }
 }
 
@@ -233,16 +242,18 @@ private struct LibrarySearchResults: View {
     }
 }
 
-/// Nothing imported yet: say how songs get in, and offer both ways.
-private struct LibraryEmptyState: View {
+/// Nothing imported yet: say how songs get in, and offer both ways (the Library and Home tabs).
+struct LibraryEmptyState: View {
     @EnvironmentObject var app: AppModel
 
     var body: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
-            Image(systemName: "recordingtape")
-                .font(.system(size: 66, weight: .light))
-                .foregroundColor(Theme.accent)
+            Image("Logo")
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 96, height: 96)
+                .shadow(color: Color.black.opacity(0.4), radius: 14, x: 0, y: 8)
                 .padding(.bottom, 22)
             Text("Your library is empty")
                 .font(.title2.bold())
@@ -278,7 +289,7 @@ private struct LibraryEmptyState: View {
 // MARK: - Album tiles
 
 /// An album tile that opens the album (zooming out of its cover on iOS 18), with the album's actions on a press.
-private struct LibraryAlbumLink: View {
+struct LibraryAlbumLink: View {
     @EnvironmentObject var app: AppModel
     let album: Album
     let ns: Namespace.ID
@@ -300,7 +311,7 @@ private struct LibraryAlbumLink: View {
     }
 }
 
-private struct LibraryAlbumTile: View {
+struct LibraryAlbumTile: View {
     let album: Album
     let ns: Namespace.ID
 
@@ -334,22 +345,30 @@ private struct LibraryAlbumTile: View {
 struct AlbumScreen: View {
     @EnvironmentObject var library: LibraryStore
     let album: Album
+    /// The cover's accent (Play, the artist, the playing song), teal until it is worked out.
+    @State private var accent = Theme.accent
 
     var body: some View {
         let a = library.album(album.id) ?? album
         let songs = library.tracks(a.trackIDs)
         List {
-            AlbumHeader(album: a, meta: AlbumScreen.meta(songs, a))
+            AlbumHeader(album: a, meta: AlbumScreen.meta(songs, a), accent: accent)
                 .libraryPlainRow(top: 8, bottom: 16)
-            AlbumTrackRows(album: a, songs: songs)
+            AlbumTrackRows(album: a, songs: songs, accent: accent)
             Text(AlbumScreen.footer(songs))
                 .font(.footnote)
                 .foregroundColor(Theme.dim)
                 .libraryPlainRow(top: 14, bottom: 30)
         }
-        .libraryList()
+        .listStyle(.plain)
+        .clearListBackground()
+        .background(CoverGlowBackdrop(trackID: a.artworkTrackID, seed: a.title))
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: a.artworkTrackID ?? a.title) {
+            let made = await CoverAccent.color(trackID: a.artworkTrackID, seed: a.title)
+            withAnimation(.easeInOut(duration: 0.3)) { accent = made }
+        }
     }
 
     /// "Rock · 1994" (the parts the tags gave).
@@ -370,6 +389,7 @@ struct AlbumScreen: View {
 private struct AlbumHeader: View {
     let album: Album
     let meta: String
+    let accent: Color
 
     var body: some View {
         VStack(spacing: 0) {
@@ -383,7 +403,7 @@ private struct AlbumHeader: View {
                 .lineLimit(3)
             Text(album.artist)
                 .font(.title3)
-                .foregroundColor(Theme.accent)
+                .foregroundColor(accent)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
                 .padding(.top, 3)
@@ -393,7 +413,7 @@ private struct AlbumHeader: View {
                     .foregroundColor(Theme.dim)
                     .padding(.top, 5)
             }
-            LibraryPlayShuffle(ids: album.trackIDs)
+            LibraryPlayShuffle(ids: album.trackIDs, accent: accent)
                 .padding(.top, 20)
         }
         .frame(maxWidth: .infinity)
@@ -404,6 +424,7 @@ private struct AlbumTrackRows: View {
     @EnvironmentObject var app: AppModel
     let album: Album
     let songs: [Track]
+    let accent: Color
 
     var body: some View {
         let ids = songs.map(\.id)
@@ -411,7 +432,8 @@ private struct AlbumTrackRows: View {
             Button {
                 app.play(ids, startAt: i)
             } label: {
-                AlbumTrackRow(track: t, number: t.trackNumber > 0 ? t.trackNumber : i + 1, albumArtist: album.artist)
+                AlbumTrackRow(track: t, number: t.trackNumber > 0 ? t.trackNumber : i + 1, albumArtist: album.artist,
+                              accent: accent)
             }
             .buttonStyle(LibraryRowButtonStyle())
             .songActions(track: t, list: ids, position: i)
@@ -427,6 +449,7 @@ private struct AlbumTrackRow: View {
     let track: Track
     let number: Int
     let albumArtist: String
+    let accent: Color
 
     private var current: Bool { player.currentID == track.id }
     private var guest: String? {
@@ -441,7 +464,7 @@ private struct AlbumTrackRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.displayTitle)
                     .font(.system(size: 16, weight: current ? .semibold : .regular))
-                    .foregroundColor(current ? Theme.accent : Theme.text)
+                    .foregroundColor(current ? accent : Theme.text)
                     .lineLimit(1)
                 if let guest {
                     Text(guest)
@@ -463,7 +486,7 @@ private struct AlbumTrackRow: View {
         if current {
             Image(systemName: "speaker.wave.2.fill")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(Theme.accent)
+                .foregroundColor(accent)
         } else {
             Text(String(number))
                 .font(.system(size: 15).monospacedDigit())
@@ -479,12 +502,14 @@ struct ArtistScreen: View {
     @EnvironmentObject var library: LibraryStore
     let artist: Artist
     @Namespace private var zoom
+    @State private var accent = Theme.accent
 
     var body: some View {
         let a = library.artist(named: artist.name) ?? artist
+        let face = a.albums.first(where: { $0.artworkTrackID != nil }) ?? a.albums.first
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                ArtistSummary(artist: a)
+                ArtistSummary(artist: a, accent: accent)
                     .padding(.bottom, 24)
                 LazyVGrid(columns: LibraryGrid.columns, spacing: 22) {
                     ForEach(a.albums) { album in
@@ -496,21 +521,26 @@ struct ArtistScreen: View {
             .padding(.top, 4)
             .padding(.bottom, 28)
         }
-        .background(GlassBackdrop())
+        .background(CoverGlowBackdrop(trackID: face?.artworkTrackID, seed: face?.title ?? a.name))
         .navigationTitle(a.name)
         .navigationBarTitleDisplayMode(.large)
+        .task(id: face?.artworkTrackID ?? a.name) {
+            let made = await CoverAccent.color(trackID: face?.artworkTrackID, seed: face?.title ?? a.name)
+            withAnimation(.easeInOut(duration: 0.3)) { accent = made }
+        }
     }
 }
 
 private struct ArtistSummary: View {
     let artist: Artist
+    let accent: Color
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(Fmt.count(artist.albums.count, "album") + " \u{00B7} " + Fmt.count(artist.trackCount, "song"))
                 .font(.subheadline)
                 .foregroundColor(Theme.dim)
-            LibraryPlayShuffle(ids: artist.albums.flatMap { $0.trackIDs })
+            LibraryPlayShuffle(ids: artist.albums.flatMap { $0.trackIDs }, accent: accent)
         }
     }
 }
