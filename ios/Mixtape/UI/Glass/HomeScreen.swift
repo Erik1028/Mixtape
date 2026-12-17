@@ -9,10 +9,12 @@ struct GlassHomeTab: View {
 
     var body: some View {
         Group {
-            if library.tracks.isEmpty && library.importProgress == nil {
-                LibraryEmptyState()
-            } else {
+            if !library.tracks.isEmpty {
                 HomeFeed()
+            } else if library.importProgress != nil {
+                LibraryLoading()   // the first import: nothing to show yet
+            } else {
+                LibraryEmptyState()
             }
         }
         .navigationTitle("Home")
@@ -83,49 +85,88 @@ private struct HomeHeading: View {
 
 // MARK: - The top card
 
+/// What the top card shows.
+private enum HomeHeroChoice: Equatable {
+    case playing(trackID: String)
+    case jumpBack(albumID: String)
+    case shuffle
+}
+
 /// What is playing (tap: Now Playing), else the album last played (tap: the album), else a shuffle of everything.
+/// While a page pushed from Home is up, the card keeps what it showed: playing a song on the "Jump Back In" album
+/// must not swap the card (and drop the link that pushed the page, which would pop it).
 private struct HomeHero: View {
     @EnvironmentObject var app: AppModel
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var player: Player
+    @State private var frozen: HomeHeroChoice?
+
+    private var live: HomeHeroChoice {
+        if let c = player.current { return .playing(trackID: c.id) }
+        if let t = library.recentlyPlayed.first, library.album(t.albumKey) != nil { return .jumpBack(albumID: t.albumKey) }
+        return .shuffle
+    }
 
     var body: some View {
-        if let t = player.current, let album = library.album(t.albumKey) {
-            ZStack(alignment: .trailing) {
-                Button { app.showNowPlaying = true } label: {
-                    HomeHeroCard(label: "Now Playing", title: t.displayTitle, detail: album.title + " \u{00B7} " + album.artist,
-                                 coverID: t.coverID, seed: album.title)
+        card(frozen ?? live)
+            .onAppear { frozen = nil }
+            .onDisappear { frozen = live }
+    }
+
+    @ViewBuilder private func card(_ choice: HomeHeroChoice) -> some View {
+        switch choice {
+        case .playing(let id):
+            if let c = player.current, c.id == id {
+                // the library's copy: a cover found or a tag edited since the song was loaded shows here too
+                let t = library.track(c.id) ?? c
+                let album = library.album(t.albumKey)
+                ZStack(alignment: .trailing) {
+                    Button { app.showNowPlaying = true } label: {
+                        HomeHeroCard(label: "Now Playing", title: t.displayTitle,
+                                     detail: album.map { $0.title + " \u{00B7} " + $0.artist } ?? t.displayArtist,
+                                     coverID: t.coverID, seed: t.album.isEmpty ? t.title : t.album)
+                    }
+                    .buttonStyle(PressStyle())
+                    HomeRoundButton(systemName: player.isPlaying ? "pause.fill" : "play.fill",
+                                    label: player.isPlaying ? "Pause" : "Play") {
+                        player.togglePlayPause()
+                    }
+                    .padding(.trailing, 16)
                 }
-                .buttonStyle(PressStyle())
-                HomeRoundButton(systemName: player.isPlaying ? "pause.fill" : "play.fill",
-                                label: player.isPlaying ? "Pause" : "Play") {
-                    player.togglePlayPause()
-                }
-                .padding(.trailing, 16)
+            } else {
+                shuffleCard
             }
-        } else if let t = library.recentlyPlayed.first, let album = library.album(t.albumKey) {
-            ZStack(alignment: .trailing) {
-                NavigationLink(destination: AlbumScreen(album: album)) {
-                    HomeHeroCard(label: "Jump Back In", title: album.title, detail: album.artist,
-                                 coverID: album.artworkTrackID, seed: album.title)
+        case .jumpBack(let albumID):
+            if let album = library.album(albumID) {
+                ZStack(alignment: .trailing) {
+                    NavigationLink(destination: AlbumScreen(album: album)) {
+                        HomeHeroCard(label: "Jump Back In", title: album.title, detail: album.artist,
+                                     coverID: album.artworkTrackID, seed: album.title)
+                    }
+                    .buttonStyle(PressStyle())
+                    HomeRoundButton(systemName: "play.fill", label: "Play " + album.title) {
+                        player.setShuffle(false)
+                        app.play(album.trackIDs)
+                    }
+                    .padding(.trailing, 16)
                 }
-                .buttonStyle(PressStyle())
-                HomeRoundButton(systemName: "play.fill", label: "Play " + album.title) {
-                    player.setShuffle(false)
-                    app.play(album.trackIDs)
-                }
-                .padding(.trailing, 16)
+            } else {
+                shuffleCard
             }
-        } else {
-            ZStack(alignment: .trailing) {
-                HomeHeroCard(label: "Your Library", title: "Shuffle Everything",
-                             detail: Fmt.count(library.tracks.count, "song") + " \u{00B7} " + Fmt.length(library.totalDuration),
-                             coverID: nil, seed: "Mixtape", logo: true)
-                HomeRoundButton(systemName: "shuffle", label: "Shuffle All") {
-                    app.shufflePlay(library.tracks.map(\.id))
-                }
-                .padding(.trailing, 16)
+        case .shuffle:
+            shuffleCard
+        }
+    }
+
+    private var shuffleCard: some View {
+        ZStack(alignment: .trailing) {
+            HomeHeroCard(label: "Your Library", title: "Shuffle Everything",
+                         detail: Fmt.count(library.tracks.count, "song") + " \u{00B7} " + Fmt.length(library.totalDuration),
+                         coverID: nil, seed: "Mixtape", logo: true)
+            HomeRoundButton(systemName: "shuffle", label: "Shuffle All") {
+                app.shufflePlay(library.tracks.map(\.id))
             }
+            .padding(.trailing, 16)
         }
     }
 }
@@ -194,7 +235,7 @@ private struct HomeCardGround: View {
                     .clipped()
                     .transition(.opacity)
             }
-            LinearGradient(colors: [Color.black.opacity(0.30), Color.black.opacity(0.50)],
+            LinearGradient(colors: [Color.black.opacity(0.48), Color.black.opacity(0.58)],
                            startPoint: .leading, endPoint: .trailing)
         }
         .task(id: coverID) {
@@ -284,13 +325,13 @@ private struct HomeTopSongs: View {
 
 // MARK: - This week
 
-/// The last seven days' listening: time and plays, opening Listening Stats.
+/// This week's listening, the numbers Listening Stats shows for 7 Days (which it opens on).
 private struct HomeListening: View {
     @EnvironmentObject var library: LibraryStore
     @State private var week: (seconds: Double, plays: Int) = (0, 0)
 
     var body: some View {
-        NavigationLink(destination: GlassStatsScreen()) {
+        NavigationLink(destination: GlassStatsScreen(initialRange: .week)) {
             HStack(spacing: 14) {
                 Image(systemName: "chart.bar.fill")
                     .font(.system(size: 20, weight: .semibold))
@@ -317,24 +358,18 @@ private struct HomeListening: View {
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
         .buttonStyle(PressStyle())
-        .task(id: library.plays.count) { week = HomeListening.lastWeek(library) }
+        .task(id: library.plays.count) {
+            let tracks = library.tracks
+            let plays = Stats.demoMode ? Stats.seedDemoPlays(library) : library.plays
+            let report = await Task.detached(priority: .utility) {
+                Stats.compute(tracks: tracks, plays: plays, range: .week)
+            }.value
+            week = (report.seconds, report.plays)
+        }
     }
 
     private var summary: String {
-        week.plays == 0 ? "Nothing played in the last seven days"
+        week.plays == 0 ? "Nothing played in the last 7 days"
             : Fmt.length(week.seconds) + " \u{00B7} " + Fmt.count(week.plays, "play")
-    }
-
-    /// Time and plays in the last seven days (the harness's made-up plays under -mixDemoPlays).
-    static func lastWeek(_ library: LibraryStore) -> (seconds: Double, plays: Int) {
-        let since = Date().addingTimeInterval(-7 * 24 * 3600)
-        let plays = Stats.demoMode ? Stats.seedDemoPlays(library) : library.plays
-        var seconds = 0.0
-        var count = 0
-        for p in plays where p.at >= since {
-            seconds += p.seconds
-            count += 1
-        }
-        return (seconds, count)
     }
 }

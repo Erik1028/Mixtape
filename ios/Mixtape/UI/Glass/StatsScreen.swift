@@ -9,6 +9,13 @@ struct GlassStatsScreen: View {
     @EnvironmentObject var library: LibraryStore
     @StateObject private var stats = StatsModel()
     @State private var byTime = false
+    /// The period to open on (Home's "This Week" opens on 7 Days); nil: the usual one.
+    let initialRange: StatsRange?
+    @State private var rangeSet = false
+
+    init(initialRange: StatsRange? = nil) {
+        self.initialRange = initialRange
+    }
 
     var body: some View {
         ScrollView {
@@ -27,7 +34,11 @@ struct GlassStatsScreen: View {
         }
         .background(GlassBackdrop())
         .navigationTitle("Listening Stats")
-        .onAppear { stats.attach(library) }
+        .onAppear {
+            if !rangeSet, let r = initialRange { stats.range = r }
+            rangeSet = true
+            stats.attach(library)
+        }
         .onChange(of: library.plays.count) { _ in stats.refresh() }
         .onChange(of: library.tracks.count) { _ in stats.refresh() }
     }

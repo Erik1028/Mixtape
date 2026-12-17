@@ -346,7 +346,12 @@ struct AlbumScreen: View {
     @EnvironmentObject var library: LibraryStore
     let album: Album
     /// The cover's accent (Play, the artist, the playing song), teal until it is worked out.
-    @State private var accent = Theme.accent
+    @State private var accent: Color
+
+    init(album: Album) {
+        self.album = album
+        _accent = State(initialValue: CoverAccent.cached(trackID: album.artworkTrackID, seed: album.title) ?? Theme.accent)
+    }
 
     var body: some View {
         let a = library.album(album.id) ?? album
@@ -502,7 +507,14 @@ struct ArtistScreen: View {
     @EnvironmentObject var library: LibraryStore
     let artist: Artist
     @Namespace private var zoom
-    @State private var accent = Theme.accent
+    @State private var accent: Color
+
+    init(artist: Artist) {
+        self.artist = artist
+        let face = artist.albums.first(where: { $0.artworkTrackID != nil }) ?? artist.albums.first
+        _accent = State(initialValue: CoverAccent.cached(trackID: face?.artworkTrackID, seed: face?.title ?? artist.name)
+            ?? Theme.accent)
+    }
 
     var body: some View {
         let a = library.artist(named: artist.name) ?? artist

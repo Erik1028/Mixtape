@@ -45,21 +45,28 @@ enum CoverBlur {
     }
 }
 
-/// A cover's accent: its most vivid colour, brought up to a brightness that reads on the dark ground and carries
-/// dark text (the prominent Play button). A grey cover keeps Mixtape's teal; a song with no cover takes the
+/// A cover's accent: its most vivid colour, made light enough to read on the dark ground and to carry dark text
+/// (the prominent Play button) whatever its hue. A grey cover keeps Mixtape's teal; a song with no cover takes the
 /// generated cover's hue.
 enum CoverAccent {
     private static var cache: [String: Color] = [:]
+
+    /// What is known already (a page opened before starts in its colour, with no fade).
+    static func cached(trackID: String?, seed: String) -> Color? {
+        guard let id = trackID else { return fromHue(Fmt.hue(seed)) }
+        return cache[id]
+    }
 
     @MainActor
     static func color(trackID: String?, seed: String) async -> Color {
         guard let id = trackID else { return fromHue(Fmt.hue(seed)) }
         if let hit = cache[id] { return hit }
-        guard let image = await ArtworkStore.shared.image(id, pixels: 64) else { return fromHue(Fmt.hue(seed)) }
+        // 96 px: ArtworkStore's smallest bucket (a smaller decode would be cached as that bucket's picture)
+        guard let image = await ArtworkStore.shared.image(id, pixels: 96) else { return fromHue(Fmt.hue(seed)) }
         let hsb = await Task.detached(priority: .userInitiated) { CoverAccent.vivid(image) }.value
         let made: Color
         if let hsb {
-            made = Color(hue: hsb.h, saturation: min(max(hsb.s, 0.42), 0.78), brightness: max(hsb.b, 0.86))
+            made = readable(hue: hsb.h, saturation: min(max(hsb.s, 0.42), 0.78), brightness: max(hsb.b, 0.86))
         } else {
             made = Theme.accent
         }
@@ -69,7 +76,31 @@ enum CoverAccent {
 
     /// The generated cover's colour, as an accent.
     static func fromHue(_ h: Double) -> Color {
-        Color(hue: h, saturation: 0.55, brightness: 0.92)
+        readable(hue: h, saturation: 0.55, brightness: 0.92)
+    }
+
+    /// The colour, mixed toward white until its relative luminance reaches 0.38 (teal's is about 0.44): blue and
+    /// violet at full brightness are too dark for the Play button's dark label and for text on the dark ground.
+    static func readable(hue: Double, saturation: Double, brightness: Double) -> Color {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(hue: CGFloat(hue), saturation: CGFloat(saturation), brightness: CGFloat(brightness), alpha: 1)
+            .getRed(&r, green: &g, blue: &b, alpha: &a)
+        func lin(_ c: CGFloat) -> Double {
+            let v = Double(c)
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        func luminance(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> Double {
+            0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        }
+        var t: CGFloat = 0
+        var (rr, gg, bb) = (r, g, b)
+        while luminance(rr, gg, bb) < 0.38 && t < 1 {
+            t += 0.04
+            rr = r + (1 - r) * t
+            gg = g + (1 - g) * t
+            bb = b + (1 - b) * t
+        }
+        return Color(red: Double(rr), green: Double(gg), blue: Double(bb))
     }
 
     /// The most vivid of the cover's pixels at 16 x 16 (saturation times brightness, dark pixels left out), or nil
@@ -109,6 +140,13 @@ struct CoverGlowBackdrop: View {
 
     @State private var image: UIImage?
 
+    init(trackID: String?, seed: String) {
+        self.trackID = trackID
+        self.seed = seed
+        // a cover blurred before shows from the first frame
+        _image = State(initialValue: trackID.flatMap { CoverBlur.cache.object(forKey: $0 as NSString) })
+    }
+
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .top) {
@@ -118,13 +156,15 @@ struct CoverGlowBackdrop: View {
                     .clipped()
                     .mask(LinearGradient(colors: [Color.black, Color.black.opacity(0.75), Color.clear],
                                          startPoint: .top, endPoint: .bottom))
-                LinearGradient(colors: [Color.black.opacity(0.18), Color.clear],
+                // dark enough at the top for the white title on a pale cover
+                LinearGradient(colors: [Color.black.opacity(0.42), Color.black.opacity(0.18), Color.clear],
                                startPoint: .top, endPoint: .center)
             }
         }
         .ignoresSafeArea()
         .task(id: trackID) {
             guard let id = trackID else { image = nil; return }
+            if image != nil, CoverBlur.cache.object(forKey: id as NSString) === image { return }
             let made = await CoverBlur.image(for: id)
             if Task.isCancelled { return }
             withAnimation(.easeInOut(duration: 0.4)) { image = made }
@@ -137,6 +177,9 @@ struct CoverGlowBackdrop: View {
                 .resizable()
                 .scaledToFill()
                 .opacity(0.85)
+        } else if trackID != nil {
+            // the cover is still being blurred: plain ground, not a made-up colour
+            Theme.bg
         } else {
             let h = Fmt.hue(seed)
             LinearGradient(colors: [Color(hue: h, saturation: 0.62, brightness: 0.50),
