@@ -100,7 +100,7 @@ private enum GlassRootTab: Hashable {
         switch Harness.screen {
         case "home": return .home
         case "playlists", "playlist": return .playlists
-        case "settings", "settingsPlayback", "settingsOnline", "stats": return .settings
+        case "settings", "settingsPlayback", "settingsOnline", "stats", "playbackLog": return .settings
         default: return Harness.screen.hasPrefix("pc") ? .settings : .library
         }
     }
@@ -114,6 +114,8 @@ private struct GlassSettingsTab: View {
     var body: some View {
         if Harness.screen == "stats" {
             GlassStatsScreen()
+        } else if Harness.screen == "playbackLog" {
+            PlaybackLogScreen()
         } else if Harness.screen.hasPrefix("pc") {
             GlassPCScreen(store: app.pc)
         } else {

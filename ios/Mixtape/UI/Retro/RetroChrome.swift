@@ -954,6 +954,7 @@ enum RetroMenus {
 
     @ViewBuilder
     static func about(_ nav: RetroNav) -> some View {
+        Button { nav.showLog = true } label: { Label("Playback Log…", systemImage: "list.bullet.rectangle") }
         Button { nav.alert = .about } label: { Label("About Mixtape", systemImage: "info.circle") }
     }
 

@@ -193,9 +193,28 @@ jobs:
           shot 37-picker-help 8 $MODERN -mixScreen pickerHelp
           shot 38-retro-picker-help 8 $RETRO -mixScreen pickerHelp
           shot 39-home 12 $MODERN -mixScreen home -mixPlay 1 -mixDemoPlays 1
+          shot 40-playback-log 8 $MODERN -mixScreen playbackLog
+          shot 41-retro-playback-log 8 $RETRO -mixScreen retroPlaybackLog
           xcrun simctl terminate "$UDID" mixtape.phone.app || true
           kill "$MOCK" 2>/dev/null || true
           ls -la shots
+
+      # Player.selfTest: the engine stopped, the output changed, interruptions; the music has to play on
+      - name: Playback test
+        run: |
+          DATA=$(xcrun simctl get_app_container "$UDID" mixtape.phone.app data)
+          OUT="$DATA/Documents/playback-test.txt"
+          rm -f "$OUT"
+          xcrun simctl launch --terminate-running-process "$UDID" mixtape.phone.app -mixScreen playbackTest
+          for i in $(seq 1 150); do
+            grep -q '^DONE' "$OUT" 2>/dev/null && break
+            sleep 1
+          done
+          cp "$OUT" playback-test.txt || true
+          xcrun simctl terminate "$UDID" mixtape.phone.app || true
+          cat playback-test.txt
+          grep -q '^DONE' playback-test.txt
+          ! grep -q '^FAIL' playback-test.txt
 
       - name: Collect the library file and the app log
         if: always()
@@ -220,4 +239,5 @@ jobs:
             app.log
             mock_pc.log
             library.json
+            playback-test.txt
             sim-build.log

@@ -371,13 +371,26 @@ enum TagReader {
     }
 }
 
+extension UIImage {
+    /// What the decoded picture takes in memory (four bytes a pixel).
+    var decodedBytes: Int { Int(size.width * scale) * Int(size.height * scale) * 4 }
+}
+
 /// Covers are kept as JPEGs (one per song that had one), downscaled once at import, and decoded at the size a
 /// view needs through ImageIO, which never holds the full picture in memory.
 final class ArtworkStore: @unchecked Sendable {
     static let shared = ArtworkStore()
     private let cache = NSCache<NSString, UIImage>()
 
-    init() { cache.countLimit = 400 }
+    /// Bounded by size, not only by number: 400 large covers would be over a gigabyte, and iOS closes the biggest
+    /// apps in the background first, music or not.
+    init() {
+        cache.countLimit = 400
+        cache.totalCostLimit = 96 * 1_048_576
+    }
+
+    /// Lets every decoded cover go (the app went to the background, or memory is short). Views keep the ones they show.
+    func trim() { cache.removeAllObjects() }
 
     func url(_ trackID: String) -> URL { Paths.artwork.appendingPathComponent(trackID + ".jpg") }
 
@@ -423,7 +436,7 @@ final class ArtworkStore: @unchecked Sendable {
                   ] as CFDictionary) else { return nil }
             return UIImage(cgImage: cg)
         }.value
-        if let img { cache.setObject(img, forKey: k) }
+        if let img { cache.setObject(img, forKey: k, cost: img.decodedBytes) }
         return img
     }
 

@@ -1789,7 +1789,12 @@ final class PCCovers {
     private var inflight: [String: Task<(UIImage?, Bool), Never>] = [:]
     private var missing = Set<String>()
 
-    init() { cache.countLimit = 300 }
+    init() {
+        cache.countLimit = 300
+        cache.totalCostLimit = 48 * 1_048_576
+    }
+
+    func trim() { cache.removeAllObjects() }
 
     /// Sizes are bucketed so rows and headers share downloads.
     static func bucket(_ pixels: Int) -> Int { pixels <= 128 ? 128 : (pixels <= 300 ? 300 : 600) }
@@ -1830,7 +1835,7 @@ final class PCCovers {
         let (img, gone) = await task.value
         inflight[k] = nil
         if let img {
-            cache.setObject(img, forKey: k as NSString)
+            cache.setObject(img, forKey: k as NSString, cost: img.decodedBytes)
         } else if gone {
             missing.insert(k)
         }

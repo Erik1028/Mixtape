@@ -210,6 +210,9 @@ private struct SettingsPlaybackSection: View {
             .tint(Theme.accent)
             measuring
             sleepTimer
+            NavigationLink(destination: PlaybackLogScreen()) {
+                Label("Playback Log", systemImage: "list.bullet.rectangle")
+            }
         } header: {
             Text("Playback")
         } footer: {

@@ -207,6 +207,8 @@ final class RetroNav: ObservableObject {
     @Published var showStats = false
     /// The Options dialog is open (View ▸ Options…).
     @Published var showOptions = false
+    /// The Playback Log window is open (Help ▸ Playback Log…).
+    @Published var showLog = false
     /// A playlist written as an .m3u8, waiting in the share sheet (File ▸ Export Playlist).
     @Published var exported: ExportedFile?
     /// The tab the deck's EQ key goes back to.
@@ -269,6 +271,9 @@ struct RetroRoot: View {
             }
             if nav.showOptions {
                 RetroOptionsPanel { nav.showOptions = false }
+            }
+            if nav.showLog {
+                RetroPlaybackLogPanel { nav.showLog = false }
             }
         }
         .transaction { t in t.animation = nil }
@@ -371,6 +376,8 @@ struct RetroRoot: View {
             nav.showStats = true
         case "retroOptions":
             nav.showOptions = true
+        case "retroPlaybackLog":
+            nav.showLog = true
         default:
             break
         }

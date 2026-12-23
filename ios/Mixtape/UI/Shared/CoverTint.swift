@@ -8,7 +8,11 @@ import CoreImage
 /// Blurred, saturated copies of covers: made once per song from a small decode, off the main thread, so a screen
 /// draws a plain picture rather than blurring live every frame.
 enum CoverBlur {
-    static let cache = NSCache<NSString, UIImage>()
+    static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 120
+        return c
+    }()
     static let context = CIContext(options: nil)
 
     static func image(for trackID: String) async -> UIImage? {

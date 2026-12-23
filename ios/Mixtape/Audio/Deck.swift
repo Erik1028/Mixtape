@@ -35,6 +35,9 @@ final class Deck {
     /// The last position the node reported, for the moments it reports none (the engine stopped under it).
     private var lastFrame: AVAudioFramePosition = 0
     private var generation = 0
+    /// The node was told to play (now or at a booked time) and not stopped since. The node's own isPlaying goes off
+    /// when the system stops the engine under it; the song then stands where it was last seen, not where it started.
+    private(set) var started = false
     private var nodeFormat: AVAudioFormat?
 
     init(bus: AVAudioNodeBus) {
@@ -119,6 +122,7 @@ final class Deck {
     /// Stops the node. The stop fires the old segment's completion, which the generation bump makes it ignore.
     func stop() {
         generation &+= 1
+        started = false
         node.stop()
     }
 
@@ -147,7 +151,13 @@ final class Deck {
     func play(from frame: AVAudioFramePosition) {
         stop()
         schedule(from: frame)
-        node.play()
+        start()
+    }
+
+    /// Starts the scheduled segment, now or at a booked host time.
+    func start(at time: AVAudioTime? = nil) {
+        started = true
+        if let time { node.play(at: time) } else { node.play() }
     }
 
     private func finished(_ gen: Int) {
@@ -158,7 +168,7 @@ final class Deck {
     /// The file frame the node is playing now.
     func frameNow() -> AVAudioFramePosition {
         guard let file else { return 0 }
-        guard node.isPlaying else { return pausedFrame }
+        guard node.isPlaying else { return started ? lastFrame : pausedFrame }
         guard let nt = node.lastRenderTime, nt.isSampleTimeValid,
               let pt = node.playerTime(forNodeTime: nt) else { return lastFrame }
         let f = min(file.length, segmentStart + max(0, pt.sampleTime))

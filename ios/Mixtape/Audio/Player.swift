@@ -46,7 +46,7 @@ final class Player: ObservableObject {
     @Published private(set) var sleepAfterSong = false
 
     let clock = PlaybackClock()
-    let eqUnit = AVAudioUnitEQ(numberOfBands: 10)
+    private(set) var eqUnit = AVAudioUnitEQ(numberOfBands: 10)
 
     /// The sleep timer's fade-out at the end, seconds.
     static let sleepFade: Double = 10
@@ -57,6 +57,11 @@ final class Player: ObservableObject {
     private static let armLead: Double = 1.0
     /// A song picked by hand while another plays, with crossfading on: the old one gets out of the way this fast.
     private static let quickFade: Double = 0.3
+    /// The output would not start (Bluetooth headphones just connecting, the route changing twice in a row): how
+    /// long to wait before each new try, seconds. Under the half minute iOS lets an app without sound go on.
+    private static let retryWaits: [Double] = [0.3, 0.6, 1, 2, 3, 4, 5, 6]
+    /// An interruption this short is over for the listener too, whether or not iOS says "carry on" at its end.
+    private static let briefInterruption: Double = 60
 
     /// What the deck that is not playing the song is doing.
     private enum Spare {
@@ -77,10 +82,11 @@ final class Player: ObservableObject {
     private let library: LibraryStore
     private let spectrum: SpectrumModel
     private let prefs: Prefs
-    private let engine = AVAudioEngine()
+    private let equalizer: Equalizer
+    private var engine = AVAudioEngine()
     /// The decks' sub-mixer. Its output volume is the sleep timer's fade.
-    private let mix = AVAudioMixerNode()
-    private let decks: [Deck]
+    private var mix = AVAudioMixerNode()
+    private var decks: [Deck]
     private var active = 0
     private var spare: Spare = .idle
     private var spareIndex = -1          // the queue place of the song on the spare deck (loaded / armed)
@@ -106,7 +112,26 @@ final class Player: ObservableObject {
     private var ticks = 0
     private var stateSave: DispatchWorkItem?
     private var resumeAfterInterruption = false
+    /// Between an interruption's beginning and its end (or the next time the music plays: iOS does not promise an end).
+    private var interrupted = false
+    private var interruptedAt = Date.distantPast
+    /// The music should be playing but the output would not start: the next try, and how many there have been.
+    private var retry: Task<Void, Never>?
+    private var retries = 0
+    private var grace: UIBackgroundTaskIdentifier = .invalid
+    /// The watch over the playing music (see `watch`): ticks without a running engine, ticks without a step
+    /// forward, ticks of plain playing since the last rescue, and rescues without one.
+    private var idleTicks = 0
+    private var stuckTicks = 0
+    private var goodTicks = 0
+    private var rescues = 0
+    private var lastSeenFrame: AVAudioFramePosition = -1
     private var tapInstalled = false
+    #if DEBUG
+    /// The self test's: this many engine starts fail; song ends the engine's stop made up.
+    private var failStarts = 0
+    private var falseEnds = 0
+    #endif
 
     /// The deck playing `current`.
     private var deck: Deck { decks[active] }
@@ -116,8 +141,21 @@ final class Player: ObservableObject {
     init(library: LibraryStore, spectrum: SpectrumModel, equalizer: Equalizer) {
         self.library = library
         self.spectrum = spectrum
+        self.equalizer = equalizer
         prefs = Prefs.shared
         decks = [Deck(bus: 0), Deck(bus: 1)]
+        buildGraph()
+
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+        observeSystem()
+        observePrefs()
+        setUpRemoteCommands()
+        noteLastRun()
+        restoreState()
+    }
+
+    /// Puts the engine together from its parts (at launch, and with new ones after the media services restarted).
+    private func buildGraph() {
         engine.attach(mix)
         engine.attach(eqUnit)
         for d in decks { d.attach(to: engine) }
@@ -126,13 +164,10 @@ final class Player: ObservableObject {
         for d in decks {
             d.onFinish = { [weak self] finished in self?.deckFinished(finished) }
         }
-
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
-        observeSystem()
-        observePrefs()
-        setUpRemoteCommands()
-        restoreState()
     }
+
+    /// The music plays, or will in a moment (the output would not start and is tried again).
+    private var wantsSound: Bool { isPlaying || retry != nil }
 
     // MARK: - What plays
 
@@ -229,7 +264,7 @@ final class Player: ObservableObject {
         let gone = Set(ids)
         guard queue.contains(where: { gone.contains($0) }) else { return }
         let playingGone = currentID.map { gone.contains($0) } ?? false
-        let wasPlaying = isPlaying
+        let wasPlaying = wantsSound
         let before = queue[..<min(index, queue.count)].filter { !gone.contains($0) }.count
         queue.removeAll { gone.contains($0) }
         baseQueue.removeAll { gone.contains($0) }
@@ -249,6 +284,7 @@ final class Player: ObservableObject {
     func togglePlayPause() { isPlaying ? pause() : resume() }
 
     func resume() {
+        cancelRetry()
         // a sleep timer that ran out while the music was paused is over
         if let end = sleepEndsAt, end <= Date() { setSleepTimer(minutes: nil) }
         // nothing on the deck (no song yet, or the song would not open and its deck was emptied): open it again,
@@ -270,7 +306,17 @@ final class Player: ObservableObject {
         }
     }
 
-    func pause() {
+    /// The listener pauses (here, on the lock screen, with the headphones): it stays paused, whatever an
+    /// interruption under way does later. `why` goes in the playback log.
+    func pause(_ why: String = "Paused in Mixtape") {
+        if wantsSound { PlaybackLog.shared.add(why) }
+        cancelRetry()
+        resumeAfterInterruption = false
+        halt()
+    }
+
+    /// Stops the sound where it is.
+    private func halt() {
         catchUp()
         guard isPlaying else { return }
         settle()
@@ -289,6 +335,8 @@ final class Player: ObservableObject {
 
     /// Stops and forgets the queue (and the sleep timer).
     func stop() {
+        cancelRetry()
+        resumeAfterInterruption = false
         settle()
         deck.clear()
         isPlaying = false
@@ -319,7 +367,7 @@ final class Player: ObservableObject {
         let pos = position
         if pos > 3 || index == 0 {
             if index == 0, repeatMode == .all, pos <= 3, queue.count > 1 {
-                load(queue.count - 1, autoplay: isPlaying, quick: true)
+                load(queue.count - 1, autoplay: wantsSound, quick: true)
             } else {
                 // back to its top: listening to it again counts again, even if it was counted already
                 newSong()
@@ -327,7 +375,7 @@ final class Player: ObservableObject {
             }
             return
         }
-        load(index - 1, autoplay: isPlaying, quick: true)
+        load(index - 1, autoplay: wantsSound, quick: true)
     }
 
     func seek(to time: Double) {
@@ -437,6 +485,7 @@ final class Player: ObservableObject {
     /// never calls skipBroken itself, so skipBroken can walk a long run of bad songs in a loop.
     private func openSong(_ i: Int, autoplay: Bool, at time: Double = 0, quick: Bool = false) -> String? {
         guard queue.indices.contains(i) else { return nil }
+        cancelRetry()
         let fadeOut = quick && autoplay && isPlaying && prefs.crossfade > 0 && deck.node.isPlaying
         let outLevel = deck.fader.outputVolume
         settle(resetFader: !fadeOut)
@@ -457,6 +506,11 @@ final class Player: ObservableObject {
         } catch {
             current = t
             settle()
+            // the first ones only: a folder of missing songs would push everything else out of the log
+            if failures < 3 {
+                PlaybackLog.shared.add("\u{201C}\(t.displayTitle)\u{201D} could not be opened (error \((error as NSError).code)) and was skipped",
+                                       problem: true)
+            }
             return "\u{201C}\(t.displayTitle)\u{201D} could not be opened"
         }
         deck.load(f, track: t, in: engine, at: time)
@@ -508,7 +562,9 @@ final class Player: ObservableObject {
         // keep the app awake in the background
         stopRamp()
         if engine.isRunning { engine.pause() }
+        if autoplay { PlaybackLog.shared.add("Stopped: no song left in the queue could be opened", problem: true) }
         updateNowPlaying()
+        noteSounding()
     }
 
     /// Plays the playing deck's song from where it stands.
@@ -521,31 +577,156 @@ final class Player: ObservableObject {
         }
         if !engine.isRunning {
             do {
+                #if DEBUG
+                if failStarts > 0 {
+                    failStarts -= 1
+                    throw NSError(domain: "MixtapeSelfTest", code: -1)
+                }
+                #endif
                 engine.prepare()
                 try engine.start()
             } catch {
-                lastError = "No audio output is available"
                 isPlaying = false
+                stopTicker()
                 updateNowPlaying()
+                startFailed(error)
                 return
             }
         }
         if deck.pausedFrame >= deck.length { deck.pausedFrame = 0 }
         deck.play(from: deck.pausedFrame)
         isPlaying = true
+        if retries > 0 { PlaybackLog.shared.add("The sound is back") }
+        cancelRetry()
+        interrupted = false
+        resumeAfterInterruption = false
         lastHeardPos = deck.seconds(deck.pausedFrame)
         endTicks = 0
+        idleTicks = 0
+        stuckTicks = 0
+        lastSeenFrame = -1
         startTicker()
+        noteSounding()
         let s = sleepLevel()
         mix.outputVolume = s.volume
         if s.fading { startRamp() }
         updateNowPlaying()
     }
 
+    // MARK: - Keeping the music going
+
+    /// The engine would not start. While the output changes hands (headphones connecting, AirPods moving over from
+    /// another device) that passes in a moment, so it is tried again for a while before giving up.
+    private func startFailed(_ error: Error) {
+        let code = (error as NSError).code
+        // something else has the output (a call): the end of the interruption starts the music
+        if interrupted {
+            resumeAfterInterruption = true
+            lastError = "Another app is using the sound"
+            return
+        }
+        guard retries < Player.retryWaits.count else {
+            giveUp(code)
+            return
+        }
+        if retries == 0 {
+            PlaybackLog.shared.add("The sound output would not start (error \(code), \(Player.outputName)); trying again", problem: true)
+            // without sound iOS would put the app to sleep in the background before the next try
+            if grace == .invalid {
+                grace = UIApplication.shared.beginBackgroundTask(withName: "Starting the sound again") { [weak self] in
+                    // called on the main thread; the time has to be handed back before this returns
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        // out of time: no try may be left over to start the music when the app is next opened
+                        if self.retry != nil { self.giveUp(code) } else { self.endGrace() }
+                    }
+                }
+            }
+        }
+        let wait = Player.retryWaits[retries]
+        retries += 1
+        let asked = Date()
+        retry?.cancel()
+        retry = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            // the app was asleep in between: the moment has passed, Play is the listener's again
+            if Date().timeIntervalSince(asked) > wait + 15 { self.giveUp(code); return }
+            self.retry = nil
+            self.restart(playing: true)
+        }
+    }
+
+    /// The output did not start in all that time.
+    private func giveUp(_ code: Int) {
+        PlaybackLog.shared.add("Stopped: the sound output could not be started (error \(code), \(Player.outputName))", problem: true)
+        cancelRetry()
+        lastError = "No audio output is available"
+        noteSounding()
+    }
+
+    /// No more tries to start the output (it plays, or the listener wants something else now).
+    private func cancelRetry() {
+        retry?.cancel()
+        retry = nil
+        retries = 0
+        endGrace()
+    }
+
+    private func endGrace() {
+        guard grace != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(grace)
+        grace = .invalid
+    }
+
+    /// Called by the ticker while the music should be playing: an engine that stopped with no word from the system,
+    /// or a song that stands still, is started again where it was. False when it had to step in.
+    private func watch() -> Bool {
+        guard engine.isRunning else {
+            // the system's own notice (an interruption, a new output) usually comes within the first of these
+            idleTicks += 1
+            if idleTicks >= 4 { rescue("the sound engine had stopped"); return false }
+            return true
+        }
+        idleTicks = 0
+        let f = deck.frameNow()
+        if f != lastSeenFrame || deck.atEnd {
+            lastSeenFrame = f
+            stuckTicks = 0
+            goodTicks += 1
+            if goodTicks >= 40 { rescues = 0 }
+            return true
+        }
+        stuckTicks += 1
+        // AirPlay and Bluetooth may take a second or two to begin
+        if stuckTicks >= 12 { rescue("the song stood still"); return false }
+        return true
+    }
+
+    private func rescue(_ why: String) {
+        goodTicks = 0
+        rescues += 1
+        guard rescues <= 5 else {
+            PlaybackLog.shared.add("Stopped: the sound kept stopping (\(why), \(Player.outputName))", problem: true)
+            rescues = 0
+            lastError = "The sound stopped and could not be started again"
+            halt()
+            return
+        }
+        PlaybackLog.shared.add("The sound stopped by itself (\(why), \(Player.outputName)); started again", problem: true)
+        restart(playing: true)
+    }
+
+    /// Where the sound goes, for the log ("AirPods Pro", "Speaker").
+    private static var outputName: String {
+        let names = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portName)
+        return names.isEmpty ? "no output" : names.joined(separator: " + ")
+    }
+
     /// The next song. `auto`: the last one ended by itself (at the end of the queue the player stops).
     private func advance(auto: Bool) {
         guard !queue.isEmpty else { return }
-        let keepPlaying = auto || isPlaying
+        let keepPlaying = auto || wantsSound
         if index + 1 < queue.count {
             failures = 0
             load(index + 1, autoplay: keepPlaying, quick: !auto)
@@ -562,6 +743,8 @@ final class Player: ObservableObject {
             load(0, autoplay: keepPlaying && (repeatMode == .all || !auto), quick: !auto)
         } else {
             // the end of the queue: stop at the top of the last song
+            if auto { PlaybackLog.shared.add("The queue ended") }
+            cancelRetry()
             settle()
             deck.stop()
             deck.pausedFrame = 0
@@ -685,7 +868,7 @@ final class Player: ObservableObject {
         // too close to make it in time (or a time that makes no sense): the end-of-song callback starts it instead
         guard at > now + AVAudioTime.hostTime(forSeconds: 0.05),
               at < now + AVAudioTime.hostTime(forSeconds: Player.armLead + 1) else { return }
-        other.node.play(at: AVAudioTime(hostTime: at))
+        other.start(at: AVAudioTime(hostTime: at))
         spare = .armed
         spareStartHost = at
     }
@@ -693,7 +876,7 @@ final class Player: ObservableObject {
     /// The crossfade begins: the next song starts now under the playing one, which fades out over `length`.
     private func beginCrossfade(_ length: Double) {
         guard spare == .loaded, engine.isRunning else { return }
-        other.node.play()
+        other.start()
         promote(oldDone: false, fade: length)
     }
 
@@ -770,7 +953,7 @@ final class Player: ObservableObject {
         }
         if spare == .loaded, engine.isRunning {
             // the exact start was missed (a busy moment, or too short a song): the next one starts now
-            other.node.play()
+            other.start()
             promote(oldDone: true, fade: 0)
             return
         }
@@ -790,9 +973,24 @@ final class Player: ObservableObject {
     /// A deck's segment completion (already on the main actor and checked against the deck's generation).
     private func deckFinished(_ d: Deck) {
         if d === deck {
+            let left = deck.duration - deck.position
+            // the system stopping the engine (a call, another output) ends the node's segment too, and that is not
+            // the end of the song: its own notice, or the watch, starts the song again where it was
+            if !engine.isRunning, left > 1 {
+                #if DEBUG
+                falseEnds += 1
+                #endif
+                return
+            }
+            if left > 5, isPlaying {
+                PlaybackLog.shared.add("\u{201C}\(current?.displayTitle ?? "")\u{201D} ran out \(Int(left)) s before its end (a damaged file?)",
+                                       problem: true)
+            }
             activeEnded()
             return
         }
+        // the engine's stop ends the next song's booked segment as well, which has not played a note yet
+        if spare == .armed, !engine.isRunning { return }
         switch spare {
         case .fading:
             // the song before has played out under the new one
@@ -924,13 +1122,14 @@ final class Player: ObservableObject {
         sleepAfterSong = false
         sleepClock?.cancel()
         sleepClock = nil
-        if isPlaying { pause() }
+        pause("The sleep timer ended")
         stopRamp()
         mix.outputVolume = 1
     }
 
     /// "Stop after this song": it has ended. The next song waits, paused, at its top.
     private func sleepAtSongEnd() {
+        PlaybackLog.shared.add("Stopped after the song, as asked (sleep timer)")
         settle()
         deck.stop()
         isPlaying = false
@@ -1039,6 +1238,7 @@ final class Player: ObservableObject {
     private func tick() {
         guard isPlaying else { return }
         catchUp()
+        guard watch() else { return }
         clock.position = deck.position
         countPlay(atEnd: false)
         lookAhead()
@@ -1122,13 +1322,24 @@ final class Player: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] note in self?.routeChanged(note) }
             .store(in: &bag)
-        nc.publisher(for: .AVAudioEngineConfigurationChange, object: engine)
+        nc.publisher(for: .AVAudioEngineConfigurationChange)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.engineChanged() }
+            .sink { [weak self] note in
+                guard let self, (note.object as? AVAudioEngine) === self.engine else { return }
+                self.engineChanged()
+            }
             .store(in: &bag)
         nc.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.mediaReset() }
+            .store(in: &bag)
+        nc.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.memoryLow() }
+            .store(in: &bag)
+        // the app swiped away while it played (iOS says so only while it runs): not a stop to look into
+        nc.publisher(for: UIApplication.willTerminateNotification)
+            .sink { [weak self] _ in self?.closing() }
             .store(in: &bag)
     }
 
@@ -1137,14 +1348,41 @@ final class Player: ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
-            resumeAfterInterruption = isPlaying
-            if isPlaying { pause() }
-        case .ended:
-            let optRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            if resumeAfterInterruption, AVAudioSession.InterruptionOptions(rawValue: optRaw).contains(.shouldResume) {
-                resume()
+            let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt ?? 0
+            // 1, "the app was suspended": old news about a paused app, sent as it wakes up, with no end to follow.
+            // Woken by Play on the lock screen, it would stop the music that has just started.
+            if reason == 1 { return }
+            // the output went away (headphones taken off): the music does not go on by itself after that
+            var unplugged = false
+            if #available(iOS 17.0, *) {
+                unplugged = reason == AVAudioSession.InterruptionReason.routeDisconnected.rawValue
             }
+            interrupted = true
+            interruptedAt = Date()
+            // a second beginning before the first one's end finds the music already stopped: it still goes on after
+            if wantsSound {
+                resumeAfterInterruption = !unplugged
+                PlaybackLog.shared.add(unplugged ? "The sound output was disconnected"
+                    : "Interrupted by iOS (a call, Siri, an alarm or another app's sound)", problem: !unplugged)
+            }
+            cancelRetry()
+            halt()
+        case .ended:
+            interrupted = false
+            guard resumeAfterInterruption, !isPlaying else { return }
             resumeAfterInterruption = false
+            let raw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let carryOn = AVAudioSession.InterruptionOptions(rawValue: raw).contains(.shouldResume)
+            // iOS leaves "carry on" out now and then even after a sound of a few seconds. After a short one with
+            // nothing else playing the listener expects the music back; after a long one it is theirs to start.
+            let brief = Date().timeIntervalSince(interruptedAt) < Player.briefInterruption
+                && !AVAudioSession.sharedInstance().isOtherAudioPlaying
+            if carryOn || brief {
+                PlaybackLog.shared.add("Playing on after the interruption")
+                resume()
+            } else {
+                PlaybackLog.shared.add("Stayed paused after the interruption: iOS did not say to carry on", problem: true)
+            }
         @unknown default:
             break
         }
@@ -1153,16 +1391,29 @@ final class Player: ObservableObject {
     private func routeChanged(_ note: Notification) {
         guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
               let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+        guard reason == .oldDeviceUnavailable, wantsSound else { return }
+        let old = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+        let before = old?.outputs ?? []
+        let now = AVAudioSession.sharedInstance().currentRoute.outputs
+        // something else went away (or the headphones are back already): the sound still comes out where it did
+        if !before.isEmpty, before.map(\.uid) == now.map(\.uid) { return }
         // headphones pulled out: pause, as every player does
-        if reason == .oldDeviceUnavailable, isPlaying { pause() }
+        let name = before.map(\.portName).joined(separator: " + ")
+        pause((name.isEmpty ? "The headphones" : name) + " disconnected")
     }
 
-    /// The output changed under the engine (a new route, another sample rate): the engine has stopped. The mix is
-    /// connected again at the new rate and the song starts again where it was; a crossfade or a booked next song
-    /// is called off (the ticker gets the next song ready again).
+    /// The output changed under the engine (a new route, another sample rate): the engine has stopped.
     private func engineChanged() {
+        // the next try to start the output connects the mix again anyway
+        if retry != nil { return }
+        if isPlaying { PlaybackLog.shared.add("The sound output changed (\(Player.outputName)), playing on") }
+        restart(playing: isPlaying)
+    }
+
+    /// Stops the engine, connects the mix again at the output's rate and (`playing`) starts the song again where it
+    /// was; a crossfade or a booked next song is called off (the ticker gets the next song ready again).
+    private func restart(playing: Bool) {
         catchUp()
-        let wasPlaying = isPlaying
         let at = deck.frameNow()
         settle()
         deck.stop()
@@ -1173,7 +1424,7 @@ final class Player: ObservableObject {
         if engine.isRunning { engine.stop() }
         connectMix()
         clock.position = deck.seconds(at)
-        guard wasPlaying, deck.isLoaded else {
+        guard playing, deck.isLoaded else {
             updateNowPlaying()
             return
         }
@@ -1187,11 +1438,59 @@ final class Player: ObservableObject {
         }
     }
 
-    /// The media services restarted: the session's category is set again before the engine starts again.
+    /// The media services restarted: every audio object made before is dead, so the engine and the decks are made
+    /// anew, the session's category is set again, and the song goes on where it was.
     private func mediaReset() {
+        let playing = wantsSound
+        let at = clock.position
+        let id = currentID
+        let counts = (counted, heard)
+        PlaybackLog.shared.add("iOS restarted its sound service", problem: playing)
+        cancelRetry()
+        interrupted = false
+        resumeAfterInterruption = false
+        stopTicker()
+        stopRamp()
+        isPlaying = false
+        for d in decks { d.onFinish = nil }
+        spare = .idle
+        spareIndex = -1
+        spareID = nil
+        spareFade = 0
+        fade = nil
+        tapInstalled = false
+        engine = AVAudioEngine()
+        mix = AVAudioMixerNode()
+        eqUnit = AVAudioUnitEQ(numberOfBands: 10)
+        decks = [Deck(bus: 0), Deck(bus: 1)]
+        active = 0
+        buildGraph()
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
-        engineChanged()
+        guard current != nil, queue.indices.contains(index) else {
+            updateNowPlaying()
+            return
+        }
+        failures = 0
+        load(index, autoplay: playing, at: at)
+        // the same listen goes on (loading a song starts a new one)
+        if currentID == id { (counted, heard) = counts }
     }
+
+    /// iOS is short of memory, and closes the biggest apps in the background first: let the covers go.
+    private func memoryLow() {
+        if isPlaying {
+            PlaybackLog.shared.add("iOS is running out of memory (Mixtape uses \(PlaybackLog.memoryMB()) MB)", problem: true)
+        }
+        ArtworkStore.shared.trim()
+    }
+
+    /// The app is being closed properly (swiped away).
+    private func closing() {
+        if isPlaying { PlaybackLog.shared.add("Mixtape was closed while it played") }
+        UserDefaults.standard.removeObject(forKey: soundingKey)
+    }
+
+    private static let remotePause = "Paused from the lock screen, headphones or Control Center"
 
     private func setUpRemoteCommands() {
         let rc = MPRemoteCommandCenter.shared()
@@ -1200,11 +1499,14 @@ final class Player: ObservableObject {
             return .success
         }
         rc.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.pause() }
+            Task { @MainActor in self?.pause(Player.remotePause) }
             return .success
         }
         rc.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.togglePlayPause() }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.isPlaying { self.pause(Player.remotePause) } else { self.resume() }
+            }
             return .success
         }
         rc.nextTrackCommand.addTarget { [weak self] _ in
@@ -1297,6 +1599,37 @@ final class Player: ObservableObject {
         let s = SavedState(queue: queue, baseQueue: baseQueue, index: index, position: position,
                            shuffle: shuffle, repeatMode: repeatMode, volume: volume)
         if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: stateKey) }
+        noteSounding()
+    }
+
+    private let soundingKey = "mix.player.sounding"
+
+    /// While the music plays: what, where and in how much memory, so that a launch after iOS closed the app (or it
+    /// crashed) can say so. Nothing while it does not play.
+    private func noteSounding() {
+        let d = UserDefaults.standard
+        guard isPlaying, let t = current else {
+            d.removeObject(forKey: soundingKey)
+            return
+        }
+        d.set([
+            "title": t.displayTitle, "position": position, "at": Date(), "memory": PlaybackLog.memoryMB(),
+            "background": UIApplication.shared.applicationState == .background,
+        ] as [String: Any], forKey: soundingKey)
+    }
+
+    /// At launch: the last run ended in the middle of the music without being closed.
+    private func noteLastRun() {
+        let d = UserDefaults.standard
+        guard let last = d.dictionary(forKey: soundingKey) else { return }
+        d.removeObject(forKey: soundingKey)
+        // the simulator job ends every run that way
+        guard !Harness.active else { return }
+        let title = last["title"] as? String ?? ""
+        let at = (last["at"] as? Date).map(PlaybackLog.stamp) ?? "?"
+        let away = last["background"] as? Bool ?? false
+        PlaybackLog.shared.add("Mixtape stopped running while it played \u{201C}\(title)\u{201D} (closed by iOS, or a crash; last seen \(at), \(Fmt.time(last["position"] as? Double ?? 0)) in, \(away ? "in the background" : "on screen"), \(last["memory"] as? Int ?? 0) MB)",
+                               problem: true)
     }
 
     private func restoreState() {
@@ -1319,3 +1652,195 @@ final class Player: ObservableObject {
         load(min(before, known.count - 1), autoplay: false, at: sameSong ? s.position : 0)
     }
 }
+
+#if DEBUG
+// MARK: - The self test (the simulator job)
+
+extension Player {
+    /// Stops the music in every way iOS can (as far as a simulator can stand in for it) and checks that it plays on
+    /// where it was, or stays quiet where it should. The outcome goes to Documents/playback-test.txt, one line per
+    /// check, and "DONE" at the end.
+    func selfTest() async {
+        let file = Paths.documents.appendingPathComponent("playback-test.txt")
+        var lines: [String] = []
+        func write(_ line: String) {
+            lines.append(line)
+            try? (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        }
+        func wait(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+        /// The song plays and its position moves on.
+        func moving() async -> Bool {
+            let a = position
+            await wait(0.8)
+            return isPlaying && engine.isRunning && position > a + 0.3
+        }
+        func check(_ name: String, _ ok: Bool) {
+            write((ok ? "PASS  " : "FAIL  ") + name + "   [" + String(format: "%.1f", position) + " s, song \(index), playing \(isPlaying), engine \(engine.isRunning)]")
+        }
+        func interruption(_ type: AVAudioSession.InterruptionType, carryOn: Bool = false, reason: UInt = 0) {
+            var info: [AnyHashable: Any] = [AVAudioSessionInterruptionTypeKey: type.rawValue]
+            if type == .ended {
+                info[AVAudioSessionInterruptionOptionKey] = carryOn ? AVAudioSession.InterruptionOptions.shouldResume.rawValue : UInt(0)
+            } else {
+                info[AVAudioSessionInterruptionReasonKey] = reason
+            }
+            NotificationCenter.default.post(name: AVAudioSession.interruptionNotification,
+                                            object: AVAudioSession.sharedInstance(), userInfo: info)
+        }
+        func newOutput() {
+            NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        }
+        /// Playing the first song from 3 s in, nothing left over from the check before.
+        func fresh() async {
+            failStarts = 0
+            rescues = 0
+            play(songs)
+            seek(to: 3)
+            await wait(0.6)
+        }
+
+        PlaybackLog.shared.clear()
+        prefs.crossfade = 0
+        guard let album = library.albums.first(where: { $0.trackIDs.count >= 3 }) else {
+            write("FAIL  no album with three songs")
+            write("DONE")
+            return
+        }
+        let songs = album.trackIDs
+
+        await fresh()
+        check("plays", await moving())
+
+        // the engine stops and nobody says so
+        await fresh()
+        falseEnds = 0
+        var before = position
+        engine.stop()
+        write("      (right after the engine's stop: node playing \(deck.node.isPlaying), position \(String(format: "%.1f", position)))")
+        await wait(2.2)
+        check("silent engine stop: plays on, same song, same place (made-up song ends: \(falseEnds))",
+              await moving() && index == 0 && position > before - 0.6 && position < before + 5)
+
+        // the node stops and the engine runs on
+        await fresh()
+        before = position
+        deck.node.pause()
+        await wait(4.2)
+        check("song standing still: started again", await moving() && index == 0 && position > before - 0.6)
+
+        // another output
+        await fresh()
+        before = position
+        engine.stop()
+        newOutput()
+        await wait(0.5)
+        check("new output: plays on at once", await moving() && index == 0 && position > before - 0.6)
+
+        // another output that is not ready yet, and changes once more while we wait for it
+        await fresh()
+        before = position
+        failStarts = 3
+        engine.stop()
+        newOutput()
+        await wait(0.1)
+        newOutput()
+        await wait(3)
+        check("output not ready at first: tried again", await moving() && index == 0 && position > before - 0.6 && failStarts == 0)
+
+        // the same, but the listener pauses meanwhile
+        await fresh()
+        failStarts = 3
+        engine.stop()
+        newOutput()
+        await wait(0.2)
+        pause()
+        await wait(3)
+        check("paused while it was being tried: stays paused", !isPlaying && retry == nil)
+
+        // interruptions
+        await fresh()
+        before = position
+        interruption(.began)
+        await wait(0.6)
+        check("interrupted: quiet", !isPlaying)
+        interruption(.ended, carryOn: true)
+        await wait(0.5)
+        check("interruption over: plays on", await moving() && position > before - 0.6)
+
+        await fresh()
+        interruption(.began)
+        await wait(0.2)
+        interruption(.began)
+        await wait(0.2)
+        interruption(.ended, carryOn: true)
+        await wait(0.5)
+        check("two beginnings, one end: plays on", await moving())
+
+        await fresh()
+        interruption(.began)
+        await wait(0.3)
+        interruption(.ended)
+        await wait(0.5)
+        check("short interruption without \"carry on\": plays on", await moving())
+
+        await fresh()
+        interruption(.began)
+        await wait(0.2)
+        interruptedAt = Date().addingTimeInterval(-600)
+        interruption(.ended)
+        await wait(0.6)
+        check("long interruption without \"carry on\": stays paused", !isPlaying)
+
+        await fresh()
+        interruption(.began)
+        await wait(0.2)
+        pause()
+        interruption(.ended, carryOn: true)
+        await wait(0.6)
+        check("paused by hand during an interruption: stays paused", !isPlaying)
+
+        await fresh()
+        interruption(.began, reason: 1)
+        await wait(0.3)
+        check("old news of a suspension: plays on", await moving())
+
+        // the output fails just before the interruption is announced
+        await fresh()
+        failStarts = 1
+        engine.stop()
+        newOutput()
+        await wait(0.1)
+        interruption(.began)
+        await wait(0.3)
+        interruption(.ended, carryOn: true)
+        await wait(0.6)
+        check("output lost, then interrupted: plays on after it", await moving())
+
+        // the sound service restarts
+        await fresh()
+        before = position
+        mediaReset()
+        await wait(0.6)
+        check("sound service restarted: plays on, same song, same place",
+              await moving() && index == 0 && position > before - 0.6 && position < before + 4)
+
+        // the next song still follows, and an engine stop near the end does not skip one
+        await fresh()
+        seek(to: clock.duration - 3)
+        await wait(4.5)
+        check("the next song follows", await moving() && index == 1)
+
+        await fresh()
+        seek(to: clock.duration - 2.6)
+        await wait(1.9)
+        engine.stop()
+        await wait(4)
+        check("engine stop with the next song booked: goes on to the next, not past it", await moving() && index == 1)
+
+        pause()
+        write("")
+        write(PlaybackLog.shared.text)
+        write("DONE")
+    }
+}
+#endif

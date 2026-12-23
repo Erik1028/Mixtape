@@ -16,6 +16,8 @@ import UIKit
 ///   -mixCrossfade <s>      sets the crossfade (this one is saved, like the setting)
 ///   -mixCovers 1           lets the online cover finder run under the harness (off otherwise: no network)
 ///   -mixOptionsTab online  the retro Options dialog opens on its second page
+///   -mixScreen playbackLog, retroPlaybackLog  the playback log, with made-up entries
+///   -mixScreen playbackTest  Player.selfTest: stops, interruptions and output changes, into Documents/playback-test.txt
 ///   -mixScreen pickerHelp  the LiveContainer "Fix File Picker" help, as if Import Folder had been tapped there
 /// Read where they are used: -mixPC <link> (PCLink.harness, a PC link for this run only), -mixCoverFlow 1 and
 /// -mixCoverFlowFlip 1 (CoverFlowHarness), -mixDemoPlays 1, -mixStatsRange, -mixStatsTab (Stats, RetroStatsTab).
@@ -160,6 +162,9 @@ final class AppModel: ObservableObject {
             if Harness.sleep > 0 { player.setSleepTimer(minutes: Harness.sleep) }
             if Harness.sleepSong { player.sleepAfterCurrentSong() }
         }
+        #if DEBUG
+        if Harness.screen == "playbackTest" { await player.selfTest() }
+        #endif
         startBackgroundWork()
     }
 
@@ -177,6 +182,9 @@ final class AppModel: ObservableObject {
     func pauseBackgroundWork() {
         LoudnessScanner.shared.pause()
         CoverFetcher.shared.pause()
+        // a small app is the last one iOS closes to make room: the music plays on
+        ArtworkStore.shared.trim()
+        PCCovers.shared.trim()
     }
 
     /// Measures the loudness of songs without levelling tags and looks up missing covers, when the settings allow.
