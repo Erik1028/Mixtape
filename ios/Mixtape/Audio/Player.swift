@@ -1657,11 +1657,18 @@ final class Player: ObservableObject {
 // MARK: - The self test (the simulator job)
 
 extension Player {
+    /// An album with a next song and one after it.
+    private func longAlbum() -> [String] {
+        for a in library.albums where a.trackIDs.count >= 3 { return a.trackIDs }
+        return []
+    }
+
     /// Stops the music in every way iOS can (as far as a simulator can stand in for it) and checks that it plays on
     /// where it was, or stays quiet where it should. The outcome goes to Documents/playback-test.txt, one line per
     /// check, and "DONE" at the end.
     func selfTest() async {
         let file = Paths.documents.appendingPathComponent("playback-test.txt")
+        let songs: [String] = longAlbum()
         var lines: [String] = []
         func write(_ line: String) {
             lines.append(line)
@@ -1701,12 +1708,11 @@ extension Player {
 
         PlaybackLog.shared.clear()
         prefs.crossfade = 0
-        guard let album = library.albums.first(where: { $0.trackIDs.count >= 3 }) else {
+        if songs.isEmpty {
             write("FAIL  no album with three songs")
             write("DONE")
             return
         }
-        let songs = album.trackIDs
 
         await fresh()
         check("plays", await moving())

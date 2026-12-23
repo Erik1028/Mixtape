@@ -68,9 +68,16 @@ jobs:
           name: build-log
           path: build.log
 
+  # Four Macs side by side, each with its own simulator: the screenshots in three parts that do not need each other,
+  # and the playback test. One after another they took over 25 minutes.
   simulator:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [library, extras, retro, playback]
+    name: simulator (${{ matrix.part }})
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -83,62 +90,94 @@ jobs:
           XC=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
           sudo xcode-select -s "$XC"
 
+      # takes minutes and hardly any processor: it starts now and is waited for after the build
+      - name: Start booting an iPhone simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python ios/tools/pick_sim.py)
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          nohup xcrun simctl bootstatus "$UDID" -b > boot.log 2>&1 &
+
       - name: Generate the Xcode project
         run: |
           brew install xcodegen
           cd ios && xcodegen generate
 
-      - name: Build for the simulator
+      - name: Build for the simulator, and make the test music beside it
         run: |
+          pip install -q pillow mutagen
+          python ios/tools/make_test_music.py testmusic --pc pcmusic > music.log 2>&1 &
+          MUSIC=$!
           set +e
           xcodebuild -project ios/Mixtape.xcodeproj -scheme Mixtape -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build-sim \
-            CODE_SIGNING_ALLOWED=NO build > sim-build.log 2>&1
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build > sim-build.log 2>&1
           rc=$?
           grep -E "error:" sim-build.log | sort -u | head -60
           grep -B2 -A6 "error:" sim-build.log | head -200
+          # the compiler itself crashing says no "error:"
+          grep -E "^[0-9]+\.\s+While" sim-build.log | cut -c1-300 | head -12
           tail -5 sim-build.log
+          wait $MUSIC || { cat music.log; exit 1; }
           exit $rc
 
-      - name: Make the test music
+      - name: Wait for the simulator
         run: |
-          pip install pillow mutagen
-          python ios/tools/make_test_music.py testmusic --pc pcmusic
-
-      - name: Boot an iPhone simulator
-        run: |
-          UDID=$(xcrun simctl list devices available -j | python ios/tools/pick_sim.py)
-          echo "UDID=$UDID" >> "$GITHUB_ENV"
-          xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 \
             --wifiBars 3 --cellularBars 4 || true
 
-      - name: Screenshots of every screen
+      - name: Install the app and its songs
         run: |
           APP=$(ls -d build-sim/Build/Products/*-iphonesimulator/Mixtape.app | head -1)
           xcrun simctl install "$UDID" "$APP"
           mkdir -p shots
+          # what the screenshot steps share
+          cat > shot.sh <<'SH'
           shot() {
             name=$1; wait=$2; shift 2
             xcrun simctl launch --terminate-running-process "$UDID" mixtape.phone.app "$@"
             sleep "$wait"
             xcrun simctl io "$UDID" screenshot "shots/$name.png"
           }
+          # the songs go where the Files app would put them, with timed lyrics beside "Operator, Hold the Night"
+          # (the first song -mixPlay plays)
+          add_songs() {
+            xcrun simctl terminate "$UDID" mixtape.phone.app || true
+            DATA=$(xcrun simctl get_app_container "$UDID" mixtape.phone.app data)
+            mkdir -p "$DATA/Documents/Music"
+            cp testmusic/* ios/tools/fixtures/*.lrc "$DATA/Documents/Music/"
+            ls -la "$DATA/Documents/Music"
+          }
+          # the first launch imports everything (and makes the playlists "Road Trip" and "Late Night")
+          import_songs() {
+            add_songs
+            xcrun simctl launch --terminate-running-process "$UDID" mixtape.phone.app $MODERN "$@" -mixScreen songs
+            sleep 14
+          }
+          # The stand-in PC has its own copy of one album the phone has and two albums only it has; it sends slowly,
+          # so a copy is still running at the screenshot. Waits until it answers (it reads the songs' tags first).
+          start_pc() {
+            python -u ios/tools/mock_pc.py pcmusic 8781 --rate 24 --minutes 20 > mock_pc.log 2>&1 &
+            MOCK=$!
+            for i in $(seq 1 30); do
+              curl -s -m 2 http://127.0.0.1:8781/api/hello > /dev/null && break
+              sleep 1
+            done
+          }
           MODERN="-mixLook glass -mixSeedPlaylist 1"
           PLAYING="-mixPlay 1 -mixSpectrumDemo 1"
+          RETRO="-mixLook retro $PLAYING"
+          PC=(-mixPC "http://127.0.0.1:8781/?k=simkey")
+          SH
 
-          # an empty library first, then the songs go where the Files app would put them
+      - name: Screenshots (the library and Now Playing)
+        if: matrix.part == 'library'
+        run: |
+          source ./shot.sh
+          # an empty library first
           shot 01-empty 7 -mixLook glass -mixScreen songs
-          xcrun simctl terminate "$UDID" mixtape.phone.app || true
-          DATA=$(xcrun simctl get_app_container "$UDID" mixtape.phone.app data)
-          mkdir -p "$DATA/Documents/Music"
-          cp testmusic/* "$DATA/Documents/Music/"
-          # timed lyrics beside "Operator, Hold the Night" (the first song -mixPlay plays)
-          cp ios/tools/fixtures/*.lrc "$DATA/Documents/Music/"
-          ls -la "$DATA/Documents/Music"
-
-          # the first launch imports everything (and makes the playlists "Road Trip" and "Late Night")
+          add_songs
+          # the first launch imports everything
           shot 02-songs 14 $MODERN -mixScreen songs
           shot 03-albums 8 $MODERN -mixScreen albums
           shot 04-album 8 $MODERN -mixScreen album
@@ -152,15 +191,11 @@ jobs:
           shot 12-eq 9 $MODERN $PLAYING -mixScreen eq
           shot 13-settings 8 $MODERN -mixScreen settings
 
-          RETRO="-mixLook retro $PLAYING"
-          shot 14-retro-songs 9 $RETRO -mixScreen songs
-          shot 15-retro-albums 8 $RETRO -mixScreen albums
-          shot 16-retro-album 8 $RETRO -mixScreen album
-          shot 17-retro-playlists 8 $RETRO -mixScreen playlists
-          shot 18-retro-playlist 8 $RETRO -mixScreen playlist
-          shot 19-retro-eq 9 $RETRO -mixScreen eq
-
-          # playback settings, lyrics, the sleep timer, stats, Cover Flow, the retro Options dialog
+      - name: Screenshots (settings, lyrics, stats, Cover Flow, Your PC)
+        if: matrix.part == 'extras'
+        run: |
+          source ./shot.sh
+          import_songs
           # (-mixCrossfade is saved like the setting: later runs keep 6 s, which never crossfades an album in order)
           shot 20-settings-playback 9 $MODERN $PLAYING -mixCrossfade 6 -mixSleep 30 -mixScreen settingsPlayback
           shot 21-settings-online 8 $MODERN -mixScreen settingsOnline
@@ -168,40 +203,46 @@ jobs:
           shot 23-lyrics 10 $MODERN $PLAYING -mixScreen lyrics
           shot 24-stats 9 $MODERN -mixScreen stats
           shot 25-coverflow 10 $MODERN $PLAYING -mixScreen coverflow -mixCoverFlow 1
+          shot 37-picker-help 8 $MODERN -mixScreen pickerHelp
+          shot 39-home 12 $MODERN -mixScreen home -mixPlay 1 -mixDemoPlays 1
+          shot 40-playback-log 8 $MODERN -mixScreen playbackLog
+          # "Your PC" last: a copy adds songs to the phone
+          start_pc
+          shot 31-pc-connect 8 $MODERN -mixScreen pcConnect
+          shot 32-pc 10 $MODERN "${PC[@]}" -mixScreen pc
+          shot 33-pc-album 10 $MODERN "${PC[@]}" -mixScreen pcAlbum
+          shot 34-pc-transfer 14 $MODERN "${PC[@]}" -mixScreen pcTransfer
+          kill "$MOCK" 2>/dev/null || true
+
+      - name: Screenshots (the retro look)
+        if: matrix.part == 'retro'
+        run: |
+          source ./shot.sh
+          import_songs -mixCrossfade 6
+          shot 14-retro-songs 9 $RETRO -mixScreen songs
+          shot 15-retro-albums 8 $RETRO -mixScreen albums
+          shot 16-retro-album 8 $RETRO -mixScreen album
+          shot 17-retro-playlists 8 $RETRO -mixScreen playlists
+          shot 18-retro-playlist 8 $RETRO -mixScreen playlist
+          shot 19-retro-eq 9 $RETRO -mixScreen eq
           shot 26-retro-lyrics 10 $RETRO -mixScreen retroLyrics
           shot 27-retro-stats 9 $RETRO -mixScreen retroStats
           shot 28-retro-options 9 $RETRO -mixSleep 30 -mixScreen retroOptions
           shot 29-retro-options-online 9 $RETRO -mixScreen retroOptions -mixOptionsTab online
           shot 30-retro-coverflow 10 $RETRO -mixScreen coverflow -mixCoverFlow 1
-
-          # "Your PC" last (a copy adds songs to the phone). The stand-in PC has its own copy of one album the
-          # phone has and two albums only it has; it sends slowly, so a copy is still running at the screenshot.
-          python -u ios/tools/mock_pc.py pcmusic 8781 --rate 24 --minutes 20 > mock_pc.log 2>&1 &
-          MOCK=$!
-          # wait until it answers (it reads the songs' tags first), at most 30 s
-          for i in $(seq 1 30); do
-            curl -s -m 2 http://127.0.0.1:8781/api/hello > /dev/null && break
-            sleep 1
-          done
-          PC=(-mixPC "http://127.0.0.1:8781/?k=simkey")
-          shot 31-pc-connect 8 $MODERN -mixScreen pcConnect
-          shot 32-pc 10 $MODERN "${PC[@]}" -mixScreen pc
-          shot 33-pc-album 10 $MODERN "${PC[@]}" -mixScreen pcAlbum
-          shot 34-pc-transfer 14 $MODERN "${PC[@]}" -mixScreen pcTransfer
+          shot 38-retro-picker-help 8 $RETRO -mixScreen pickerHelp
+          shot 41-retro-playback-log 8 $RETRO -mixScreen retroPlaybackLog
+          start_pc
           shot 35-retro-pc 10 $RETRO "${PC[@]}" -mixScreen retroPC
           shot 36-retro-pc-copy 14 $RETRO "${PC[@]}" -mixScreen retroPCCopy
-          shot 37-picker-help 8 $MODERN -mixScreen pickerHelp
-          shot 38-retro-picker-help 8 $RETRO -mixScreen pickerHelp
-          shot 39-home 12 $MODERN -mixScreen home -mixPlay 1 -mixDemoPlays 1
-          shot 40-playback-log 8 $MODERN -mixScreen playbackLog
-          shot 41-retro-playback-log 8 $RETRO -mixScreen retroPlaybackLog
-          xcrun simctl terminate "$UDID" mixtape.phone.app || true
           kill "$MOCK" 2>/dev/null || true
-          ls -la shots
 
       # Player.selfTest: the engine stopped, the output changed, interruptions; the music has to play on
       - name: Playback test
+        if: matrix.part == 'playback'
         run: |
+          source ./shot.sh
+          import_songs
           DATA=$(xcrun simctl get_app_container "$UDID" mixtape.phone.app data)
           OUT="$DATA/Documents/playback-test.txt"
           rm -f "$OUT"
@@ -228,12 +269,12 @@ jobs:
             xcrun simctl spawn "$UDID" log show --last 15m --predicate 'process == "Mixtape"' --style compact \
               > app.log || true
           fi
-          touch app.log mock_pc.log
+          touch app.log mock_pc.log playback-test.txt
 
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: simulator-screenshots
+          name: simulator-${{ matrix.part }}
           path: |
             shots
             app.log
