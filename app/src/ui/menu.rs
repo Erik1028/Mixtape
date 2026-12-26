@@ -75,13 +75,14 @@ pub(super) struct Menu {
     whiches: Vec<usize>,
     /// It ends at its place and stands above it.
     up: bool,
+    wide: f32,
     /// The first item that is seen, if there are more than fit.
     first: usize,
 }
 
 impl Menu {
     fn new(at: (f32, f32), about: About, songs: Vec<Arc<Track>>) -> Menu {
-        Menu { at, items: vec![], about, songs, whiches: vec![], up: false, first: 0 }
+        Menu { at, items: vec![], about, songs, whiches: vec![], up: false, wide: WIDTH, first: 0 }
     }
 
     fn add(&mut self, pick: Pick, text: impl Into<String>, on: bool) {
@@ -177,11 +178,16 @@ impl Ui {
         let mut menu = Menu::new((button.x, if up { button.y - gap } else { button.bottom() + gap }), About::Nothing, vec![]);
         menu.up = up;
         menu.add(Pick::AddFolder, "Add a folder…", true);
+        // Of those of the same name also the folder that they are in, as short as it says which.
+        let above = |f: &Path| f.parent().map_or(String::new(), |p| p.display().to_string());
+        let short = |f: &Path| f.parent().and_then(|p| Some((p.parent()?, p.file_name()?))).map_or(above(f), |(more, last)| if more.parent().is_some() { format!("…\\{}", last.to_string_lossy()) } else { above(f) });
         menu.group(|m| {
             for (i, folder) in self.folders.iter().enumerate() {
                 let name = Ui::folder_name(folder);
-                let same = self.folders.iter().filter(|f| Ui::folder_name(f).eq_ignore_ascii_case(&name)).count() > 1;
-                m.add(Pick::LeaveOut(i), format!("Leave out “{name}”{}", folder.parent().filter(|_| same).map_or(String::new(), |p| format!(" in {}", p.display()))), true);
+                let same: Vec<&PathBuf> = self.folders.iter().filter(|f| *f != folder && Ui::folder_name(f).eq_ignore_ascii_case(&name)).collect();
+                let place = if same.iter().any(|f| short(f).eq_ignore_ascii_case(&short(folder))) { above(folder) } else { short(folder) };
+                m.wide = if same.is_empty() { m.wide } else { 340.0 };
+                m.add(Pick::LeaveOut(i), format!("Leave out “{name}”{}", if same.is_empty() { String::new() } else { format!(" in {place}") }), true);
             }
         });
         self.menu = Some(menu);
@@ -319,14 +325,8 @@ impl Ui {
             (View::Playlist(key), Rows::Songs(songs)) if row < songs.len() => {
                 let list = self.list(key).filter(|l| !l.fixed).map(|l| (l.pid, l.name.clone()));
                 if let Some(list) = list {
-                    let rows = self.chosen_rows();
-                    let songs = self.chosen_songs().into_iter().zip(self.whiches(&rows)).collect();
-                    if self.may_change(&self.place()) {
-                        acts.push(Act::Change(self.place(), Change::Remove(list, songs)));
-                        // What comes to be at their place is selected then, not the same song elsewhere in the list.
-                        self.choose(rows.first().copied());
-                        self.taken = true;
-                    }
+                    let songs = self.chosen_songs().into_iter().zip(self.whiches(&self.chosen_rows())).collect();
+                    self.take_out(list, songs, acts);
                 }
             }
             (View::Playlists, Rows::Groups(groups)) => {
@@ -336,6 +336,16 @@ impl Ui {
             }
             (_, Rows::Songs(_)) => self.ask_delete_songs(self.chosen_songs()),
             (_, Rows::Groups(groups)) => self.ask_delete_songs(groups.get(row).map_or(vec![], |g| self.songs_in(&self.inside(&g.key)))),
+        }
+    }
+
+    /// The selected songs of a playlist.
+    fn take_out(&mut self, list: ListName, songs: Vec<(Arc<Track>, usize)>, acts: &mut Vec<Act>) {
+        if self.may_change(&self.place()) {
+            acts.push(Act::Change(self.place(), Change::Remove(list, songs)));
+            // What comes to be at their place is selected then, not the same song elsewhere in the list.
+            self.choose(self.chosen_rows().first().copied());
+            self.taken = true;
         }
     }
 
@@ -422,7 +432,7 @@ impl Ui {
         let s = |v: f32| (v * self.scale).round();
         let gaps = menu.items.iter().filter(|i| i.line).count();
         let (room, near) = (self.size, s(8.0));
-        let (w, h) = (s(WIDTH), s(ITEM) * menu.items.len() as f32 + s(GAP) * gaps as f32 + 2.0 * s(EDGE));
+        let (w, h) = (s(menu.wide), s(ITEM) * menu.items.len() as f32 + s(GAP) * gaps as f32 + 2.0 * s(EDGE));
         let h = h.min(room.1 - 2.0 * near);
         let x = menu.at.0.min(room.0 - w - near).max(near);
         // Above the mouse if there is no room under it.
@@ -537,7 +547,7 @@ impl Ui {
             (Pick::NewList, _) => self.ask_new_list(self.place_of(&songs), songs),
             (Pick::Remove, _) => {
                 if let View::Playlist(key) = &self.view && let Some(list) = self.list_name(key) {
-                    self.change(self.place(), Change::Remove(list, songs.into_iter().zip(menu.whiches).collect()), acts);
+                    self.take_out(list, songs.into_iter().zip(menu.whiches).collect(), acts);
                 }
             }
             (Pick::Rename, About::Group(key)) if let Some(list) = self.list_name(&key) => self.ask_name(self.place(), list),

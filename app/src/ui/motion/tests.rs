@@ -169,6 +169,7 @@ fn the_queue_changes_while_somebody_looks_at_it() {
     let songs = ui.here.tracks.clone();
     (ui.now.track, ui.side) = (Some(songs[0].clone()), true);
     ui.set_queue(songs[1..5].to_vec(), songs[5..35].to_vec(), &songs[40..42]);
+    wait(&mut ui, 300);
     ui.scroll_queue(99.0);
     wait(&mut ui, 1000);
     assert!(ui.queue_scroll.0 > 500.0 && ui.queue_scroll.0 == ui.queue_scroll.1);

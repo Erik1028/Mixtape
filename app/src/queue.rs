@@ -39,6 +39,8 @@ pub struct Queue {
     heard: usize,
     /// Songs of the list that can't be played, or were taken out.
     bad: HashSet<usize>,
+    /// Those of them that were taken out by hand.
+    out: HashSet<usize>,
     failed_in_a_row: usize,
     /// Numbers for the player; the song that is heard, whether it began, and the one that follows with its place.
     ids: u64,
@@ -86,6 +88,7 @@ impl Queue {
         (self.until, self.heard) = (0, 0);
         self.named.clear();
         self.bad.clear();
+        self.out.clear();
         self.failed_in_a_row = 0;
         self.arrange(index);
         self.start(at, playing)
@@ -192,6 +195,7 @@ impl Queue {
         self.list.splice(place..place, fresh);
         self.order.iter_mut().chain(&mut waiting).chain(&mut rest).chain(self.named.iter_mut().map(|n| &mut n.1)).for_each(|i| *i = shift(*i));
         self.bad = self.bad.iter().map(|i| shift(*i)).collect();
+        self.out = self.out.iter().map(|i| shift(*i)).collect();
         // What is wished for again is tried again.
         for i in known.iter().flatten() {
             self.bad.remove(&shift(*i));
@@ -236,13 +240,19 @@ impl Queue {
     /// One of those that wait, or all, don't have to be played any more.
     pub fn drop_waiting(&mut self, which: Option<usize>) -> Vec<Do> {
         let wished = self.wished();
-        match which {
-            Some(n) if n < wished.len() => drop(self.bad.insert(self.order.remove(wished.start + n))),
-            None if !wished.is_empty() => self.bad.extend(self.order.drain(wished.clone())),
+        let out: Vec<usize> = match which {
+            Some(n) if n < wished.len() => vec![self.order.remove(wished.start + n)],
+            None if !wished.is_empty() => self.order.drain(wished.clone()).collect(),
             _ => return vec![],
-        }
+        };
+        self.take_out(out);
         self.until = wished.start + which.map_or(0, |_| wished.len() - 1);
         vec![self.prepare()]
+    }
+
+    fn take_out(&mut self, songs: Vec<usize>) {
+        self.bad.extend(&songs);
+        self.out.extend(songs);
     }
 
     pub fn move_waiting(&mut self, from: usize, to: usize) -> Vec<Do> {
@@ -263,7 +273,8 @@ impl Queue {
             if which >= wished.len() {
                 return vec![];
             }
-            self.bad.extend(self.order.drain(wished.start..wished.start + which));
+            let out = self.order.drain(wished.start..wished.start + which).collect();
+            self.take_out(out);
             self.until = wished.end - which;
             self.failed_in_a_row = 0;
             self.go(wished.start, true);
@@ -295,9 +306,7 @@ impl Queue {
     /// They can be, after all.
     pub fn with(&mut self, back: impl Fn(&Track) -> bool) -> Vec<Do> {
         let before = self.bad.len();
-        // Those that were taken out of the queue stay out.
-        let order: HashSet<usize> = self.order.iter().copied().collect();
-        self.bad.retain(|i| !order.contains(i) || !back(&self.list[*i]));
+        self.bad.retain(|i| self.out.contains(i) || !back(&self.list[*i]));
         if self.bad.len() == before { vec![] } else { vec![self.prepare()] }
     }
 
@@ -681,10 +690,10 @@ mod tests {
         f.does(all);
         let all = f.queue.without(|t| t.title.len() == 3);
         f.does(all);
-        // All that still wait, but not the one that was dropped.
-        let all = f.queue.with(|t| t.title.len() == 3);
-        f.does(all);
+        // All that still wait, but not the one that was dropped, though it is in the order again.
         let all = f.queue.set_shuffle(true);
+        f.does(all);
+        let all = f.queue.with(|t| t.title.len() == 3);
         f.does(all);
         let all = f.queue.set_shuffle(false);
         f.does(all);

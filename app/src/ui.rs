@@ -853,7 +853,14 @@ impl Ui {
     }
 
     pub fn set_scale(&mut self, scale: f32) {
+        let by = scale / self.scale;
+        let first = self.scroll / self.row_height();
         self.scale = scale;
+        self.came_from *= by;
+        if !self.is_grid() {
+            self.scroll = first * self.row_height();
+            self.target = self.scroll;
+        }
         (self.pictures, self.old_pictures, self.logo_picture) = (None, None, None);
         self.close_menu();
         self.settle();
@@ -1256,7 +1263,10 @@ impl Ui {
                 self.take(i, p, false);
             }
             Hit::Row(i) => {
-                self.rests = Some(self.motion.clock + Duration::from_millis(500));
+                // The list may have changed since the first half of a double click: it was meant for the row that is selected.
+                let now = Instant::now().max(self.motion.clock);
+                let i = if double && self.rests.is_some_and(|until| until > now) { self.selected.unwrap_or(i) } else { i };
+                self.rests = Some(now + Duration::from_millis(500));
                 let many = matches!(self.rows, Rows::Songs(_));
                 // One of several may be the one they are dragged by: they stay selected until the button is let go.
                 let waits = !double && !self.shift && !self.control && self.several.contains(&i);
@@ -2310,6 +2320,7 @@ mod tests {
         ui.mouse_down(row(&ui, 3), true, &mut acts);
         assert!(matches!(&acts[..], [Act::Play(songs, 2)] if songs.len() == 4 && songs[2].title == "p1"));
         acts.clear();
+        ui.mouse_down(row(&ui, 5), false, &mut acts);
         ui.mouse_down(row(&ui, 5), true, &mut acts);
         assert!(acts.is_empty() && ui.message.as_ref().is_some_and(|m| m.0.contains("p5")));
 

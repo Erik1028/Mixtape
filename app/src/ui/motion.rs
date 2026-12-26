@@ -194,13 +194,15 @@ impl Ui {
         self.motion.clock = now;
         let mut again = vec![];
         let mut dirty = Dirty::No;
+        // What makes the list wider or narrower begins first: its place is for what is painted now.
+        self.notice();
         if self.keep_place() {
             dirty = Dirty::All;
         }
         // It has become shorter. Not at once after a click: the second half of a double click is for the same row.
         let most = self.most_scroll();
         if self.target > most {
-            let left = self.rests.map_or(Duration::ZERO, |until| until.saturating_duration_since(now));
+            let left = self.rests.map_or(Duration::ZERO, |until| until.saturating_duration_since(Instant::now().max(now)));
             if left.is_zero() {
                 self.target = most;
             } else {

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FlushFileBuffers, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, OPEN_EXISTING, QueryDosDeviceW,
@@ -52,6 +52,8 @@ pub struct Ipod {
     pub refuses: Option<String>,
     /// Sizes and times of its databases. The same again: nothing has changed.
     stamp: Vec<Option<(u64, SystemTime)>>,
+    /// When it was begun to read them.
+    pub read: Option<Instant>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -157,6 +159,8 @@ pub enum News {
 pub enum Ask {
     /// Something came or went, maybe.
     Look,
+    /// Something was written to this one: two lists of the same size, written shortly after each other, look the same.
+    Written(PathBuf),
     /// Look for all, those that were ejected too.
     LookAgain,
     /// Make it ready to be unplugged.
@@ -205,6 +209,11 @@ fn run(asked: &Receiver<Ask>, to_self: &Sender<Ask>, more: &[PathBuf], data: &Pa
         look = true;
         match next {
             Ok(Ask::Look) => again = &[300, 1000, 2500],
+            Ok(Ask::Written(root)) => {
+                if let Some(ipod) = known.iter_mut().find(|i| i.root == root) {
+                    *ipod = Arc::new(Ipod { stamp: vec![], ..Ipod::clone(ipod) });
+                }
+            }
             Ok(Ask::LookAgain) => ejected.clear(),
             Ok(Ask::Files(root, files, reading)) => {
                 look = false;
@@ -314,7 +323,7 @@ fn stamp(root: &Path) -> Vec<Option<(u64, SystemTime)>> {
 
 /// What is there, all but the songs outside of its database: those take longer.
 fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
-    let space = space(root);
+    let (space, now) = (space(root), Instant::now());
     let device = Device::find(root, space.map_or(0, |s| s.1))?;
     let model = device.model.or(device.model_number.as_deref()).unwrap_or("iPod").to_string();
     let system = System::find(root);
@@ -324,7 +333,7 @@ fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
     } else if !device.database().is_file() {
         refuses = refuses.or(Some("This iPod has no song list yet: it has to be set up in iTunes first".into()));
     }
-    let mut ipod = Ipod { root: root.into(), name: model.clone(), model, system: system.name(), space, refuses, stamp, ..Ipod::default() };
+    let mut ipod = Ipod { root: root.into(), name: model.clone(), model, system: system.name(), space, refuses, stamp, read: Some(now), ..Ipod::default() };
     let library = match std::fs::read(device.database()) {
         Ok(bytes) => Library::read(&bytes).map_err(|e| e.to_string()).map(|mut library| {
             // Stars that were given on the iPod wait there until the list is written.

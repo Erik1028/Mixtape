@@ -58,12 +58,17 @@ impl Ui {
     /// The songs that were dropped on an iPod's page have been read. It is asked as soon as nothing else is open.
     pub fn ask_for_files(&mut self, root: PathBuf, songs: Vec<Arc<Track>>) {
         self.files_read.push((root, songs));
-        self.ask_files();
+        if !self.ask_files() && self.copying.is_some() {
+            self.say("You will be asked about them when the copying is done".into());
+        }
     }
 
     /// True if there was something to ask.
     pub(super) fn ask_files(&mut self) -> bool {
-        if self.files_read.is_empty() || self.is_asking() || self.mini || self.menu.is_some() || self.files_over {
+        if self.is_asking() || self.mini || self.menu.is_some() || self.files_over || self.is_carrying() || self.copying.is_some() {
+            return false;
+        }
+        if self.files_read.first().is_none_or(|(root, _)| self.changing.contains(root)) {
             return false;
         }
         let (root, songs) = self.files_read.remove(0);

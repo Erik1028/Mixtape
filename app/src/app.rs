@@ -538,17 +538,19 @@ impl App {
     }
 
     fn changed(&mut self, done: Result<String, String>) {
-        if let Some((root, _, kept)) = self.changing.take() {
+        let mut root = None;
+        if let Some((at, _, kept)) = self.changing.take() {
             // It may show already what didn't come to be.
-            self.ui.ended(&root, done.is_ok());
+            self.ui.ended(&at, done.is_ok());
             if done.is_ok() {
                 // Nothing else.
-            } else if !root.is_dir() {
-                self.changes.retain(|c| c.0 != root);
+            } else if !at.is_dir() {
+                self.changes.retain(|c| c.0 != at);
             } else if !kept.is_empty() {
                 let again = self.queue.with(|t| kept.contains(&t.path));
                 self.does(again);
             }
+            root = Some(at);
         }
         if done.is_err() {
             // Closing it now, nobody would read why.
@@ -557,7 +559,7 @@ impl App {
         let (Ok(said) | Err(said)) = done;
         self.ui.say(said);
         self.next_change();
-        let _ = self.ask.send(Ask::Look);
+        let _ = self.ask.send(root.map_or(Ask::Look, Ask::Written));
         self.dirty = Dirty::All;
     }
 

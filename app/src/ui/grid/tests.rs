@@ -238,12 +238,23 @@ fn another_width_shows_the_same_albums() {
         }
         for _ in 0..40 {
             step(&mut ui, 8);
+            assert!(i32::abs_diff(first(&ui) as i32, was as i32) < 9);
             let (list, i) = (ui.places().list, first(&ui));
             assert!(i <= was && was < i + ui.grid(list).columns, "{size:?} {side}: {i}");
         }
         assert!(ui.scroll <= ui.most_scroll() && ui.target == ui.scroll);
     }
     assert_eq!((first(&ui), ui.scroll), (was, scroll));
+    // On a screen with another scale as well; and rows.
+    ui.set_scale(1.5);
+    ui.set_scale(1.0);
+    assert_eq!((first(&ui), ui.scroll), (was, scroll));
+    ui.show(View::Songs);
+    (ui.scroll, ui.target) = (280.0, 280.0);
+    ui.set_scale(1.5);
+    assert_eq!(ui.scroll, 420.0);
+    ui.set_scale(1.0);
+    ui.show(View::Albums);
     // At the very end there is less to go by, but it is never empty.
     ui.scroll = ui.most_scroll();
     ui.target = ui.scroll;

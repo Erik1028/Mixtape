@@ -6,14 +6,15 @@ use super::*;
 pub(super) struct Wait {
     root: PathBuf,
     change: Change,
-    /// It is written; the list as it is read next has it.
-    done: bool,
+    /// When it was written; the list as it is read after that has it.
+    done: Option<Instant>,
 }
 
 impl Wait {
     /// It isn't in what was read of these iPods.
     pub fn is_open(&self, ipods: &[Arc<Ipod>]) -> bool {
-        !self.done && ipods.iter().any(|i| i.root == self.root)
+        let is_new = |i: &Ipod| self.done.is_some_and(|done| i.read.is_none_or(|read| read >= done));
+        ipods.iter().any(|i| i.root == self.root && !is_new(i))
     }
 }
 
@@ -207,7 +208,7 @@ impl Ui {
 
     /// This is written to an iPod now, or soon: its playlists show it already.
     pub fn begin(&mut self, root: &Path, change: &Change) {
-        self.waits.push(Wait { root: root.into(), change: change.clone(), done: false });
+        self.waits.push(Wait { root: root.into(), change: change.clone(), done: None });
         if self.place().as_deref() == Some(root) && matches!(change, Change::Remove(..) | Change::Order(..)) {
             self.refill(true);
         }
@@ -215,9 +216,9 @@ impl Ui {
 
     /// The first of them is written; or it couldn't be, then the list is as it was.
     pub fn ended(&mut self, root: &Path, well: bool) {
-        let Some(i) = self.waits.iter().position(|w| w.root == root && !w.done) else { return };
+        let Some(i) = self.waits.iter().position(|w| w.root == root && w.done.is_none()) else { return };
         if well {
-            self.waits[i].done = true;
+            self.waits[i].done = Some(Instant::now());
         } else {
             self.waits.remove(i);
             self.taken = false;

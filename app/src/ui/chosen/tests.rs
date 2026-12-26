@@ -269,6 +269,20 @@ fn what_comes_after() {
         ui.set_lists(list(&now));
         assert_eq!((ui.selected, ui.several.len()), (Some(0), 0));
     }
+    // The same by the menu.
+    ui.set_lists(list(&[1, 3, 4, 1]));
+    let p = row(&ui, 0);
+    ui.mouse_right(p);
+    let at = ui.menu_texts().iter().position(|t| t == "Remove from this playlist").unwrap();
+    let mut acts = vec![];
+    for _ in 0..at {
+        ui.key(Key::Down, &mut acts);
+    }
+    ui.key(Key::Down, &mut acts);
+    ui.key(Key::Enter, &mut acts);
+    assert!(matches!(&acts[..], [Act::Change(None, Change::Remove(_, songs))] if songs[0].1 == 0));
+    ui.set_lists(list(&[3, 4, 1]));
+    assert_eq!(ui.selected, Some(0));
     // The last ones of the list.
     ui.set_lists(list(&[1, 2, 3, 1]));
     ui.choose(Some(3));
@@ -297,6 +311,14 @@ fn the_list_comes_back_when_the_bar_goes() {
             // The second half of a double click is for the same row.
             step(&mut ui, 400);
             assert!(!ui.has_bar() && ui.scroll == most + ROOM && ui.hit(p) == Hit::Row(ui.selected.unwrap()));
+            // Also if the list has changed meanwhile, above it.
+            let (is, mut acts) = (titles(&ui.chosen_songs()), vec![]);
+            let before = ui.here.tracks.clone();
+            ui.set_tracks([Arc::new(Track::named("a", "Abba", "A"))].into_iter().chain(before.iter().cloned()).collect());
+            ui.mouse_down(p, true, &mut acts);
+            assert!(matches!(&acts[..], [Act::Play(songs, i)] if songs[*i].title == is));
+            ui.mouse_up(p, &mut acts);
+            ui.set_tracks(before);
         } else {
             ui.key(Key::Escape, &mut vec![]);
         }

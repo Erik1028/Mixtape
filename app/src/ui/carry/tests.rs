@@ -248,6 +248,11 @@ fn an_order_that_is_still_being_written() {
     assert_eq!((names(&ui), ui.selected), (of(&[1, 3, 0, 2]), Some(0)));
     // The first one is written, and read: the second isn't lost.
     ui.ended(Path::new("X:/"), true);
+    // What was read before that doesn't have it yet.
+    ipod.read = Some(Instant::now() - MS * 50);
+    ui.set_ipods(vec![Arc::new(ipod.clone())]);
+    assert_eq!((names(&ui), ui.waits.len()), (of(&[1, 3, 0, 2]), 2));
+    ipod.read = Some(Instant::now() + MS * 50);
     let l = &mut ipod.playlists[0].songs;
     l.rotate_right(1);
     ui.set_ipods(vec![Arc::new(ipod.clone())]);
