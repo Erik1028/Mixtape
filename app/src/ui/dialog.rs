@@ -4,7 +4,6 @@
 use super::field::{Field, Go};
 use super::*;
 use crate::change::{Change, Edit, ListName};
-use crate::ipod::Known;
 use crate::library::More;
 
 enum What {
@@ -51,6 +50,8 @@ pub(super) struct Dialog {
     /// The line that is written to; after them come the stars.
     focus: usize,
     button: &'static str,
+    /// Songs that would be lost: they can be copied to this computer first.
+    only_there: Vec<Arc<Track>>,
     /// Enter is for "Cancel": what can't be undone isn't to happen by a key too many.
     careful: bool,
 }
@@ -62,11 +63,12 @@ struct Spots {
     stars: Option<[Rect; 5]>,
     cancel: Rect,
     go: Rect,
+    other: Option<Rect>,
 }
 
 impl Dialog {
     fn new(place: Place, what: What, title: impl Into<String>, button: &'static str) -> Dialog {
-        Dialog { place, what, title: title.into(), note: String::new(), warns: false, lines: vec![], stars: None, focus: 0, button, careful: false }
+        Dialog { place, what, title: title.into(), note: String::new(), warns: false, lines: vec![], stars: None, focus: 0, button, only_there: vec![], careful: false }
     }
 
     fn for_songs(root: PathBuf, songs: Vec<Arc<Track>>) -> Dialog {
@@ -170,12 +172,10 @@ impl Ui {
     /// Is there anything in the way of changing it now? Then that is said.
     pub(super) fn may_change(&mut self, place: &Place) -> bool {
         let Some(root) = place else { return true };
-        let copying = self.copying.as_ref().is_some_and(|c| c.root == *root);
         let ipod = self.ipods.iter().find(|(i, _)| i.root == *root).map(|(i, _)| i);
         let why = match ipod {
             None => Some("The iPod isn't there any more".into()),
-            Some(_) if copying => Some("Songs are still being copied to it".into()),
-            Some(ipod) => ipod.refuses.clone(),
+            Some(ipod) => self.is_copied(root).or(ipod.refuses.clone()),
         };
         why.map(|w| self.say(w)).is_none()
     }
@@ -218,13 +218,13 @@ impl Ui {
         if !self.may_change(&Some(root.clone())) {
             return;
         }
-        // Each file here can only stand for one of them; and none that is on an iPod itself.
-        let here = Known::new(&self.here.tracks);
-        let mut taken = HashSet::new();
-        let mut is_here = |t: &Track| here.files(t).any(|f| self.ipods.iter().all(|(i, _)| !f.path.starts_with(&i.root)) && taken.insert(&f.path));
-        let elsewhere: Vec<_> = songs.iter().filter(|t| !is_here(t)).collect();
+        let elsewhere: Vec<_> = {
+            let mut here = self.stand_ins();
+            songs.iter().filter(|t| here(t).is_none()).collect()
+        };
         // One whose file is missing there is no loss.
-        let lost = elsewhere.iter().filter(|t| !t.gone).count();
+        let only_there: Vec<_> = elsewhere.iter().filter(|t| !t.gone).map(|t| Arc::clone(t)).collect();
+        let lost = only_there.len();
         let title = if let [one] = &songs[..] { format!("Delete “{}”?", one.title) } else { format!("Delete {}?", count(songs.len(), "song")) };
         let note = match (songs.len(), lost, elsewhere.len()) {
             (1, 0, 0) => "From the iPod; it stays on this computer.".into(),
@@ -237,7 +237,7 @@ impl Ui {
             (_, 1, _) => "One wasn't found on this computer: it will be gone for good.".into(),
             (_, n, _) => format!("{n} weren't found on this computer: they'll be gone for good."),
         };
-        self.dialog = Some(Dialog { note, warns: lost > 0, careful: lost > 0, ..Dialog::new(Some(root), What::DeleteSongs(songs), title, "Delete") });
+        self.dialog = Some(Dialog { note, warns: lost > 0, careful: lost > 0, only_there, ..Dialog::new(Some(root), What::DeleteSongs(songs), title, "Delete") });
     }
 
     pub(super) fn ask_info(&mut self, songs: Vec<Arc<Track>>) {
@@ -276,7 +276,13 @@ impl Ui {
         let stars = d.stars.map(|_| std::array::from_fn(|i| Rect::new(left + beside + i as f32 * s(28.0), y, s(28.0), high)));
         let bottom = all.bottom() - s(16.0) - s(32.0);
         let go = Rect::new(right - s(110.0), bottom, s(110.0), s(32.0));
-        Spots { all, lines, stars, cancel: Rect::new(go.x - s(10.0) - s(96.0), bottom, s(96.0), s(32.0)), go }
+        let other = (!d.only_there.is_empty()).then(|| Rect::new(left, bottom, s(150.0), s(32.0)));
+        Spots { all, lines, stars, cancel: Rect::new(go.x - s(10.0) - s(96.0), bottom, s(96.0), s(32.0)), go, other }
+    }
+
+    #[cfg(test)]
+    pub(super) fn dialog_other(&self) -> Option<Rect> {
+        self.spots(self.dialog.as_ref()?).other
     }
 
     /// None if the mouse is beside it.
@@ -287,6 +293,7 @@ impl Ui {
         at.all.has(p).then(|| match () {
             () if at.cancel.has(p) => Hit::Cancel,
             () if at.go.has(p) => Hit::Go,
+            () if at.other.is_some_and(|r| r.has(p)) => Hit::Other,
             () => field.or(star).unwrap_or(Hit::Question),
         })
     }
@@ -300,6 +307,11 @@ impl Ui {
         match hit {
             Hit::Cancel => self.dialog = None,
             Hit::Go => self.finish(acts),
+            Hit::Other => {
+                let songs = std::mem::take(&mut d.only_there);
+                self.dialog = None;
+                self.fetch(songs, None);
+            }
             Hit::Field(i) => {
                 let i = i as usize;
                 if d.focus != i {
@@ -449,6 +461,9 @@ impl Ui {
         }
         self.button(c, at.cancel, None, "Cancel", Hit::Cancel, d.careful, false);
         self.button(c, at.go, None, d.button, Hit::Go, !d.careful, !ready);
+        if let Some(r) = at.other {
+            self.button(c, r, Some(Icon::Down), if d.only_there.len() == 1 { "Copy it first…" } else { "Copy them first…" }, Hit::Other, false, false);
+        }
         self.dialog = Some(d);
     }
 

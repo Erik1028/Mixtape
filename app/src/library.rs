@@ -60,7 +60,9 @@ impl Track {
         let mut t = Track { size, changed, ..Track::default() };
         let options = ParseOptions::new().read_cover_art(false);
         // A file whose tags can't be read is still shown, by its name: it may well play.
-        if let Ok(file) = Probe::open(&path).map(|p| p.options(options)).and_then(|p| p.read()) {
+        let open = || Probe::open(&path).map(|p| p.options(options));
+        // Some have an ending that isn't theirs.
+        if let Ok(file) = open().and_then(|p| p.read()).or_else(|_| open().and_then(|p| Ok(p.guess_file_type()?)).and_then(|p| p.read())) {
             t.seconds = file.properties().duration().as_secs_f64();
             if let Some(tag) = file.primary_tag().or(file.first_tag()) {
                 let text = |s: Option<std::borrow::Cow<str>>| s.map(|s| s.trim().to_string()).unwrap_or_default();
@@ -85,6 +87,7 @@ impl Track {
         let mut song = Track { path, title: text(&t.title), artist: text(&t.artist), album: text(&t.album), album_artist: text(&t.album_artist), gone, art: (t.dbid, t.image_id), ..Track::default() };
         song.more = Some(Box::new(More { album_artist: song.album_artist.clone(), genre: text(&t.genre), composer: text(&t.composer), year: t.year, track: t.track_number, disc: t.disc_number, stars: (t.rating / 20).min(5) }));
         song.id = t.id;
+        song.size = t.file_size as u64;
         song.place = t.disc_number.clamp(1, 1000) * 1000 + t.track_number.min(999);
         song.seconds = t.length_ms as f64 / 1000.0;
         if song.title.is_empty() {
@@ -94,6 +97,11 @@ impl Track {
             song.album_artist = song.artist.clone();
         }
         song.ready()
+    }
+
+    /// A file that isn't in the library yet.
+    pub fn at(path: PathBuf) -> Track {
+        Track { path, ..Track::default() }
     }
 
     fn ready(mut self) -> Track {

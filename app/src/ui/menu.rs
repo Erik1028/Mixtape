@@ -28,6 +28,8 @@ pub(super) enum Pick {
     /// Off the iPod.
     DeleteSongs,
     Copy,
+    /// From the iPod to this computer.
+    Fetch,
     Reveal,
     Eject,
 }
@@ -120,8 +122,10 @@ impl Ui {
                 self.open_menu(p, i);
             }
             Hit::Ipod(i) => {
-                let mut menu = Menu::new(p, About::Ipod(self.ipods[i as usize].0.root.clone()), vec![]);
+                let ipod = &self.ipods[i as usize].0;
+                let mut menu = Menu::new(p, About::Ipod(ipod.root.clone()), vec![]);
                 menu.add(Pick::Open, "Open", true);
+                menu.add(Pick::Fetch, "Copy all to this computer…", ipod.songs.iter().chain(&ipod.files).any(|t| !t.gone));
                 menu.group(|m| m.add(Pick::Eject, "Eject", true));
                 self.menu = Some(menu);
             }
@@ -302,9 +306,19 @@ impl Ui {
     }
 
     fn add_copy(&self, menu: &mut Menu) {
+        if let Some(i) = menu.songs.first().and_then(|t| self.home_of(t)) {
+            let folder = self.folders.first().map_or(Path::new(""), PathBuf::as_path);
+            let offer = self.offer(&self.ipods[i].0, Some(folder), menu.songs.clone(), self.list_of(&menu.about));
+            if offer.there > 0 && !offer.is_any() {
+                menu.add(Pick::Fetch, "On this computer already", false);
+            } else {
+                menu.add(Pick::Fetch, "Copy to this computer…", menu.songs.iter().any(|t| !t.gone));
+            }
+            return;
+        }
         let Some(ipod) = self.takes_songs().filter(|_| self.place_of(&menu.songs).is_none()) else { return };
         let nothing_new = || {
-            let offer = self.offer(ipod, menu.songs.clone(), self.list_of(&menu.about));
+            let offer = self.offer(ipod, None, menu.songs.clone(), self.list_of(&menu.about));
             !offer.is_any() && offer.cannot == 0
         };
         if !menu.songs.is_empty() && nothing_new() {
@@ -358,6 +372,11 @@ impl Ui {
         }
         self.menu = Some(menu);
         self.hover = self.hit(self.mouse);
+    }
+
+    #[cfg(test)]
+    pub(super) fn menu_texts(&self) -> Vec<String> {
+        self.menu.iter().flat_map(|m| &m.items).map(|i| format!("{}{}", if i.on { "" } else { "-" }, i.text)).collect()
     }
 
     /// None if the mouse is beside it.
@@ -461,6 +480,8 @@ impl Ui {
             (Pick::Queue, _) => acts.push(Act::Queue(songs, false)),
             (Pick::Album, _) => self.go_to(&songs[0], View::Album(album_key(&songs[0]))),
             (Pick::Artist, _) => self.go_to(&songs[0], View::Artist(fold(&songs[0].album_artist))),
+            (Pick::Fetch, About::Ipod(root)) => self.fetch_all(&root),
+            (Pick::Fetch, about) => self.fetch(songs, self.list_of(&about).map(String::from).as_deref()),
             (Pick::Copy, about) => self.ask_for(songs, self.list_of(&about).map(String::from).as_deref()),
             // Those without a file as well.
             (Pick::DeleteSongs, About::Group(key)) => self.ask_delete_songs(self.songs_in(&self.inside(&key))),

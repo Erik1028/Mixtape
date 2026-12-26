@@ -7,7 +7,7 @@ fn ui() -> Ui {
     let mut all = vec![song("Exit", "Verges", "Drive"), song("Neon", "Verges", "Drive"), song("Rain", "Verges", "Late"), song("Alone", "Zárvíz", "")];
     all.extend((0..60).map(|i| song(&format!("s{i:02}"), "Mono", "Static")));
     ui.set_tracks(all);
-    (ui.can_convert, ui.has_folder) = (true, true);
+    (ui.can_convert, ui.folders) = (true, vec!["Z:/Zene".into()]);
     ui
 }
 
@@ -17,7 +17,7 @@ fn row(ui: &Ui, i: usize) -> (f32, f32) {
 }
 
 fn texts(ui: &Ui) -> Vec<String> {
-    ui.menu.as_ref().map_or(vec![], |m| m.items.iter().map(|i| format!("{}{}", if i.on { "" } else { "-" }, i.text)).collect())
+    ui.menu_texts()
 }
 
 fn title(ui: &Ui, i: usize) -> &str {
@@ -200,7 +200,7 @@ fn with_an_ipod() {
 
     // On the iPod itself: nothing to copy there; one without its file can't be played.
     ui.mouse_right({ let r = ui.places().ipods[0]; (r.x + 30.0, r.y + 9.0) });
-    assert_eq!(texts(&ui), ["Open", "Eject"]);
+    assert_eq!(texts(&ui), ["Open", "Copy all to this computer…", "Eject"]);
     choose(&mut ui, "Open");
     assert_eq!(ui.on, Some(0));
     ui.mouse_right(row(&ui, at(&ui, "p0")));
@@ -416,7 +416,7 @@ fn an_ipods_own_playlists() {
     // Songs of its folder are in no list.
     ui.open_tab(4);
     ui.mouse_right(row(&ui, 0));
-    assert_eq!(texts(&ui), ["Play", "Play next", "Add to queue", "Show in folder"]);
+    assert_eq!(texts(&ui), ["Play", "Play next", "Add to queue", "Copy to this computer…", "Show in folder"]);
     ui.close_menu();
     // One that isn't written to says why; and has no tab for playlists if it has none.
     ipod.refuses = Some("Not this one".into());

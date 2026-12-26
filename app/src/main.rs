@@ -7,6 +7,7 @@ mod clipboard;
 mod copy;
 mod cover;
 mod draw;
+mod fetch;
 mod ipod;
 mod left;
 mod library;

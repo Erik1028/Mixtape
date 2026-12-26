@@ -102,16 +102,16 @@ fn a_playlist_that_is_there_already() {
     assert_eq!(got.lists.iter().map(|l| (pieces(l), l.known)).collect::<Vec<_>>(), [("a b p4".to_string(), Some(8)), ("c".to_string(), None)]);
     // The second of that name isn't the one that is there, even if it goes alone.
     let ipod = ui.ipods[0].0.clone();
-    let second = ui.offer(&ipod, of(&ui, &[2]), Some(&ui.lists[1].key())).order.lists;
+    let second = ui.offer(&ipod, None, of(&ui, &[2]), Some(&ui.lists[1].key())).order.lists;
     assert_eq!((second.len(), second[0].known), (1, None));
     // But if only that one is there, it is the first that is new.
     let mut other = Ipod::clone(&ipod);
     other.playlists[1].songs = vec![ipod.songs[2].clone()];
-    let known = |i: usize| ui.offer(&other, of(&ui, &[0, 1, 2]), Some(&ui.lists[i].key())).order.lists.first().map(|l| l.known);
+    let known = |i: usize| ui.offer(&other, None, of(&ui, &[0, 1, 2]), Some(&ui.lists[i].key())).order.lists.first().map(|l| l.known);
     assert_eq!((known(0), known(1)), (Some(None), None), "the second is there as it is");
     // What stays may be in it several times.
     other.playlists[1].songs = [4, 1, 4].map(|n| ipod.songs[n].clone()).to_vec();
-    let twice = ui.offer(&other, of(&ui, &[0, 1]), Some(&ui.lists[0].key())).order.lists.remove(0);
+    let twice = ui.offer(&other, None, of(&ui, &[0, 1]), Some(&ui.lists[0].key())).order.lists.remove(0);
     assert_eq!((pieces(&twice).as_str(), twice.stay), ("a b p4 p4", 2));
     // Alone it is said what stays in it.
     ui.show(View::Playlist(ui.lists[0].key()));
@@ -142,7 +142,7 @@ fn a_playlist_that_is_there_already() {
     let mut a = Track::clone(&dead.songs[0]);
     a.gone = true;
     dead.songs[0] = Arc::new(a);
-    let offer = ui.offer(&dead, of(&ui, &[0, 1]), Some(&ui.lists[0].key()));
+    let offer = ui.offer(&dead, None, of(&ui, &[0, 1]), Some(&ui.lists[0].key()));
     assert_eq!((offer.order.songs.len(), offer.there, pieces(&offer.order.lists[0]).as_str()), (1, 1, "+a b"));
 
     // The same already: there is nothing to do, and the menu says so.
@@ -152,10 +152,107 @@ fn a_playlist_that_is_there_already() {
     ui.set_lists(vec![list(1, "Haza", of(&ui, &[0, 1])), list(2, "Más", of(&ui, &[1]))]);
     let ipod = ui.ipods[0].0.clone();
     let (first, second) = (ui.lists[0].key(), ui.lists[1].key());
-    let offer = |key: &str| ui.offer(&ipod, of(&ui, &[1]), Some(key));
+    let offer = |key: &str| ui.offer(&ipod, None, of(&ui, &[1]), Some(key));
     assert!(!offer(&first).is_any() && offer(&second).is_good());
     ui.show(View::Playlist(first));
     ui.ask();
     assert_eq!(lines(&ui), ["All of these are on it already"]);
     assert!(order(&mut ui, false).is_none() && ui.question.is_some());
+}
+
+/// The same way back.
+fn back(ui: &mut Ui, one: bool) -> Option<(PathBuf, Order)> {
+    let mut acts = vec![];
+    ui.answer(one, &mut acts);
+    acts.pop().map(|a| if let Act::Fetch(root, folder, order) = a { assert_eq!(root, Path::new("X:/")); (folder, order) } else { panic!("{a:?}") })
+}
+
+#[test]
+fn songs_of_the_ipod_come_here() {
+    let music = std::env::temp_dir();
+    let file = std::env::current_exe().unwrap();
+    let mut ui = ui(|ipod| {
+        Arc::make_mut(&mut ipod.songs[5]).gone = true;
+        ipod.playlists = vec![list(7, "Party", vec![ipod.songs[3].clone(), ipod.songs[0].clone(), ipod.songs[3].clone(), ipod.songs[5].clone()]), list(8, "Haza", vec![ipod.songs[1].clone(), ipod.songs[4].clone()]), list(9, "Üres", vec![])];
+    });
+    // Two are here: "a", whose file is there, and "b", whose file isn't.
+    let mut here = of(&ui, &[0, 1, 2]);
+    Arc::make_mut(&mut here[0]).path = file.clone();
+    ui.set_tracks(here.clone());
+    ui.set_lists(vec![list(3, "Haza", vec![here[1].clone()])]);
+
+    // Here there is no such button; there, without a folder, it says so.
+    assert!(ui.places().to_here.is_none());
+    ui.show_ipod(0);
+    let r = ui.places().to_here.unwrap();
+    let press = |ui: &mut Ui| {
+        ui.mouse_down((r.x + 5.0, r.y + 5.0), false, &mut vec![]);
+        ui.question.is_some()
+    };
+    assert!(!press(&mut ui) && ui.message.as_ref().unwrap().0.starts_with("Choose your music folder"));
+    ui.folders = vec!["X:/Zene".into()];
+    assert!(!press(&mut ui) && ui.message.as_ref().unwrap().0.starts_with("The music folder is on an iPod"));
+    ui.folders = vec![music.join("no such folder")];
+    assert!(!press(&mut ui) && ui.message.as_ref().unwrap().0.starts_with("The music folder isn't there"));
+    ui.folders = vec![music.clone(), "Y:/".into()];
+    ui.changing = vec!["X:/".into()];
+    assert!(!press(&mut ui));
+    ui.changing.clear();
+
+    // One is here, one has no file there, of two there is something alike.
+    assert!(press(&mut ui));
+    let first = format!("By artist and album, into {}", music.display());
+    assert_eq!(lines(&ui), ["4 songs, about 1 MB  ·  1 more is here already", &first, "1 can't be: its file is missing on the iPod", "2 have one like them here, but not quite the same"]);
+    let (folder, got) = back(&mut ui, false).unwrap();
+    assert_eq!((folder, got.songs.len(), got.lists.len()), (music.clone(), 4, 0));
+    // It takes no notice of an iPod that can't be written to; and the other way there is nothing to be asked.
+    ui.selected = Some(0);
+    let mut ipod = Ipod::clone(&ui.ipods[0].0);
+    ipod.refuses = Some("Not this one".into());
+    ui.set_ipods(vec![Arc::new(ipod)]);
+    assert!(press(&mut ui));
+
+    // Its playlists: a new one, in its order, each song once; and one that is here only gets what it lacks.
+    ui.question = None;
+    ui.open_tab(3);
+    assert!(press(&mut ui));
+    assert_eq!(lines(&ui).last(), Some(&"2 playlists come too; 1 here gets what it is lacking"));
+    let (_, got) = back(&mut ui, false).unwrap();
+    assert_eq!(got.lists.iter().map(|l| (l.name.as_str(), l.known, pieces(l))).collect::<Vec<_>>(), [("Party", None, "+3 a".into()), ("Haza", Some(3), "+4".into())]);
+    ui.selected = Some(1); // Haza
+    assert!(press(&mut ui));
+    assert_eq!(ui.question.as_ref().unwrap().one.as_ref().unwrap().0.order.lists.len(), 1);
+    let (_, got) = back(&mut ui, true).unwrap();
+    assert_eq!((got.songs.len(), got.lists.len()), (2, 1));
+
+    // By the menu: a song that is here, one that isn't, and all there is.
+    ui.open_tab(0);
+    let item = |ui: &mut Ui, title: &str| {
+        let Rows::Songs(songs) = &ui.rows else { panic!() };
+        ui.selected = songs.iter().position(|t| t.title == title);
+        ui.menu_by_key();
+        ui.menu_texts().into_iter().find(|t| t.contains("computer"))
+    };
+    assert_eq!([item(&mut ui, "a"), item(&mut ui, "b"), item(&mut ui, "p5")], [Some("-On this computer already".into()), Some("Copy to this computer…".into()), Some("-Copy to this computer…".into())]);
+    ui.close_menu();
+    ui.fetch_all(Path::new("X:/"));
+    assert_eq!(back(&mut ui, false).map(|(_, got)| (got.songs.len(), got.lists.len())), Some((4, 2)));
+    // Before songs are deleted that are only there.
+    let mut ipod = Ipod::clone(&ui.ipods[0].0);
+    ipod.refuses = None;
+    ui.set_ipods(vec![Arc::new(ipod)]);
+    let i = if let Rows::Songs(songs) = &ui.rows { songs.iter().position(|t| t.title == "b").unwrap() } else { panic!() };
+    ui.selected = Some(i);
+    ui.key(Key::Delete, &mut vec![]);
+    let r = ui.dialog_other().unwrap();
+    ui.mouse_down((r.x + 5.0, r.y + 5.0), false, &mut vec![]);
+    assert_eq!((ui.dialog.is_none(), lines(&ui)[0].starts_with("“b”, about")), (true, true));
+    ui.question = None;
+
+    // While it goes on, nothing else begins, and the iPod stays.
+    ui.copying = Some(Progress { to: None, root: "X:/".into(), done: 0, of: 2, title: String::new(), stopping: false });
+    assert!(!press(&mut ui));
+    let mut acts = vec![];
+    ui.eject("X:/".into(), &mut acts);
+    assert!(acts.is_empty() && ui.message.as_ref().unwrap().0 == "Songs are still being copied from it" && !ui.may_change(&Some("X:/".into())));
 }

@@ -1,15 +1,18 @@
-//! What is asked before anything is copied to an iPod: how many songs that are, whether there is room, and which
-//! playlists go with them.
+//! What is asked before anything is copied to an iPod, or from one to this computer: how many songs that are, whether
+//! there is room, and which playlists go with them.
 
 use super::*;
 use crate::copy::{Piece, Wanted};
-use crate::ipod::Known;
+use crate::fetch;
+use crate::ipod::{self, Known};
 
 /// The text, and whether it is a warning.
 type Say = (String, bool);
 
 pub(super) struct Question {
     pub ipod: Arc<Ipod>,
+    /// The folder of this computer that songs of the iPod go to; None if they go to the iPod.
+    home: Option<PathBuf>,
     /// What is selected in the list, if that isn't all of it; and what it is.
     pub one: Option<(Offer, &'static str)>,
     pub all: Offer,
@@ -22,6 +25,8 @@ pub(super) struct Offer {
     /// So many more songs are there already, or can't be converted.
     pub there: usize,
     pub cannot: usize,
+    /// Among those that are copied: there is one like it, but it isn't quite the same.
+    alike: usize,
     bytes: u64,
     fits: bool,
 }
@@ -55,7 +60,28 @@ impl Offer {
         let lists = wanted(ipod, ui, &known, &songs, lists);
         let bytes = songs.iter().map(|t| copy::size(t)).sum();
         let fits = songs.is_empty() || ipod.space.is_none_or(|(free, _)| free >= bytes + copy::SPARE);
-        Offer { order: Order { songs, lists }, there, cannot: cannot.len(), bytes, fits }
+        Offer { order: Order { songs, lists }, there, cannot: cannot.len(), alike: 0, bytes, fits }
+    }
+
+    /// The other way: songs of an iPod, into this folder. `lists` are the iPod's.
+    fn home(ui: &Ui, folder: &Path, songs: Vec<Arc<Track>>, lists: &[&List]) -> Offer {
+        let (mut seen, mut here) = (HashSet::new(), ui.stand_ins());
+        let known = Known::new(&ui.here.tracks);
+        let (mut there, mut cannot, mut alike, mut missing) = (HashMap::new(), 0, 0, vec![]);
+        for song in songs.into_iter().filter(|t| seen.insert(t.path.clone())) {
+            match here(&song) {
+                _ if song.gone => cannot += 1,
+                Some(file) => drop(there.insert(song.path.clone(), file.clone())),
+                None => {
+                    alike += known.find(&song).is_some_and(|t| ui.home_of(t).is_none()) as usize;
+                    missing.push(song);
+                }
+            }
+        }
+        let lists = lists.iter().filter_map(|l| wanted_here(ui, l, &there, &missing)).collect();
+        let bytes = missing.iter().map(|t| t.size()).sum();
+        let fits = missing.is_empty() || ipod::space(folder).is_none_or(|(free, _)| free >= bytes + fetch::SPARE);
+        Offer { order: Order { songs: missing, lists }, there: there.len(), cannot, alike, bytes, fits }
     }
 
     /// There is something to do.
@@ -65,6 +91,42 @@ impl Offer {
 
     pub fn is_good(&self) -> bool {
         self.is_any() && self.fits
+    }
+
+    fn lines_home(&self, folder: &Path) -> Vec<Say> {
+        let (songs, lists) = (&self.order.songs, &self.order.lists);
+        let size = bytes(self.bytes.max(1_000_000));
+        let first = match (songs.len(), self.there) {
+            (0, 0) if self.cannot > 0 => "None of these can be copied".into(),
+            (0, 0) => "There are no songs in it".into(),
+            (0, 1) => "The song is on this computer already".into(),
+            (0, _) => "All of these are on this computer already".into(),
+            (1, 0) => format!("“{}”, about {size}", songs[0].title),
+            (n, 0) => format!("{}, about {size}", count(n, "song")),
+            (n, there) => format!("{}, about {size}  ·  {there} more {} here already", count(n, "song"), if there == 1 { "is" } else { "are" }),
+        };
+        let mut lines = vec![(first, false)];
+        if !songs.is_empty() {
+            lines.push((format!("By artist and album, into {}", folder.display()), false));
+        }
+        if !self.fits {
+            lines.push((format!("There isn't enough room: {} free", bytes(ipod::space(folder).map_or(0, |s| s.0))), true));
+        }
+        if self.cannot > 0 {
+            lines.push((format!("{} can't be: {} missing on the iPod", self.cannot, if self.cannot == 1 { "its file is" } else { "their files are" }), true));
+        }
+        if self.alike > 0 {
+            lines.push((if self.alike == 1 { "One like it is here, but it isn't quite the same".into() } else { format!("{} have one like them here, but not quite the same", self.alike) }, false));
+        }
+        let known = lists.iter().filter(|l| l.known.is_some()).count();
+        match &lists[..] {
+            [] => {}
+            [one] if known == 0 => lines.push((format!("As a playlist here, too: “{}”", one.name), false)),
+            [one] => lines.push((format!("The playlist here gets {} more: “{}”", one.songs.len(), one.name), false)),
+            all if known == 0 => lines.push((format!("{} playlists come with them", all.len()), false)),
+            all => lines.push((format!("{} playlists come too; {known} here {} what {} lacking", all.len(), if known == 1 { "gets" } else { "get" }, if known == 1 { "it is" } else { "they are" }), false)),
+        }
+        lines
     }
 
     fn lines(&self, ipod: &Ipod) -> Vec<Say> {
@@ -104,6 +166,18 @@ impl Offer {
         };
         [(first, false), second, (third, false)].into_iter().filter(|l| !l.0.is_empty()).collect()
     }
+}
+
+/// A playlist of an iPod as one of this computer. If there is one of that name, it only gets what it lacks.
+fn wanted_here(ui: &Ui, list: &List, there: &HashMap<PathBuf, Arc<Track>>, copied: &[Arc<Track>]) -> Option<Wanted> {
+    let known = ui.lists.iter().find(|l| l.name.trim() == list.name.trim());
+    let its_own = Known::new(known.map_or(&[], |l| &l.songs));
+    let copied: HashSet<&Path> = copied.iter().map(|t| t.path.as_path()).collect();
+    let mut seen = HashSet::new();
+    let new = list.songs.iter().filter(|t| seen.insert(&t.path) && its_own.find(t).is_none());
+    let piece = |t: &Arc<Track>| there.get(&t.path).cloned().map(Piece::There).or_else(|| copied.contains(t.path.as_path()).then(|| Piece::New(t.path.clone())));
+    let songs: Vec<_> = new.filter_map(piece).collect();
+    (!songs.is_empty()).then(|| Wanted { name: list.name.trim().into(), known: known.map(|l| l.pid), stay: 0, songs })
 }
 
 /// The playlists as they are to be there; without those that are the same there already.
@@ -191,30 +265,93 @@ impl Ui {
         }
     }
 
-    /// These songs of this computer; or a playlist, by its key.
-    pub(super) fn offer(&self, ipod: &Ipod, songs: Vec<Arc<Track>>, list: Option<&str>) -> Offer {
-        let list: Vec<_> = list.and_then(|key| self.lists.iter().find(|l| l.key() == key)).into_iter().collect();
-        Offer::new(ipod, self, songs, &list)
+    /// The folder for songs of this iPod, or it is said why not now.
+    fn can_fetch(&mut self, root: &Path) -> Option<PathBuf> {
+        let folder = self.folders.first().cloned().unwrap_or_default();
+        let why = match () {
+            () if self.copying.is_some() => "Songs are being copied already".into(),
+            () if self.changing.iter().any(|r| r == root) => "Its list is still being written".into(),
+            () if self.folders.is_empty() => "Choose your music folder first, at the bottom left: the songs go into it".into(),
+            () if self.ipods.iter().any(|(i, _)| folder.starts_with(&i.root)) => "The music folder is on an iPod. Choose one of this computer first".into(),
+            () if !folder.is_dir() => format!("The music folder isn't there now: {}", folder.display()),
+            () => return Some(folder),
+        };
+        self.say(why);
+        None
+    }
+
+    /// Which file of this computer stands for a song of an iPod. Each one only for one song; and none that is on an iPod
+    /// itself.
+    pub(super) fn stand_ins<'a>(&'a self) -> impl FnMut(&Track) -> Option<&'a Arc<Track>> + 'a {
+        let (known, mut taken) = (Known::new(&self.here.tracks), HashSet::new());
+        move |song| known.files(song).find(|f| self.home_of(f).is_none() && taken.insert(&f.path))
+    }
+
+    /// These songs of this computer to the iPod, or those of the iPod into a folder; or a playlist of there, by its key.
+    pub(super) fn offer(&self, ipod: &Ipod, home: Option<&Path>, songs: Vec<Arc<Track>>, list: Option<&str>) -> Offer {
+        let lists = if home.is_some() { &ipod.playlists } else { &self.lists };
+        let list: Vec<_> = list.and_then(|key| lists.iter().find(|l| l.key() == key)).into_iter().collect();
+        self.offer_with(ipod, home, songs, &list)
+    }
+
+    fn offer_with(&self, ipod: &Ipod, home: Option<&Path>, songs: Vec<Arc<Track>>, lists: &[&List]) -> Offer {
+        match home {
+            Some(folder) => Offer::home(self, folder, songs, lists),
+            None => Offer::new(ipod, self, songs, lists),
+        }
     }
 
     /// Are these to be copied?
     pub(super) fn ask_for(&mut self, songs: Vec<Arc<Track>>, list: Option<&str>) {
         if let Some(ipod) = self.can_copy() {
-            let all = self.offer(&ipod, songs, list);
-            self.put_question(ipod, None, all);
+            let all = self.offer(&ipod, None, songs, list);
+            self.put_question(ipod, None, None, all);
+        }
+    }
+
+    /// The same of songs of an iPod, to this computer.
+    pub(super) fn fetch(&mut self, songs: Vec<Arc<Track>>, list: Option<&str>) {
+        let Some(ipod) = songs.first().and_then(|t| self.home_of(t)).map(|i| self.ipods[i].0.clone()) else { return };
+        if let Some(folder) = self.can_fetch(&ipod.root) {
+            let all = self.offer(&ipod, Some(&folder), songs, list);
+            self.put_question(ipod, Some(folder), None, all);
+        }
+    }
+
+    /// All songs and all playlists.
+    pub(super) fn fetch_all(&mut self, root: &Path) {
+        let Some(ipod) = self.ipods.iter().find(|(i, _)| i.root == root).map(|(i, _)| i.clone()) else { return };
+        if let Some(folder) = self.can_fetch(root) {
+            let songs = ipod.songs.iter().chain(&ipod.files).cloned().collect();
+            let all = self.offer_with(&ipod, Some(&folder), songs, &ipod.playlists.iter().collect::<Vec<_>>());
+            self.put_question(ipod, Some(folder), None, all);
         }
     }
 
     /// What of the list is to be copied to the iPod?
     pub fn ask(&mut self) {
-        let Some(ipod) = self.can_copy() else { return };
+        if let Some(ipod) = self.can_copy() {
+            self.ask_of_list(ipod, None);
+        }
+    }
+
+    /// What of the iPod's list is to be copied to this computer?
+    pub fn ask_home(&mut self) {
+        let Some(ipod) = self.ipod().cloned() else { return };
+        if let Some(folder) = self.can_fetch(&ipod.root) {
+            self.ask_of_list(ipod, Some(folder));
+        }
+    }
+
+    fn ask_of_list(&mut self, ipod: Arc<Ipod>, home: Option<PathBuf>) {
+        let to = home.as_deref();
         let one = self.selected.filter(|_| self.rows.len() > 1);
         let (one, all) = match &self.rows {
             Rows::Songs(songs) => {
                 // What a search has left of a playlist isn't the playlist.
                 let list = if let View::Playlist(key) = &self.view && self.query.trim().is_empty() { Some(key.as_str()) } else { None };
-                let one = one.and_then(|i| songs.get(i)).map(|t| (self.offer(&ipod, vec![t.clone()], None), "Only this song", t.title.clone()));
-                (one, self.offer(&ipod, songs.clone(), list))
+                let one = one.and_then(|i| songs.get(i)).map(|t| (self.offer(&ipod, to, vec![t.clone()], None), "Only this song", t.title.clone()));
+                (one, self.offer(&ipod, to, songs.clone(), list))
             }
             Rows::Groups(groups) => {
                 let (name, are_lists) = match self.view {
@@ -223,27 +360,30 @@ impl Ui {
                     _ => ("Only this artist", false),
                 };
                 let of_group = |g: &Group| self.songs_in(&self.inside(&g.key));
-                let one = one.and_then(|i| groups.get(i)).map(|g| (self.offer(&ipod, of_group(g), are_lists.then_some(&g.key)), name, g.name.clone()));
+                let one = one.and_then(|i| groups.get(i)).map(|g| (self.offer(&ipod, to, of_group(g), are_lists.then_some(&g.key)), name, g.name.clone()));
                 let lists: Vec<&List> = if are_lists { groups.iter().filter_map(|g| self.list(&g.key)).collect() } else { vec![] };
-                (one, Offer::new(&ipod, self, groups.iter().flat_map(of_group).collect(), &lists))
+                (one, self.offer_with(&ipod, to, groups.iter().flat_map(of_group).collect(), &lists))
             }
         };
-        self.put_question(ipod, one.filter(|o| o.0.is_any()), all);
+        self.put_question(ipod, home, one.filter(|o| o.0.is_any()), all);
     }
 
-    fn put_question(&mut self, ipod: Arc<Ipod>, one: Option<(Offer, &'static str, String)>, all: Offer) {
-        let mut lines = all.lines(&ipod);
+    fn put_question(&mut self, ipod: Arc<Ipod>, home: Option<PathBuf>, one: Option<(Offer, &'static str, String)>, all: Offer) {
+        let mut lines = home.as_ref().map_or_else(|| all.lines(&ipod), |folder| all.lines_home(folder));
         if let Some((_, _, name)) = one.as_ref().filter(|o| o.0.is_good()) {
             lines.push((format!("Selected: “{name}”"), false));
         }
-        self.question = Some(Question { ipod, one: one.map(|(offer, what, _)| (offer, what)), all, lines });
+        self.question = Some(Question { ipod, home, one: one.map(|(offer, what, _)| (offer, what)), all, lines });
     }
 
     pub(super) fn answer(&mut self, one: bool, acts: &mut Vec<Act>) {
         let Some(q) = self.question.take() else { return };
         let offer = if one { q.one.as_ref().map(|o| &o.0) } else { Some(&q.all) };
         match offer.filter(|o| o.is_good()) {
-            Some(offer) => acts.push(Act::Copy(q.ipod.root.clone(), offer.order.clone())),
+            Some(offer) => acts.push(match &q.home {
+                Some(folder) => Act::Fetch(q.ipod.root.clone(), folder.clone(), offer.order.clone()),
+                None => Act::Copy(q.ipod.root.clone(), offer.order.clone()),
+            }),
             None => self.question = Some(q),
         }
     }
@@ -265,7 +405,9 @@ impl Ui {
         c.round(a.all, 12.0 * s, PANEL);
         c.outline(a.all, 12.0 * s, rgb(70, 82, 120));
         let line = |n: f32| Rect::new(a.all.x + 20.0 * s, a.all.y + n * s, a.all.w - 40.0 * s, 22.0 * s);
-        c.text(self.font(17.0, Weight::Semibold), &format!("Copy to “{}”{}", q.ipod.name, if self.ipods.len() > 1 { format!("  ({})", q.ipod.root.display()) } else { String::new() }), line(16.0), TEXT, Align::Left);
+        let which = if self.ipods.len() > 1 { format!("  ({})", q.ipod.root.display()) } else { String::new() };
+        let title = if q.home.is_some() { format!("Copy to this computer from “{}”{which}", q.ipod.name) } else { format!("Copy to “{}”{which}", q.ipod.name) };
+        c.text(self.font(17.0, Weight::Semibold), &title, line(16.0), TEXT, Align::Left);
         for (i, (text, warns)) in q.lines.iter().enumerate() {
             let color = if *warns { WARN } else if i == 0 { TEXT } else { SUBTLE };
             c.text(self.font(14.0, Weight::Regular), text, line(50.0 + 24.0 * i as f32), color, Align::Left);

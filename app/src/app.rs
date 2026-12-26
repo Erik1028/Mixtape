@@ -3,7 +3,8 @@
 use crate::draw::Canvas;
 use crate::change::{Change, Changing};
 use crate::clipboard;
-use crate::copy::{self, Copying, Order, Told};
+use crate::copy::{self, Copying, Order, Outcome, Piece, Told, Wanted};
+use crate::fetch;
 use crate::ipod::{self, Ask, Ipod, News};
 use crate::library::{self, Found, Scanner, Track};
 use crate::lists::Lists;
@@ -72,6 +73,8 @@ struct App {
     /// The playlists of this computer.
     lists: Lists,
     copying: Option<Copying>,
+    /// The playlists of this computer that are to be made of the songs that come from an iPod.
+    wanted: Vec<Wanted>,
     /// What is being changed on an iPod, with the songs that are deleted; and what is still to be changed.
     changing: Option<(PathBuf, Changing, HashSet<PathBuf>)>,
     changes: VecDeque<(PathBuf, Change)>,
@@ -111,7 +114,7 @@ pub fn run(settings: Settings, lists: Lists, data: PathBuf, ipods: Vec<PathBuf>,
 
 fn ui(settings: &Settings, library: &[Arc<Track>], lists: &Lists, size: (f32, f32), scale: f32) -> Ui {
     let mut ui = Ui::new(scale, size, settings.sort);
-    ui.has_folder = !settings.folders.is_empty();
+    ui.folders = settings.folders.clone();
     ui.can_convert = copy::ffmpeg().is_some();
     ui.now.volume = settings.volume;
     ui.now.muted = settings.muted;
@@ -135,7 +138,7 @@ impl App {
         let now = Instant::now();
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
-            proxy, data, settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, copying: None, changing: None, changes: VecDeque::new(), lost: None, closing: false, window: None, dirty: Dirty::All, stepped: now,
+            proxy, data, settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, window: None, dirty: Dirty::All, stepped: now,
             mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: false,
         };
         app.set_volume();
@@ -433,14 +436,52 @@ impl App {
 
     fn copy(&mut self, root: PathBuf, order: Order) {
         let Some(ipod) = self.ipods.iter().find(|i| i.root == root).filter(|_| self.copying.is_none()) else { return };
-        self.ui.copying = Some(Progress { to: ipod.name.clone(), root: root.clone(), done: 0, of: order.songs.len(), title: String::new(), stopping: false });
+        self.ui.copying = Some(Progress { to: Some(ipod.name.clone()), root: root.clone(), done: 0, of: order.songs.len(), title: String::new(), stopping: false });
         let proxy = self.proxy.clone();
         self.copying = Some(Copying::start(root, order, copy::ffmpeg(), self.data.clone(), move |t| drop(proxy.send_event(Msg::Copy(t)))));
     }
 
+    fn fetch(&mut self, root: PathBuf, folder: PathBuf, order: Order) {
+        if self.copying.is_some() {
+            return;
+        }
+        self.ui.copying = Some(Progress { to: None, root: root.clone(), done: 0, of: order.songs.len(), title: String::new(), stopping: false });
+        self.wanted = order.lists.clone();
+        let proxy = self.proxy.clone();
+        self.copying = Some(fetch::start(root, folder, order, move |t| drop(proxy.send_event(Msg::Copy(t)))));
+    }
+
+    /// The songs of an iPod are here. Now its playlists can be made, and the library is read again.
+    fn fetched(&mut self, outcome: &mut Outcome) {
+        let is_whole = !outcome.stopped && outcome.trouble.is_none();
+        for list in std::mem::take(&mut self.wanted) {
+            if !is_whole {
+                outcome.unfinished.push(list.name);
+                continue;
+            }
+            let here = |p: &Piece| match p {
+                Piece::New(from) => outcome.made.get(from).map(|to| Arc::new(Track::at(to.clone()))),
+                Piece::There(track) => Some(track.clone()),
+            };
+            let songs: Vec<_> = list.songs.iter().filter_map(here).collect();
+            if songs.is_empty() {
+                continue;
+            }
+            let change = list.known.map_or_else(|| Change::NewList(list.name.clone(), songs.clone()), |id| Change::Add((id, list.name.clone()), songs.clone()));
+            match self.lists.apply(&change) {
+                Ok(_) => outcome.lists.push(list.name),
+                Err(why) => outcome.failed.push((list.name, why)),
+            }
+        }
+        self.ui.set_lists(self.lists.show(&self.library));
+        if outcome.copied > 0 {
+            self.scan();
+        }
+    }
+
     fn copy_says(&mut self, told: Told) {
         self.dirty = Dirty::All;
-        let outcome = match told {
+        let mut outcome = match told {
             Told::At(done, title) => {
                 if let Some(progress) = &mut self.ui.copying {
                     (progress.done, progress.title) = (done, title);
@@ -451,11 +492,14 @@ impl App {
         };
         self.copying = None;
         let (to, root) = self.ui.copying.take().map_or(Default::default(), |p| (p.to, p.root));
+        if to.is_none() {
+            self.fetched(&mut outcome);
+        }
         self.lost = Some(root).filter(|r| outcome.trouble.is_some() && !r.is_dir());
         self.closing &= outcome.trouble.is_none();
         self.ui.settle();
         let _ = self.ask.send(Ask::Look);
-        self.ui.say(said(&outcome, &to));
+        self.ui.say(said(&outcome, to.as_deref()));
     }
 
     /// Its file is gone for good: nothing is playing, and nothing follows.
@@ -553,6 +597,7 @@ impl App {
                 self.scan();
             }
             Act::Copy(root, order) => self.copy(root, order),
+            Act::Fetch(root, folder, order) => self.fetch(root, folder, order),
             Act::StopCopying => {
                 if let Some(copying) = &self.copying {
                     copying.stop();
@@ -829,7 +874,7 @@ impl ApplicationHandler<Msg> for App {
                 if let Some(folder) = folder {
                     self.ui.say(format!("Reading “{}”", Ui::folder_name(&folder)));
                     self.settings.folders = vec![folder];
-                    self.ui.has_folder = true;
+                    self.ui.folders = self.settings.folders.clone();
                     self.ui.show(View::Songs);
                     self.save();
                     self.scan();
@@ -992,7 +1037,9 @@ fn selecting(path: &Path) -> String {
 }
 
 /// How the copying went, in one line.
-fn said(o: &copy::Outcome, to: &str) -> String {
+/// `to` is an iPod's name, or None for this computer.
+fn said(o: &Outcome, to: Option<&str>) -> String {
+    let to = to.map_or("this computer".into(), |to| format!("“{to}”"));
     let songs = if o.copied == 1 { "1 song".into() } else { format!("{} songs", o.copied) };
     let what = match &o.lists[..] {
         [] => songs,
@@ -1001,7 +1048,7 @@ fn said(o: &copy::Outcome, to: &str) -> String {
             if o.copied > 0 { format!("{songs} and {lists}") } else { lists.replacen("the", "The", 1) }
         }
     };
-    let copied = format!("{what} {} copied to “{to}”", if o.copied + o.lists.len() == 1 { "was" } else { "were" });
+    let copied = format!("{what} {} copied to {to}", if o.copied + o.lists.len() == 1 { "was" } else { "were" });
     let said = match (&o.trouble, o.failed.first()) {
         (Some(why), _) if o.copied + o.lists.len() == 0 => format!("Nothing was copied. {why}"),
         (Some(why), _) => format!("{copied}, then it stopped. {why}"),
@@ -1009,6 +1056,8 @@ fn said(o: &copy::Outcome, to: &str) -> String {
         (None, Some((title, why))) if o.failed.len() == 1 => format!("{copied}, but not “{title}”: {why}"),
         (None, Some((title, why))) => format!("{copied}, {} were not. “{title}”: {why}", o.failed.len()),
         (None, None) if o.stopped => format!("Stopped. {copied}"),
+        (None, None) if o.copied + o.lists.len() == 0 && o.there > 0 => return "They were on this computer already".into(),
+        (None, None) if o.there > 0 => format!("{copied}, {} here already", if o.there == 1 { "1 was".into() } else { format!("{} were", o.there) }),
         (None, None) => copied,
     };
     match &o.unfinished[..] {
@@ -1064,10 +1113,15 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
             ui.show(if page == "albums-ask" { View::Albums } else { View::Songs });
             ui.key(Key::Down, &mut acts);
             if page == "copying" {
-                ui.copying = Some(Progress { to: "Anna iPodja".into(), root: PathBuf::new(), done: 4, of: 12, title: "Signal Fire".into(), stopping: false });
+                ui.copying = Some(Progress { to: Some("Anna iPodja".into()), root: PathBuf::new(), done: 4, of: 12, title: "Signal Fire".into(), stopping: false });
             } else {
                 ui.ask();
             }
+        }
+        "ask-home" | "lists-home" => {
+            ui.open_tab(if page == "ask-home" { 0 } else { 3 });
+            ui.key(Key::Down, &mut acts);
+            ui.ask_home();
         }
         "menu" | "albums-menu" | "ipod-menu" | "low-menu" => {
             match page {
@@ -1138,7 +1192,7 @@ mod tests {
     fn how_the_copying_went() {
         let lists = |n: usize| ["Haza", "Más"][..n].iter().map(|l| l.to_string()).collect::<Vec<_>>();
         let said = |copied, n, failed: &[&str], stopped, trouble: Option<&str>| {
-            said(&copy::Outcome { copied, lists: lists(n), unfinished: vec![], failed: failed.iter().map(|f| (f.to_string(), "no".into())).collect(), stopped, trouble: trouble.map(String::from) }, "X")
+            said(&Outcome { copied, lists: lists(n), failed: failed.iter().map(|f| (f.to_string(), "no".into())).collect(), stopped, trouble: trouble.map(String::from), ..Outcome::default() }, Some("X"))
         };
         assert_eq!(said(1, 0, &[], false, None), "1 song was copied to “X”");
         assert_eq!(said(2, 1, &[], false, None), "2 songs and the playlist “Haza” were copied to “X”");
@@ -1148,7 +1202,9 @@ mod tests {
         assert_eq!(said(0, 0, &["a"], false, None), "“a” wasn't copied: no");
         assert_eq!(said(0, 0, &[], false, Some("Full")), "Nothing was copied. Full");
         assert_eq!(said(1, 1, &[], true, None), "Stopped. 1 song and the playlist “Haza” were copied to “X”");
-        let part = |n: usize| super::said(&copy::Outcome { copied: 1, unfinished: lists(n), stopped: true, ..Default::default() }, "X");
+        let home = |copied, there| super::said(&Outcome { copied, there, ..Outcome::default() }, None);
+        assert_eq!([home(2, 0), home(1, 1), home(3, 2), home(0, 2)], ["2 songs were copied to this computer", "1 song was copied to this computer, 1 was here already", "3 songs were copied to this computer, 2 were here already", "They were on this computer already"]);
+        let part = |n: usize| super::said(&Outcome { copied: 1, unfinished: lists(n), stopped: true, ..Outcome::default() }, Some("X"));
         assert_eq!((part(1).as_str(), part(2).as_str()), ("Stopped. 1 song was copied to “X”. The playlist “Haza” isn't finished", "Stopped. 1 song was copied to “X”. 2 playlists aren't finished"));
     }
 

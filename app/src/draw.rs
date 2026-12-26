@@ -215,6 +215,8 @@ pub enum Icon {
     Ipod,
     /// A triangle over a line.
     Eject,
+    /// An arrow into a tray.
+    Down,
     Back,
     /// There is more behind it.
     More,
@@ -248,6 +250,11 @@ impl Icon {
             Icon::Eject => {
                 shape(&mut f, &[(8.0, 3.0), (13.4, 9.6), (2.6, 9.6)], true);
                 rect(&mut f, 2.6, 11.4, 10.8, 2.0);
+            }
+            Icon::Down => {
+                shape(&mut l, &[(8.0, 2.0), (8.0, 9.6)], false);
+                shape(&mut l, &[(4.8, 6.6), (8.0, 9.8), (11.2, 6.6)], false);
+                shape(&mut l, &[(2.4, 10.6), (2.4, 13.8), (13.6, 13.8), (13.6, 10.6)], false);
             }
             Icon::Pause => {
                 rect(&mut f, 3.6, 2.6, 3.2, 10.8);

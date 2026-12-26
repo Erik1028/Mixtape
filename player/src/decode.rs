@@ -35,14 +35,7 @@ pub struct Source {
 impl Source {
     /// Open a song `at` seconds into it. It is certain then that it can be decoded.
     pub fn open(path: &Path, at: f64) -> Result<Source, String> {
-        let file = File::open(path).map_err(|e| e.to_string())?;
-        let stream = MediaSourceStream::new(Box::new(file), Default::default());
-        let mut hint = Hint::new();
-        if let Some(ending) = path.extension().and_then(|e| e.to_str()) {
-            hint.with_extension(ending);
-        }
-        let probe = symphonia::default::get_probe();
-        let format = probe.probe(&hint, stream, FormatOptions::default(), MetadataOptions::default()).map_err(plain)?;
+        let format = reader(path)?;
         let track = format.default_track(TrackType::Audio).ok_or("there is no sound in it")?;
         let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("this kind of sound isn't known")?;
         let decoder = symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).map_err(plain)?;
@@ -135,6 +128,37 @@ impl Source {
                 stereo(&self.samples[skip * channels..], channels, out);
                 return Ok(true);
             }
+        }
+    }
+}
+
+fn reader(path: &Path) -> Result<Box<dyn FormatReader>, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ending) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ending);
+    }
+    symphonia::default::get_probe().probe(&hint, stream, FormatOptions::default(), MetadataOptions::default()).map_err(plain)
+}
+
+/// The sound in two files is the same to the last bit, whatever else they say. It isn't decoded for that. An error if one
+/// of them can't be read, or not now.
+pub fn same_sound(a: &Path, b: &Path) -> Result<bool, String> {
+    let (mut a, mut b) = (reader(a)?, reader(b)?);
+    let kind = |f: &dyn FormatReader| f.default_track(TrackType::Audio).map(|t| (t.id, t.time_base, t.num_frames, t.codec_params.as_ref().and_then(|p| p.audio()).map(|p| (p.codec, p.sample_rate, p.extra_data.clone()))));
+    if kind(&*a).is_none() || kind(&*a) != kind(&*b) {
+        return Ok(false);
+    }
+    let cut_short = |e: &Error| matches!(e, Error::IoError(e) if e.kind() == ErrorKind::UnexpectedEof);
+    let mut any = false;
+    loop {
+        match (a.next_packet(), b.next_packet()) {
+            (Ok(Some(x)), Ok(Some(y))) if (x.track_id, &x.data, x.dur, x.trim_start, x.trim_end) == (y.track_id, &y.data, y.dur, y.trim_start, y.trim_end) => any = true,
+            (Ok(None), Ok(None)) => return Ok(any),
+            (Err(x), Err(y)) if cut_short(&x) && cut_short(&y) => return Ok(any),
+            (Err(e), Ok(_)) | (Ok(_), Err(e)) => return Err(e.to_string()),
+            _ => return Ok(false),
         }
     }
 }

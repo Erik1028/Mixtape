@@ -63,6 +63,9 @@ pub enum Told {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outcome {
     pub copied: usize,
+    /// To this computer: so many were there, the very same; and which file each song of the iPod is now.
+    pub there: usize,
+    pub made: HashMap<PathBuf, PathBuf>,
     /// The playlists that are there now; and those that aren't as they should be, because it ended before its time.
     pub lists: Vec<String>,
     pub unfinished: Vec<String>,
@@ -82,10 +85,15 @@ pub struct Copying {
 impl Copying {
     /// `data` is where it is remembered what was copied, until the iPod's list is written.
     pub fn start(root: PathBuf, order: Order, ffmpeg: Option<PathBuf>, data: PathBuf, tell: impl Fn(Told) + Send + 'static) -> Copying {
+        Copying::run(move |stop, tell| copy(&root, &order, ffmpeg.as_deref(), &data, stop, tell), tell)
+    }
+
+    /// Whatever is copied, and wherever to.
+    pub fn run(copy: impl FnOnce(&AtomicBool, &dyn Fn(Told)) -> Outcome + Send + 'static, tell: impl Fn(Told) + Send + 'static) -> Copying {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let run = move || {
-            let outcome = copy(&root, &order, ffmpeg.as_deref(), &data, &stopped, &tell);
+            let outcome = copy(&stopped, &tell);
             tell(Told::Done(outcome));
         };
         Copying { stop, thread: Some(std::thread::Builder::new().name("copying".into()).spawn(run).expect("a thread")) }
@@ -126,7 +134,7 @@ pub fn ffmpeg() -> Option<PathBuf> {
 }
 
 /// Deleted when it is not needed any more.
-struct Temp(PathBuf);
+pub struct Temp(pub PathBuf);
 
 impl Drop for Temp {
     fn drop(&mut self) {
@@ -373,7 +381,7 @@ fn convert(ffmpeg: &Path, from: &Path, to: &Path, picture: bool, go_on: &dyn Fn(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use mixtape_core::read::Library;
 
@@ -399,7 +407,7 @@ mod tests {
     }
 
     /// A second of a tone, as a .wav.
-    fn wav(path: &Path, rate: u32, channels: u16) {
+    pub fn wav(path: &Path, rate: u32, channels: u16) {
         let frames = (0..rate).flat_map(|i| std::iter::repeat_n(((i as f32 * 0.06).sin() * 9000.0) as i16, channels as usize)).flat_map(i16::to_le_bytes);
         let sound: Vec<u8> = frames.collect();
         let mut b = b"RIFF".to_vec();

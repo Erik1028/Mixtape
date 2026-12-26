@@ -10,7 +10,7 @@ use crate::queue::Repeat;
 use crate::settings::Sound;
 use crate::text::{Font, Weight};
 use image::RgbaImage;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -129,6 +129,8 @@ pub enum Act {
     Rescan,
     /// These songs onto the iPod there.
     Copy(PathBuf, Order),
+    /// These songs of the iPod there into this folder.
+    Fetch(PathBuf, PathBuf, Order),
     StopCopying,
     Eject(PathBuf),
     /// To a playlist, or to what an iPod says of its songs.
@@ -178,8 +180,9 @@ pub enum Hit {
     Back,
     PlayAll,
     ShuffleAll,
-    /// Copy what is in the list to the iPod; or eject the one that is shown.
+    /// Copy what is in the list to the iPod, or from it to this computer; or eject the one that is shown.
     ToIpod,
+    ToHere,
     Eject,
     NewList,
     /// The question before copying: where there is nothing, only the selected, all, none.
@@ -187,10 +190,11 @@ pub enum Hit {
     CopyOne,
     CopyAll,
     Cancel,
-    /// In other questions: a line to write in, one of five stars, and "do it".
+    /// In other questions: a line to write in, one of five stars, "do it", and something else first.
     Field(u8),
     Star(u8),
     Go,
+    Other,
     StopCopying,
     /// The menu of the right button: an item, and where nothing can be chosen.
     Menu(u16),
@@ -241,7 +245,9 @@ pub struct Now {
 
 /// What is being copied now.
 pub struct Progress {
-    pub to: String,
+    /// The iPod's name; None if it goes to this computer.
+    pub to: Option<String>,
+    /// The iPod, either way.
     pub root: PathBuf,
     pub done: usize,
     pub of: usize,
@@ -287,6 +293,8 @@ struct Places {
     shuffle_all: Rect,
     /// "To iPod" or "eject", if one of them is there.
     third: Option<(Hit, Rect)>,
+    /// "To PC", left of "eject".
+    to_here: Option<Rect>,
     new_list: Option<Rect>,
     /// How far the copying is, under the list.
     copying: Option<Rect>,
@@ -343,7 +351,8 @@ pub struct Ui {
     logo_picture: Option<Pixmap>,
     /// Files read so far, of how many.
     pub scanning: Option<(usize, usize)>,
-    pub has_folder: bool,
+    /// The music folders. What comes from an iPod goes into the first one.
+    pub folders: Vec<PathBuf>,
     message: Option<(String, Instant)>,
 }
 
@@ -395,7 +404,7 @@ impl Ui {
         Ui {
             scale, size, maximized: false, now: Now::default(), sound: Sound::default(), sounding: false, question: None, dialog: None, menu: None, shift: false, control: false, copying: None, changing: vec![], can_convert: false, here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
             query: String::new(), typing: false, selected: None, scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, mouse: (0.0, 0.0), grip: 0.0, seeking: None,
-            cover: None, pictures: None, logo, logo_picture: None, scanning: None, has_folder: false, message: None,
+            cover: None, pictures: None, logo, logo_picture: None, scanning: None, folders: vec![], message: None,
         }
     }
 
@@ -679,6 +688,11 @@ impl Ui {
             Some(_) => Some((Hit::Eject, Rect::new(button(2.0).x - s(46.0), card.y + s(15.0), s(36.0), s(32.0)))),
             None => (!self.ipods.is_empty() && self.rows.len() > 0).then(|| (Hit::ToIpod, button(if matches!(self.rows, Rows::Songs(_)) { 3.0 } else if new_list.is_some() { 2.0 } else { 1.0 }))),
         };
+        // Without its text where the window is small: how full the iPod is says more.
+        let to_here = third.filter(|(hit, _)| *hit == Hit::Eject && self.rows.len() > 0).map(|(_, r)| {
+            let wide = if card.w >= s(700.0) { s(96.0) } else { s(36.0) };
+            Rect::new(r.x - s(10.0) - wide, r.y, wide, r.h)
+        });
         let tabs = self.tabs().len() as f32;
         let line = Rect::new(card.x + s(16.0), card.y + s(62.0), card.w - s(32.0), if tabs > 0.0 { s(36.0) } else { 0.0 });
         let wide = (line.w / tabs.max(1.0)).min(s(122.0)).floor();
@@ -694,7 +708,7 @@ impl Ui {
             x += r.w;
             r
         });
-        Places { strip, logo, buttons, deck, seek, sound, mute, volume, window, rail, search, nav, ipods, cover, rescan, folder, card, art, tabs, play_all: button(2.0), shuffle_all: button(1.0), third, new_list, copying, stop, captions, list, columns }
+        Places { strip, logo, buttons, deck, seek, sound, mute, volume, window, rail, search, nav, ipods, cover, rescan, folder, card, art, tabs, play_all: button(2.0), shuffle_all: button(1.0), third, to_here, new_list, copying, stop, captions, list, columns }
     }
 
     fn panel(&self) -> Panel {
@@ -785,7 +799,7 @@ impl Ui {
             return match () {
                 () if clear.has(p) && !self.query.is_empty() => Hit::ClearSearch,
                 () if l.search.has(p) => Hit::Search,
-                () if l.rescan.has(p) && self.has_folder => Hit::Rescan,
+                () if l.rescan.has(p) && !self.folders.is_empty() => Hit::Rescan,
                 () if l.folder.has(p) => Hit::Folder,
                 () => {
                     let of = |all: &[Rect]| all.iter().position(|r| r.has(p)).map(|i| i as u8);
@@ -801,6 +815,9 @@ impl Ui {
         }
         if let Some((hit, _)) = l.third.filter(|(_, r)| r.has(p)) {
             return hit;
+        }
+        if l.to_here.is_some_and(|r| r.has(p)) {
+            return Hit::ToHere;
         }
         if l.new_list.is_some_and(|r| r.has(p)) {
             return Hit::NewList;
@@ -981,6 +998,7 @@ impl Ui {
             Hit::PlayAll => acts.push(Act::Play(self.there(), 0)),
             Hit::ShuffleAll => acts.push(Act::PlayShuffled(self.there())),
             Hit::ToIpod => self.ask(),
+            Hit::ToHere => self.ask_home(),
             Hit::NewList => self.ask_new_list(self.place(), vec![]),
             Hit::Eject => {
                 if let Some(root) = self.ipod().map(|i| i.root.clone()) {
@@ -993,7 +1011,7 @@ impl Ui {
                     acts.push(Act::StopCopying);
                 }
             }
-            Hit::Question | Hit::CopyOne | Hit::CopyAll | Hit::Cancel | Hit::Field(_) | Hit::Star(_) | Hit::Go | Hit::Menu(_) | Hit::MenuEdge => {}
+            Hit::Question | Hit::CopyOne | Hit::CopyAll | Hit::Cancel | Hit::Field(_) | Hit::Star(_) | Hit::Go | Hit::Other | Hit::Menu(_) | Hit::MenuEdge => {}
             Hit::Column(i) => {
                 self.sort = (i, self.sort.0 == i && !self.sort.1);
                 self.refill(true);
@@ -1023,9 +1041,15 @@ impl Ui {
         self.dialog.is_some() && self.menu.is_none()
     }
 
+    /// Nothing else can be done with this iPod now: songs are copied to it or from it.
+    fn is_copied(&self, root: &Path) -> Option<String> {
+        let copying = self.copying.as_ref().filter(|c| c.root == root)?;
+        Some(format!("Songs are still being copied {} it", if copying.to.is_some() { "to" } else { "from" }))
+    }
+
     fn eject(&mut self, root: PathBuf, acts: &mut Vec<Act>) {
-        if self.copying.as_ref().is_some_and(|c| c.root == root) {
-            self.say("Songs are still being copied to it".into());
+        if let Some(why) = self.is_copied(&root) {
+            self.say(why);
         } else if self.changing.contains(&root) {
             self.say("Its list is still being written".into());
         } else {
@@ -1323,8 +1347,11 @@ impl Ui {
         let room = Rect::new(r.x + 14.0 * s, r.y + 6.0 * s, l.stop.x - r.x - 28.0 * s, 20.0 * s);
         let what = match () {
             () if p.stopping => "Stopping…".to_string(),
-            () if p.done >= p.of => format!("Writing the song list of “{}”…", p.to),
-            () => format!("Copying to “{}”, {} of {}{}{}", p.to, p.done + 1, p.of, if p.title.is_empty() { "" } else { "  ·  " }, p.title),
+            () if let Some(to) = p.to.as_ref().filter(|_| p.done >= p.of) => format!("Writing the song list of “{to}”…"),
+            () => {
+                let to = p.to.as_ref().map_or("this computer".into(), |to| format!("“{to}”"));
+                format!("Copying to {to}, {} of {}{}{}", (p.done + 1).min(p.of), p.of, if p.title.is_empty() { "" } else { "  ·  " }, p.title)
+            }
         };
         c.text(self.font(13.5, Weight::Regular), &what, room, TEXT, Align::Left);
         self.slider(c, Rect::new(room.x, r.y + 27.0 * s, room.w, 10.0 * s), p.done as f32 / p.of.max(1) as f32, 0.0);
@@ -1395,7 +1422,7 @@ impl Ui {
                 (if self.is_inside() { "No songs here" } else { "No songs on this iPod" }.into(), String::new())
             } else if self.scanning.is_some() {
                 ("Reading your music…".into(), String::new())
-            } else if self.has_folder {
+            } else if !self.folders.is_empty() {
                 ("No songs here".into(), "The music folder has none that can be played.".into())
             } else {
                 ("Where is your music?".into(), "Choose its folder with the button at the bottom left.".into())
@@ -1431,7 +1458,7 @@ impl Ui {
         c.icon(icon, l.art, 20.0 * s, if inside { TEXT } else { BRIGHT });
         let x = l.art.right() + 14.0 * s;
         let buttons = if matches!(self.rows, Rows::Songs(_)) { l.play_all.x } else { l.new_list.map_or(l.captions.right(), |r| r.x) };
-        let room = l.third.map_or(buttons, |(_, r)| r.x.min(buttons)) - 16.0 * s - x;
+        let room = l.to_here.or(l.third.map(|t| t.1)).map_or(buttons, |r| r.x.min(buttons)) - 16.0 * s - x;
         c.text(self.font(20.0, Weight::Semibold), &title, Rect::new(x, l.card.y + 6.0 * s, room, 28.0 * s), TEXT, Align::Left);
         let (n, seconds) = match &self.rows {
             Rows::Songs(songs) => (count(songs.len(), "song"), songs.iter().map(|t| t.seconds).sum::<f64>()),
@@ -1452,6 +1479,16 @@ impl Ui {
         }
         if let Some(r) = l.new_list {
             self.button(c, r, Some(Icon::Plus), "New list", Hit::NewList, false, false);
+        }
+        if let Some(r) = l.to_here {
+            let off = self.copying.is_some();
+            if r.w > 50.0 * s {
+                self.button(c, r, Some(Icon::Down), "To PC", Hit::ToHere, false, off);
+            } else {
+                c.round(r, 7.0 * s, if self.hover == Hit::ToHere { BORDER } else { PANEL });
+                c.outline(r, 7.0 * s, rgb(52, 62, 94));
+                c.icon(Icon::Down, r, 15.0 * s, if off { FAINT } else { TEXT });
+            }
         }
         match l.third {
             Some((Hit::Eject, r)) => {
@@ -1598,8 +1635,8 @@ impl Ui {
         if let (Some(r), Some((_, big))) = (l.cover, &self.pictures) {
             c.image(big, r.x, r.y);
         }
-        self.button(c, l.rescan, None, "Rescan", Hit::Rescan, false, !self.has_folder);
-        self.button(c, l.folder, None, "Folder…", Hit::Folder, !self.has_folder, false);
+        self.button(c, l.rescan, None, "Rescan", Hit::Rescan, false, self.folders.is_empty());
+        self.button(c, l.folder, None, "Folder…", Hit::Folder, self.folders.is_empty(), false);
     }
 
     fn make_pictures(&mut self) {
@@ -1927,7 +1964,7 @@ mod tests {
                 assert!(l.art.right() + 80.0 * scale < l.play_all.x);
                 assert_eq!(l.third.map(|t| t.0), (ipods > 0).then_some(Hit::Eject));
                 ui.show(View::Songs);
-                ui.copying = Some(Progress { to: "X".into(), root: PathBuf::new(), done: 1, of: 2, title: "Y".into(), stopping: false });
+                ui.copying = Some(Progress { to: Some("X".into()), root: PathBuf::new(), done: 1, of: 2, title: "Y".into(), stopping: false });
                 let c = ui.places();
                 let under = c.copying.unwrap();
                 assert!(c.list.bottom() < under.y && under.bottom() < c.card.bottom() && c.stop.y > under.y && c.stop.bottom() < under.bottom() && c.stop.right() < under.right() && c.list.h > 60.0 * scale);
@@ -2073,7 +2110,7 @@ mod tests {
 
         // While it copies: no second time, and no ejecting.
         ui.show_ipod(0);
-        ui.copying = Some(Progress { to: "X".into(), root: "X:/".into(), done: 0, of: 2, title: String::new(), stopping: false });
+        ui.copying = Some(Progress { to: Some("X".into()), root: "X:/".into(), done: 0, of: 2, title: String::new(), stopping: false });
         let (eject, stop) = (button(&ui), ui.places().stop);
         assert!(click(&mut ui, eject).is_empty());
         assert!(matches!(&click(&mut ui, stop)[..], [Act::StopCopying]));
