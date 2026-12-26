@@ -2,8 +2,10 @@
 //! on an iPod, see [`crate::lists`] for this computer.
 
 use crate::copy;
+use crate::days;
 use crate::left::Left;
 use crate::library::Track;
+use crate::smart::{self, Put, Smart};
 use mixtape_core::Error;
 use mixtape_core::edit::TrackEdit;
 use mixtape_core::read::Library;
@@ -41,6 +43,10 @@ pub enum Change {
     Order(ListName, Vec<(Arc<Track>, usize)>, Vec<(Arc<Track>, usize)>),
     Rename(ListName, String),
     Delete(ListName),
+    /// Its rules are these now; a new playlist, if there is none with its identity.
+    Smart(Smart),
+    /// The songs that go by its rules by now.
+    Refresh(Smart),
     Edit(Vec<Arc<Track>>, Edit),
     /// Off the iPod, with their files.
     DeleteSongs(Vec<Arc<Track>>),
@@ -50,9 +56,10 @@ pub enum Change {
 pub struct Changing(Option<JoinHandle<()>>);
 
 impl Changing {
-    /// `tell` hears what was done, or why it wasn't. `data` is where it is noted which files are to be deleted.
-    pub fn start(root: PathBuf, change: Change, data: PathBuf, tell: impl FnOnce(Result<String, String>) + Send + 'static) -> Changing {
-        let run = move || tell(apply(&root, &change, &data));
+    /// `tell` hears what was done, or why it wasn't. `data` is where it is noted which files are to be deleted. The
+    /// smart playlists of this iPod get the songs that go by their rules, since it is written anyway.
+    pub fn start(root: PathBuf, change: Change, smarts: Vec<Smart>, data: PathBuf, tell: impl FnOnce(Result<String, String>) + Send + 'static) -> Changing {
+        let run = move || tell(apply(&root, &change, &smarts, &data));
         Changing(Some(std::thread::Builder::new().name("changing".into()).spawn(run).expect("a thread")))
     }
 }
@@ -66,7 +73,7 @@ impl Drop for Changing {
     }
 }
 
-fn apply(root: &Path, change: &Change, data: &Path) -> Result<String, String> {
+fn apply(root: &Path, change: &Change, smarts: &[Smart], data: &Path) -> Result<String, String> {
     // One of them says where a good list is: it must be heard.
     let there = |why: Error| if root.join("iPod_Control").is_dir() || matches!(why, Error::NotRestored(_)) { why.to_string() } else { "The iPod was disconnected".into() };
     let mut writer = copy::open(root)?;
@@ -80,6 +87,7 @@ fn apply(root: &Path, change: &Change, data: &Path) -> Result<String, String> {
         }
         let mut left = Left::clean(data, &writer);
         left.add(writer.remove(&ids).map_err(there)?);
+        smart::refresh(&mut writer, smarts, days::now());
         let saved = writer.save();
         let is_there = root.join("iPod_Control").is_dir();
         // Those that couldn't be deleted now are tried again the next time, unless they are listed then.
@@ -97,6 +105,25 @@ fn apply(root: &Path, change: &Change, data: &Path) -> Result<String, String> {
             1 => format!("{done}, but one file is still there. It goes the next time"),
             n => format!("{done}, but {n} files are still there. They go the next time"),
         });
+    }
+    if let Change::Smart(smart) | Change::Refresh(smart) = change {
+        let is_there = library.playlists.iter().find(|p| p.pid == smart.pid && !p.is_master);
+        let is_new = matches!(change, Change::Smart(_));
+        match is_there {
+            None if !is_new => return Err(gone(&smart.name)),
+            None => writer.database().create_playlist_as(&smart.name, smart.pid).map_err(|e| e.to_string())?,
+            Some(list) if is_new && list.name != smart.name => drop(writer.database().rename_playlist(smart.pid, &smart.name)),
+            Some(_) => {}
+        }
+        let done = match (smart::put(&mut writer, smart, days::now()), is_there) {
+            (Put::Gone, _) => return Err(format!("“{}” can't be a smart playlist", smart.name)),
+            (Put::New(n) | Put::Same(n), None) => made(&smart.name, n),
+            (Put::Same(n), _) if !is_new => format!("“{}” is up to date, with {}", smart.name, count(n)),
+            (Put::New(n) | Put::Same(n), _) => format!("“{}” has {} now", smart.name, count(n)),
+        };
+        smart::refresh(&mut writer, smarts, days::now());
+        writer.save().map_err(there)?;
+        return Ok(done);
     }
     let db = writer.database();
     let list = |(pid, name): &ListName| library.playlists.iter().find(|p| p.pid == *pid && *pid != 0 && !p.is_master).ok_or_else(|| gone(name));
@@ -182,8 +209,9 @@ fn apply(root: &Path, change: &Change, data: &Path) -> Result<String, String> {
                 all => format!("{} were changed", count(all.len())),
             }
         }
-        Change::DeleteSongs(_) => unreachable!("done above"),
+        Change::DeleteSongs(_) | Change::Smart(_) | Change::Refresh(_) => unreachable!("done above"),
     };
+    smart::refresh(&mut writer, smarts, days::now());
     writer.save().map_err(there)?;
     Ok(done)
 }
@@ -326,7 +354,7 @@ mod tests {
     fn songs_and_playlists_are_changed() {
         let root = made("all");
         let look = || ipod::look(&root, &root).unwrap();
-        let apply = |change: Change| apply(&root, &change, &root);
+        let apply = |change: Change| apply(&root, &change, &[], &root);
         let first = look();
         let (songs, titles) = (first.songs.clone(), |l: &ipod::List| l.songs.iter().map(|t| t.title.clone()).collect::<Vec<_>>());
         assert_eq!((songs.len(), first.refuses.clone(), first.playlists.len()), (5, None, 0));
@@ -397,7 +425,7 @@ mod tests {
         let file = |i: u32| root.join(format!("iPod_Control/Music/F00/{i}.mp3"));
         (1..=5).for_each(|i| std::fs::write(file(i), "music").unwrap());
         let songs = look().songs;
-        let delete = |songs: &[Arc<Track>]| apply(&root, &Change::DeleteSongs(songs.to_vec()), &root);
+        let delete = |songs: &[Arc<Track>]| apply(&root, &Change::DeleteSongs(songs.to_vec()), &[], &root);
         assert_eq!(delete(&songs[..1]).unwrap(), format!("“{}” was deleted from the iPod", songs[0].title));
         assert_eq!((look().songs.len(), file(1).exists(), file(2).exists(), note.exists()), (4, false, true, false));
         assert!(delete(&songs[..1]).unwrap_err().contains("any more") && look().songs.len() == 4);

@@ -63,6 +63,8 @@ pub struct TrackEdit<'a> {
     /// Stars times 20.
     pub rating: Option<u8>,
     pub play_count: Option<u32>,
+    /// In the iPod's time; see [`crate::mac_time`].
+    pub last_played: Option<u32>,
 }
 
 impl TrackEdit<'_> {
@@ -608,7 +610,7 @@ fn edited(track: &[u8], e: &TrackEdit) -> Option<Vec<u8>> {
         h[0x1F] = rating;
     }
     // Only fields this iPod's (maybe shorter) header has.
-    let numbers = [(0x34, e.year), (0x2C, e.track_number), (0x50, e.play_count), (0x30, e.total_tracks), (0x5C, e.disc_number), (0x60, e.total_discs)];
+    let numbers = [(0x34, e.year), (0x2C, e.track_number), (0x50, e.play_count), (0x58, e.last_played), (0x30, e.total_tracks), (0x5C, e.disc_number), (0x60, e.total_discs)];
     for (at, value) in numbers {
         if let Some(value) = value {
             let _ = put_u32(&mut h, at, value);

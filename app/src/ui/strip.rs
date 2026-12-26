@@ -162,6 +162,7 @@ impl Ui {
             Hit::ToArtist => "Go to artist",
             Hit::ToAlbum => "Go to album",
             Hit::Time => if self.left { "Show how long it is" } else { "Show how much is left" },
+            Hit::Rules => "The rules of this playlist",
             Hit::Look => if self.cards { "As a list" } else { "As covers" },
             Hit::Shift(0) => "The words come sooner",
             Hit::Shift(1) => "As they were",
@@ -184,6 +185,7 @@ impl Ui {
             Hit::Eject => l.third.map(|t| t.1).unwrap_or_default(),
             Hit::ToHere => l.to_here.unwrap_or_default(),
             Hit::Look => l.look.unwrap_or_default(),
+            Hit::Rules => l.rules.unwrap_or_default(),
             hit => strip.buttons.iter().chain(&strip.tools).find(|b| b.0 == hit).map(|b| b.1).unwrap_or_default(),
         };
         if button.w <= 0.0 {

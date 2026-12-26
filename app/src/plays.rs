@@ -51,15 +51,19 @@ impl Plays {
     pub fn load(data: &Path, other: &Path) -> Plays {
         let file = data.join("plays.json");
         let mut plays = Plays { file, all: HashMap::new(), is_new: false };
-        match std::fs::read(&plays.file) {
+        match settings::read(&plays.file) {
             Ok(bytes) => match serde_json::from_slice::<Vec<Heard>>(&bytes) {
                 Ok(all) => plays.all = all.into_iter().map(|h| (key(&h.path), h)).collect(),
                 // Not ours to throw away: somebody may still save something of it.
                 Err(_) => drop(std::fs::rename(&plays.file, plays.file.with_extension("damaged.json"))),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            // It is there, but can't be read now: what the other one has counted would be counted twice.
-            Err(_) => return plays,
+            // It is there, but can't be read now: it isn't to be written over with less. And what the other one has
+            // counted would be counted twice.
+            Err(_) => {
+                plays.file.clear();
+                return plays;
+            }
         }
         let theirs: Other = std::fs::read(other).ok().and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok()).unwrap_or_default();
         for (path, theirs) in theirs.local_plays {
@@ -180,6 +184,18 @@ mod tests {
             assert_eq!(is(&again), [(5, 1_798_113_600, 5), (5, 99, 0)]);
         }
         std::fs::remove_file(&other).unwrap();
+        // Another program holds the file for longer: it isn't written over with the little that is known then.
+        let mut plays = Plays::load(&data, &other);
+        plays.heard(Path::new("D:/x.mp3"), 5);
+        plays.save();
+        let before = std::fs::read(data.join("plays.json")).unwrap();
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::File::options().read(true), 0).open(data.join("plays.json")).unwrap();
+        let mut plays = Plays::load(&data, &other);
+        drop(held);
+        assert!(plays.all.is_empty());
+        plays.heard(Path::new("D:/y.mp3"), 6);
+        plays.save();
+        assert!(std::fs::read(data.join("plays.json")).unwrap() == before && std::fs::read_dir(&data).unwrap().count() == 1);
         std::fs::write(data.join("plays.json"), "[{").unwrap();
         assert!(Plays::load(&data, &other).all.is_empty() && data.join("plays.damaged.json").is_file());
         std::fs::remove_dir_all(&data).unwrap();

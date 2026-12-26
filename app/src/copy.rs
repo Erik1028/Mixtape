@@ -2,9 +2,11 @@
 //! by ffmpeg.
 
 use crate::change;
+use crate::days;
 use crate::ipod;
 use crate::left::Left;
 use crate::library::Track;
+use crate::smart::{self, Smart};
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::mp4::{Mp4Codec, Mp4File};
@@ -34,6 +36,8 @@ pub const SPARE: u64 = 20_000_000;
 pub struct Order {
     pub songs: Vec<Arc<Track>>,
     pub lists: Vec<Wanted>,
+    /// Those that are there get what goes by their rules of the new songs.
+    pub smarts: Vec<Smart>,
 }
 
 /// A playlist of this computer that is to be there as well.
@@ -215,6 +219,7 @@ fn copy(root: &Path, order: &Order, ffmpeg: Option<&Path>, data: &Path, stop: &A
     if outcome.copied > 0 || !outcome.stopped && outcome.trouble.is_none() && !order.lists.is_empty() {
         tell(Told::At(outcome.copied + outcome.failed.len(), String::new()));
         make_lists(&mut writer, &order.lists, &new, &mut outcome);
+        smart::refresh(&mut writer, &order.smarts, days::now());
         if let Err(why) = writer.save() {
             (outcome.copied, outcome.lists, outcome.unfinished) = (0, vec![], vec![]);
             // That one says where a good list is: it must be heard.
@@ -446,7 +451,7 @@ pub mod tests {
         wav(&folder.join("studio.wav"), 96000, 2);
         std::fs::write(folder.join("bad.wav"), "no sound").unwrap();
         let songs = [song("cd.wav"), song("bad.wav"), song("none.flac"), song("studio.wav")];
-        let go = |songs: &[Arc<Track>], ffmpeg: Option<&Path>, stop: bool| copy(&root, &Order { songs: songs.to_vec(), lists: vec![] }, ffmpeg, &folder, &AtomicBool::new(stop), &|_| {});
+        let go = |songs: &[Arc<Track>], ffmpeg: Option<&Path>, stop: bool| copy(&root, &Order { songs: songs.to_vec(), lists: vec![], smarts: vec![] }, ffmpeg, &folder, &AtomicBool::new(stop), &|_| {});
         // Without a list there is nothing to add to.
         assert!(go(&songs, None, false).trouble.is_some());
         std::fs::write(&list, empty_list()).unwrap();
@@ -481,7 +486,7 @@ pub mod tests {
         let wanted = |name: &str, known, songs| Wanted { name: name.into(), known, stay: 0, songs };
         let new = |i: usize| Piece::New(songs[i].path.clone());
         let old = Piece::There(there[0].clone());
-        let order = |lists| Order { songs: songs[..2].to_vec(), lists };
+        let order = |lists| Order { songs: songs[..2].to_vec(), lists, smarts: vec![] };
         let make = |order: &Order, stop: bool| copy(&root, order, None, &folder, &AtomicBool::new(stop), &|_| {});
         let before = std::fs::read(&list).unwrap();
         let both = order(vec![wanted("Új", None, vec![new(0), new(1), old.clone(), new(0)]), wanted("Semmi", None, vec![new(1)])]);
@@ -493,12 +498,12 @@ pub mod tests {
         let first = lists().remove(0);
         assert_eq!((first.1.as_str(), &first.2), ("Új", &vec![last, there[0].id]));
         // The one that is there becomes the new one; without a song to copy as well.
-        let again = Order { songs: vec![], lists: vec![wanted("Új", Some(first.0), vec![old.clone()]), wanted("Új", Some(12345), vec![old.clone(), old])] };
+        let again = Order { songs: vec![], lists: vec![wanted("Új", Some(first.0), vec![old.clone()]), wanted("Új", Some(12345), vec![old.clone(), old])], smarts: vec![] };
         assert_eq!(make(&again, false), Outcome { lists: vec!["Új".into(); 2], ..Outcome::default() });
         assert_eq!(lists().iter().map(|l| (l.0 == first.0, l.2.clone())).collect::<Vec<_>>(), [(true, vec![there[0].id]), (false, vec![there[0].id; 2])]);
         // Stopped after the first: one that is there stays as it was, a new one is begun; and the next time both are whole.
         songs[..3].iter().for_each(|s| wav(&s.path, 44100, 1));
-        let more = Order { songs: songs[..3].to_vec(), lists: vec![wanted("Új", Some(first.0), vec![new(1), new(0)]), wanted("Kezdett", None, vec![new(0), new(1), new(2)])] };
+        let more = Order { songs: songs[..3].to_vec(), lists: vec![wanted("Új", Some(first.0), vec![new(1), new(0)]), wanted("Kezdett", None, vec![new(0), new(1), new(2)])], smarts: vec![] };
         let stop = AtomicBool::new(false);
         let made = copy(&root, &more, None, &folder, &stop, &|t| if matches!(t, Told::At(1, _)) { stop.store(true, Relaxed) });
         assert_eq!((made.copied, made.stopped, made.lists, made.unfinished), (1, true, vec![], vec!["Új".to_string(), "Kezdett".into()]));

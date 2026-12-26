@@ -96,7 +96,7 @@ impl Ui {
     /// The playlist whose order can be changed: all of it is seen, as it is.
     pub(super) fn orderable(&self) -> Option<ListName> {
         let View::Playlist(key) = &self.view else { return None };
-        self.list(key).filter(|l| !l.fixed && l.pid != 0 && self.query.trim().is_empty()).map(|l| (l.pid, l.name.clone()))
+        self.list(key).filter(|l| self.is_free(&self.place(), l) && l.pid != 0 && self.query.trim().is_empty()).map(|l| (l.pid, l.name.clone()))
     }
 
     fn goal(&self) -> Option<Goal> {

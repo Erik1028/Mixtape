@@ -2,6 +2,7 @@
 
 use super::chosen::Out;
 use super::*;
+use crate::smart;
 
 const WIDTH: f32 = 236.0;
 const ITEM: f32 = 30.0;
@@ -44,6 +45,16 @@ pub(super) enum Pick {
     WordsOthers,
     Words(usize),
     WordsOn,
+    /// A new smart playlist, the how manyth of the usual ones, the rules of one, and its songs chosen again.
+    NewSmart,
+    Usual(usize),
+    Rules,
+    Refresh,
+    /// In its dialog: all rules or any, the order, and of the how manyth rule what it is about and how it compares.
+    AllOrAny(bool),
+    Sort(smart::Sort),
+    Field(u8, smart::Field),
+    Is(u8, smart::Is),
 }
 
 struct Item {
@@ -52,6 +63,8 @@ struct Item {
     on: bool,
     /// The first of a group: there is a line above it.
     line: bool,
+    /// It is so now.
+    now: bool,
 }
 
 /// What it was opened for. Rows may move while it is open.
@@ -75,7 +88,7 @@ pub(super) struct Menu {
     whiches: Vec<usize>,
     /// It ends at its place and stands above it.
     up: bool,
-    wide: f32,
+    pub(super) wide: f32,
     /// The first item that is seen, if there are more than fit.
     first: usize,
 }
@@ -85,12 +98,22 @@ impl Menu {
         Menu { at, items: vec![], about, songs, whiches: vec![], up: false, wide: WIDTH, first: 0 }
     }
 
-    fn add(&mut self, pick: Pick, text: impl Into<String>, on: bool) {
-        self.items.push(Item { pick, text: text.into(), on, line: false });
+    /// Under a button.
+    pub(super) fn at(at: (f32, f32)) -> Menu {
+        Menu::new(at, About::Nothing, vec![])
+    }
+
+    pub(super) fn add(&mut self, pick: Pick, text: impl Into<String>, on: bool) {
+        self.items.push(Item { pick, text: text.into(), on, line: false, now: false });
+    }
+
+    /// One of several of which one is chosen.
+    pub(super) fn choice(&mut self, pick: Pick, text: &str, now: bool) {
+        self.items.push(Item { pick, text: text.into(), on: true, line: false, now });
     }
 
     /// What is added from here on is a group of its own.
-    fn group(&mut self, add: impl FnOnce(&mut Menu)) {
+    pub(super) fn group(&mut self, add: impl FnOnce(&mut Menu)) {
         let n = self.items.len();
         add(self);
         if let Some(first) = self.items.get_mut(n).filter(|_| n > 0) {
@@ -182,9 +205,13 @@ impl Ui {
                     menu.group(|m| m.add(Pick::Lyrics, "Lyrics", true));
                     self.menu = Some(menu);
                 } else if l.list.has(p) && self.view == View::Playlists && !self.has_stage() {
-                    let mut menu = Menu::new(p, About::Nothing, vec![]);
-                    menu.add(Pick::NewList, "New playlist…", true);
-                    self.menu = Some(menu);
+                    if self.on.is_some() {
+                        self.menu_of_new(p);
+                    } else {
+                        let mut menu = Menu::at(p);
+                        menu.add(Pick::NewList, "New playlist…", true);
+                        self.menu = Some(menu);
+                    }
                 }
             }
         }
@@ -281,7 +308,11 @@ impl Ui {
             if self.out() == Some(Out::Remove) {
                 m.add(Pick::Remove, "Remove from this playlist", true);
             }
-            if self.view == View::Playlists && let About::Group(key) = &m.about && self.list(key).is_some_and(|l| l.pid != 0) {
+            if self.view == View::Playlists && let About::Group(key) = &m.about && let Some(list) = self.list(key).filter(|l| l.pid != 0) {
+                if self.smart(&self.place(), list.pid).is_some() {
+                    m.add(Pick::Rules, "Edit rules…", true);
+                    m.add(Pick::Refresh, "Refresh now", true);
+                }
                 m.add(Pick::Rename, "Rename…", true);
                 m.add(Pick::Delete, "Delete…", true);
             }
@@ -332,7 +363,7 @@ impl Ui {
         let lists = place.as_ref().map_or(&self.lists, |p| &self.ipods.iter().find(|(i, _)| i.root == *p).expect("it is there").0.playlists);
         menu.items.clear();
         menu.add(Pick::NewList, "New playlist…", true);
-        menu.group(|m| lists.iter().filter(|l| !l.fixed).for_each(|l| m.add(Pick::ToList(l.pid), l.name.clone(), true)));
+        menu.group(|m| lists.iter().filter(|l| self.is_free(&place, l)).for_each(|l| m.add(Pick::ToList(l.pid), l.name.clone(), true)));
         self.menu = Some(menu);
     }
 
@@ -346,7 +377,7 @@ impl Ui {
         let Some(row) = self.selected else { return };
         match (&self.view, &self.rows) {
             (View::Playlist(key), Rows::Songs(songs)) if row < songs.len() => {
-                let list = self.list(key).filter(|l| !l.fixed).map(|l| (l.pid, l.name.clone()));
+                let list = self.list(key).filter(|l| self.is_free(&self.place(), l)).map(|l| (l.pid, l.name.clone()));
                 if let Some(list) = list {
                     let songs = self.chosen_songs().into_iter().zip(self.whiches(&self.chosen_rows())).collect();
                     self.take_out(list, songs, acts);
@@ -554,7 +585,7 @@ impl Ui {
             return self.change(self.place_of(&menu.songs), change, acts);
         }
         let mut songs = menu.songs;
-        if matches!(menu.about, About::Several) && matches!(item.pick, Pick::Play | Pick::PlayNext | Pick::Queue) {
+        if matches!(menu.about, About::Several | About::Nothing) && matches!(item.pick, Pick::Play | Pick::Shuffle | Pick::PlayNext | Pick::Queue) {
             songs.retain(|t| !t.gone);
         }
         match (item.pick, menu.about) {
@@ -568,6 +599,11 @@ impl Ui {
                 self.online = !self.online;
                 acts.push(Act::Online);
             }
+            (Pick::NewSmart, _) => self.ask_rules(None),
+            (Pick::Usual(i), _) => self.usual_list(i, acts),
+            (Pick::Rules, About::Group(key)) if let Some((pid, _)) = self.list_name(&key) => self.ask_rules(Some(pid)),
+            (Pick::Refresh, About::Group(key)) if let Some((pid, _)) = self.list_name(&key) => self.refresh_list(pid, acts),
+            (Pick::AllOrAny(_) | Pick::Sort(_) | Pick::Field(..) | Pick::Is(..), _) => self.picked_rule(item.pick),
             (Pick::NewList, _) => self.ask_new_list(self.place_of(&songs), songs),
             (Pick::Remove, _) => {
                 if let View::Playlist(key) = &self.view && let Some(list) = self.list_name(key) {
@@ -627,7 +663,7 @@ impl Ui {
             (Pick::DeleteSongs, About::Group(key)) => self.ask_delete_songs(self.songs_in(&self.inside(&key))),
             (Pick::DeleteSongs, _) => self.ask_delete_songs(songs),
             (Pick::Reveal, _) => acts.push(Act::Reveal(songs[0].path.clone())),
-            (Pick::Open | Pick::Eject | Pick::Rename | Pick::Delete | Pick::AddTo | Pick::ToList(_), _) => {}
+            (Pick::Open | Pick::Eject | Pick::Rename | Pick::Delete | Pick::AddTo | Pick::ToList(_) | Pick::Rules | Pick::Refresh, _) => {}
         }
     }
 
@@ -683,6 +719,10 @@ impl Ui {
             }
             let color = if !item.on { FAINT.alpha(0.7) } else { TEXT };
             c.text(self.font(14.0, Weight::Regular), &item.text, Rect::new(r.x + 12.0 * s, r.y, r.w - 24.0 * s, r.h), color, Align::Left);
+            if item.now {
+                let r = Rect::new(r.right() - 16.0 * s, r.y + (r.h - 6.0 * s) / 2.0, 6.0 * s, 6.0 * s);
+                c.round(r, r.h / 2.0, BRIGHT);
+            }
             if item.pick == Pick::AddTo {
                 c.icon(Icon::More, Rect::new(r.right() - 26.0 * s, r.y, 20.0 * s, r.h), 11.0 * s, if item.on { SUBTLE } else { color });
             }

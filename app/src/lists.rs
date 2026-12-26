@@ -39,7 +39,7 @@ impl Lists {
     pub fn load(data: &Path, other: &Path) -> Lists {
         let file = data.join("playlists.json");
         let mut lists = Lists { file, all: vec![] };
-        match std::fs::read(&lists.file) {
+        match settings::read(&lists.file) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(all) => lists.all = all,
                 // Not ours to throw away: somebody may still save something of it.
@@ -54,7 +54,8 @@ impl Lists {
                     lists.save();
                 }
             }
-            Err(_) => {}
+            // It is there, but can't be read now: it isn't to be written over with less.
+            Err(_) => lists.file.clear(),
         }
         lists
     }
@@ -134,6 +135,7 @@ impl Lists {
                 all.remove(i);
                 change::deleted(&which.1)
             }
+            Change::Smart(_) | Change::Refresh(_) => return Err("Smart playlists are for iPods".into()),
             Change::Edit(..) | Change::DeleteSongs(_) => return Err("Songs on this computer can't be changed here yet".into()),
         })
     }

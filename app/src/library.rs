@@ -60,16 +60,19 @@ pub struct Track {
     pub more: Option<Box<More>>,
 }
 
-/// What can be changed on an iPod's song besides its title, artist and album.
+/// What an iPod says of a song besides its title, artist and album.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct More {
     /// Only if the list says it.
     pub album_artist: String,
     pub genre: String,
     pub composer: String,
+    pub comment: String,
     pub year: u32,
     pub track: u32,
     pub disc: u32,
+    /// kbit/s
+    pub bitrate: u32,
     /// 0 to 5.
     pub stars: u8,
 }
@@ -106,7 +109,7 @@ impl Track {
     pub fn on_ipod(t: &mixtape_core::read::Track, path: PathBuf, gone: bool) -> Track {
         let text = |s: &Option<String>| s.as_deref().unwrap_or_default().trim().to_string();
         let mut song = Track { path, title: text(&t.title), artist: text(&t.artist), album: text(&t.album), album_artist: text(&t.album_artist), gone, art: (t.dbid, t.image_id), ..Track::default() };
-        song.more = Some(Box::new(More { album_artist: song.album_artist.clone(), genre: text(&t.genre), composer: text(&t.composer), year: t.year, track: t.track_number, disc: t.disc_number, stars: (t.rating / 20).min(5) }));
+        song.more = Some(Box::new(More { album_artist: song.album_artist.clone(), genre: text(&t.genre), composer: text(&t.composer), comment: text(&t.comment), bitrate: t.bitrate, year: t.year, track: t.track_number, disc: t.disc_number, stars: (t.rating / 20).min(5) }));
         (song.id, song.year) = (t.id, t.year);
         let when = |mac| mixtape_core::mac_time::to_unix(mac).unwrap_or(0).max(0);
         (song.added, song.last, song.plays, song.stars) = (when(t.added), when(t.last_played), t.play_count, (t.rating / 20).min(5));

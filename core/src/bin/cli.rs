@@ -234,6 +234,7 @@ fn edits(path: &str, seed: u64, count: u64) -> Done {
                 let edit = TrackEdit {
                     title: text[0], artist: text[1], album: text[2], album_artist: text[3], genre: text[4], composer: text[5], comment: text[6],
                     year: n[0], track_number: n[1], total_tracks: n[2], disc_number: n[3], total_discs: n[4], play_count: n[5],
+                    last_played: None,
                     rating: n[6].map(|n| (n % 6 * 20) as u8),
                 };
                 db.edit_track(id, &edit)
@@ -271,7 +272,7 @@ fn edits(path: &str, seed: u64, count: u64) -> Done {
             _ => {
                 let entries: Vec<Entry> = (0..db.track_count() + (stray == 2) as usize)
                     .map(|_| (d.below(4), d.below(5), d.below(6), d.below(5)))
-                    .map(|(p, plays, r, stars)| Entry { plays: if p == 0 { plays as u32 } else { 0 }, rating: if r == 0 { stars as u8 * 20 } else { 0 } })
+                    .map(|(p, plays, r, stars)| Entry { plays: if p == 0 { plays as u32 } else { 0 }, last: 0, rating: if r == 0 { stars as u8 * 20 } else { 0 } })
                     .collect();
                 let entries = play_counts::parse(&play_counts_file(&entries)).ok_or("not a Play Counts file")?;
                 let mut shown = lib.clone();

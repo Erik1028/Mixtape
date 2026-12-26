@@ -182,6 +182,11 @@ impl Writer {
         Library::read(&self.was)
     }
 
+    /// What it will list once it is saved, all changes so far included.
+    pub fn library_now(&self) -> Result<Library> {
+        Library::read(&self.database.to_bytes()?)
+    }
+
     /// To change what it says of the songs and playlists it has.
     pub fn database(&mut self) -> &mut Database {
         &mut self.database

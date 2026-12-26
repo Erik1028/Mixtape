@@ -134,7 +134,7 @@ impl Ui {
     /// Whether songs of this list can be taken out of it, or be deleted.
     pub(super) fn out(&self) -> Option<Out> {
         match &self.view {
-            View::Playlist(key) => self.list(key).filter(|l| !l.fixed).map(|_| Out::Remove),
+            View::Playlist(key) => self.list(key).filter(|l| self.is_free(&self.place(), l)).map(|_| Out::Remove),
             View::Playlists | View::Files => None,
             _ => self.ipod().filter(|i| i.refuses.is_none()).map(|_| Out::Delete),
         }

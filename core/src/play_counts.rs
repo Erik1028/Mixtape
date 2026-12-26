@@ -4,12 +4,15 @@
 use crate::Result;
 use crate::chunk::get_u32;
 use crate::edit::{Database, TrackEdit};
+use crate::mac_time;
 use crate::read::Library;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Entry {
     pub plays: u32,
+    /// When it was played last, in the iPod's time; 0 = not since then, or its clock isn't to be believed.
+    pub last: u32,
     /// Stars times 20; 0 = none given.
     pub rating: u8,
 }
@@ -23,8 +26,12 @@ pub fn parse(file: &[u8]) -> Option<Vec<Entry>> {
     if header < 16 || size < 12 || count > 1_000_000 {
         return None;
     }
+    // Without a battery for a while it is in another year.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let (first, latest) = (mac_time::from_unix(978_307_200), mac_time::from_unix(now + 2 * 86_400)); // from 2001 on
+    let last = |e: &[u8]| get_u32(e, 4).filter(|t| (first..=latest).contains(t)).unwrap_or(0);
     let entries = file.get(header..)?.chunks_exact(size).take(count as usize);
-    Some(entries.map(|e| Entry { plays: get_u32(e, 0).unwrap_or(0), rating: e.get(12).copied().filter(|_| size >= 16).unwrap_or(0) }).collect())
+    Some(entries.map(|e| Entry { plays: get_u32(e, 0).unwrap_or(0), last: last(e), rating: e.get(12).copied().filter(|_| size >= 16).unwrap_or(0) }).collect())
 }
 
 /// The songs of an On-The-Go list, by place in the database: the iPod keeps one that was made on it in a file like the
@@ -47,6 +54,7 @@ pub fn show(entries: &[Entry], db: &Database, library: &mut Library) -> usize {
     for (id, e) in db.track_ids().zip(entries).filter(|(_, e)| **e != Entry::default()) {
         if let Some(track) = id.and_then(|id| by_id.get_mut(&id)) {
             track.play_count = track.play_count.saturating_add(e.plays);
+            track.last_played = track.last_played.max(e.last);
             if e.rating > 0 {
                 track.rating = e.rating;
             }
@@ -71,7 +79,8 @@ pub fn fold(entries: &[Entry], db: &mut Database) -> Result<bool> {
     let mut changed = false;
     for (i, e) in entries.iter().enumerate().filter(|(_, e)| **e != Entry::default()) {
         let play_count = (e.plays > 0).then(|| db.track_field(i, 0x50).unwrap_or(0).saturating_add(e.plays));
-        let edit = TrackEdit { play_count, rating: (e.rating > 0).then_some(e.rating), ..Default::default() };
+        let last_played = Some(e.last).filter(|t| *t > db.track_field(i, 0x58).unwrap_or(0));
+        let edit = TrackEdit { play_count, last_played, rating: (e.rating > 0).then_some(e.rating), ..Default::default() };
         changed |= ids[i].is_some_and(|id| db.edit_track(id, &edit));
     }
     Ok(changed)

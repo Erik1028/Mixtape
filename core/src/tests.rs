@@ -162,10 +162,25 @@ fn a_locked_database_is_left_alone() {
 #[test]
 fn plays_are_added_once_or_not_at_all() {
     let mut db = Database::parse(&database()).unwrap();
-    let entries = [Entry { plays: 3, rating: 0 }, Entry { plays: 0, rating: 80 }];
+    let entries = [Entry { plays: 3, last: 0, rating: 0 }, Entry { plays: 0, last: 0, rating: 80 }];
     assert!(play_counts::fold(&entries, &mut db).unwrap());
     let lib = Library::read(&db.to_bytes().unwrap()).unwrap();
     assert_eq!([(lib.tracks[0].play_count, lib.tracks[0].rating), (lib.tracks[1].play_count, lib.tracks[1].rating)], [(3, 0), (0, 80)]);
+    // When it was heard last stays the latest; a clock that can't be right says nothing.
+    let last = |db: &Database| Library::read(&db.to_bytes().unwrap()).unwrap().tracks[0].last_played;
+    let day = crate::mac_time::from_unix(1_700_000_000);
+    let file = |times: [u32; 2]| {
+        let mut f = b"mhdp".to_vec();
+        [16, 16, 2].map(u32::to_le_bytes).iter().chain(times.iter().flat_map(|t| [1, *t, 0, 0]).map(u32::to_le_bytes).collect::<Vec<_>>().iter()).for_each(|b| f.extend(b));
+        play_counts::parse(&f).unwrap()
+    };
+    for (time, is) in [(day, day), (day - 5, day), (0, day), (day + 9, day + 9), (u32::MAX, day + 9), (1000, day + 9)] {
+        let entries = file([time, 0]);
+        let mut library = Library::read(&db.to_bytes().unwrap()).unwrap();
+        play_counts::show(&entries, &db, &mut library);
+        assert!(play_counts::fold(&entries, &mut db).unwrap());
+        assert_eq!((last(&db), library.tracks[0].last_played, library.tracks[1].last_played), (is, is, 0));
+    }
     let before = db.to_bytes().unwrap();
     assert!(!play_counts::fold(&entries[..1], &mut db).unwrap(), "a file for another number of songs");
     assert!(!play_counts::fold(&[Entry::default(); 2], &mut db).unwrap(), "nothing in it");
@@ -182,7 +197,7 @@ fn plays_without_room_stay_in_their_file() {
     put_u32(&mut short, at + 4, 0x40).unwrap();
     put_u32(&mut short, at + 0x0C, 0).unwrap();
     let mut db = Database::parse(&short).unwrap();
-    assert!(!play_counts::fold(&[Entry { plays: 1, rating: 0 }, Entry { plays: 1, rating: 0 }], &mut db).unwrap());
+    assert!(!play_counts::fold(&[Entry { plays: 1, last: 0, rating: 0 }, Entry { plays: 1, last: 0, rating: 0 }], &mut db).unwrap());
     assert_eq!(db.to_bytes().unwrap(), short);
 }
 

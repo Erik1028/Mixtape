@@ -96,6 +96,12 @@ fn what_is_at_home() {
     ui.set_ipods(vec![]);
     assert_eq!((ui.on, &ui.view, ui.opened_on.is_none()), (None, &View::Songs, true));
 
+    // "Play" begins with all of the songs that can be played.
+    ui.show(View::Home);
+    let mut acts = vec![];
+    ui.key(Key::Space, &mut acts);
+    assert!(matches!(&acts[..], [Act::Play(songs, 0)] if songs.len() == 40));
+
     // Little there, or nothing.
     ui.show(View::Home);
     ui.set_tracks(songs()[20..24].to_vec());
@@ -195,15 +201,29 @@ fn how_much_was_heard() {
     // Nothing heard: it says so. An iPod has such a page only if it has counted something.
     ui.set_tracks(songs()[20..].to_vec());
     assert!(ui.is_bare() && spots(&ui).is_empty());
-    let mut ipod = sample(Path::new("X:/"), 6);
+    let mut ipod = sample(Path::new("X:/"), 3);
     ui.set_ipods(vec![Arc::new(ipod.clone())]);
     ui.show_ipod(0);
     let tabs = ui.places().tabs.len();
     Arc::make_mut(&mut ipod.songs[2]).plays = 3;
-    ui.set_ipods(vec![Arc::new(ipod)]);
+    ui.set_ipods(vec![Arc::new(ipod.clone())]);
     assert_eq!(ui.places().tabs.len(), tabs + 1);
     ui.open_tab(tabs as u8);
     assert!(matches!(&ui.rows, Rows::Heard(heard) if heard.plays == 3) && ui.on == Some(0));
+    // Only what has a file is played from there.
+    let artist = at(&mut ui, Spot::Bar(0, 0));
+    ui.mouse_right(artist);
+    let mut acts = vec![];
+    ui.key(Key::Down, &mut acts);
+    ui.key(Key::Enter, &mut acts);
+    assert!(matches!(&acts[..], [Act::Play(songs, 0)] if songs.iter().map(|t| t.title.as_str()).eq(["p0", "p2"])));
+    // It is read again while the artist is open: the way back stays.
+    click(&mut ui, artist);
+    assert_eq!((&ui.view, ui.rows.len()), (&View::Artist("even".into()), 3));
+    Arc::make_mut(&mut ipod.songs[2]).plays = 4;
+    ui.set_ipods(vec![Arc::new(ipod)]);
+    ui.key(Key::Escape, &mut acts);
+    assert_eq!((ui.on, &ui.view), (Some(0), &View::Heard));
     ui.set_ipods(vec![Arc::new(sample(Path::new("X:/"), 6))]);
     assert_eq!((ui.on, &ui.view), (Some(0), &View::Songs));
 }

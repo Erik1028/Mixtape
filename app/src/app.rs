@@ -12,6 +12,7 @@ use crate::plays::{Ear, Plays};
 use crate::media::{Media, Wish};
 use crate::queue::{Do, Queue, Repeat};
 use crate::settings::Settings;
+use crate::smart::Smarts;
 use crate::text::Text;
 use crate::ui::mini::{WIDE, WIDTHS};
 use crate::ui::{Act, Dirty, Flyout, Hit, Key, Place, Progress, STRIP, Ui, View};
@@ -86,6 +87,7 @@ struct App {
     ask: Sender<Ask>,
     /// The playlists of this computer.
     lists: Lists,
+    smarts: Smarts,
     /// How often its songs were heard, and their stars; and whether the present one counts by now.
     plays: Plays,
     ear: Ear,
@@ -93,7 +95,7 @@ struct App {
     /// The playlists of this computer that are to be made of the songs that come from an iPod.
     wanted: Vec<Wanted>,
     /// What is being changed on an iPod, with the songs that are deleted; and what is still to be changed.
-    changing: Option<(PathBuf, Changing, HashSet<PathBuf>)>,
+    changing: Option<(PathBuf, Changing, HashSet<PathBuf>, Change)>,
     changes: VecDeque<(PathBuf, Change)>,
     /// The iPod that was pulled out while songs were copied to it: that has been said.
     lost: Option<PathBuf>,
@@ -138,14 +140,14 @@ struct App {
 
 /// `ipods` are folders to take for iPods, besides the drives that are some.
 #[allow(clippy::too_many_arguments)]
-pub fn run(settings: Settings, lists: Lists, plays: Plays, data: PathBuf, kept: Kept, ipods: Vec<PathBuf>, away: bool, media: bool) {
+pub fn run(settings: Settings, lists: Lists, smarts: Smarts, plays: Plays, data: PathBuf, kept: Kept, ipods: Vec<PathBuf>, away: bool, media: bool) {
     let events = EventLoop::<Msg>::with_user_event().build().expect("an event loop");
     let proxy = events.create_proxy();
     let tell = proxy.clone();
     let player = Player::new(Speakers::default(), Some(data.join("levels.txt")), move |e| drop(tell.send_event(Msg::Player(e))));
     let tell = proxy.clone();
     let ask = ipod::watch(ipods, data.clone(), move |news| drop(tell.send_event(Msg::Ipods(news))));
-    let mut app = App::new(settings, lists, plays, data, kept, proxy, player, ask);
+    let mut app = App::new(settings, lists, smarts, plays, data, kept, proxy, player, ask);
     (app.away, app.with_media) = (away, media);
     let _ = events.run_app(&mut app);
 }
@@ -174,7 +176,7 @@ fn repeat(n: u8) -> Repeat {
 
 impl App {
     #[allow(clippy::too_many_arguments)]
-    fn new(settings: Settings, lists: Lists, plays: Plays, data: PathBuf, kept: Kept, proxy: EventLoopProxy<Msg>, player: Player, ask: Sender<Ask>) -> App {
+    fn new(settings: Settings, lists: Lists, smarts: Smarts, plays: Plays, data: PathBuf, kept: Kept, proxy: EventLoopProxy<Msg>, player: Player, ask: Sender<Ask>) -> App {
         let mut library = library::load(&data.join("library.json"));
         plays.put_on(&mut library);
         let mut ui = ui(&settings, &library, &lists, (0.0, 0.0), 1.0);
@@ -187,11 +189,12 @@ impl App {
         let loader = Loader::new(move |key, picture| drop(tell.send_event(Msg::Thumb(key, picture))));
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
-            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, plays, ear: Ear::default(), copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, past: vec![], ebbs: None,
+            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, smarts, plays, ear: Ear::default(), copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, past: vec![], ebbs: None,
             mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: None, moved: false, dropped: vec![],
         };
         app.set_volume();
         app.set_sound();
+        app.ui.smarts.clone_from(&app.smarts.all);
         // Where it was the last time, waiting for the button.
         if let Some((path, at)) = app.settings.last.clone() {
             let songs = app.ui.all_songs();
@@ -324,7 +327,11 @@ impl App {
         }
         match event {
             Event::NoOutput(_) => self.ui.say("There is no sound output. Paused.".into()),
-            Event::Ended => self.save(),
+            Event::Ended => {
+                // "Play" begins the same one anew then.
+                self.ear = Ear::default();
+                self.save();
+            }
             _ => {}
         }
         self.dirty = Dirty::All;
@@ -567,18 +574,30 @@ impl App {
         if self.changing.is_none() && let Some((root, change)) = self.changes.pop_front() {
             let proxy = self.proxy.clone();
             let going = if let Change::DeleteSongs(songs) = &change { songs.iter().map(|t| t.path.clone()).collect() } else { HashSet::new() };
-            self.changing = Some((root.clone(), Changing::start(root, change, self.data.clone(), move |done| drop(proxy.send_event(Msg::Changed(done)))), going));
+            let own = if let Change::Smart(s) | Change::Refresh(s) = &change { s.pid } else { 0 };
+            let smarts = self.smarts.all.iter().filter(|s| s.pid != own).cloned().collect();
+            let start = Changing::start(root.clone(), change.clone(), smarts, self.data.clone(), move |done| drop(proxy.send_event(Msg::Changed(done))));
+            self.changing = Some((root, start, going, change));
         }
         self.ui.changing = self.changing.iter().map(|c| &c.0).chain(self.changes.iter().map(|c| &c.0)).cloned().collect();
     }
 
-    fn changed(&mut self, done: Result<String, String>) {
+    fn changed(&mut self, mut done: Result<String, String>) {
         let mut root = None;
-        if let Some((at, _, kept)) = self.changing.take() {
+        if let Some((at, _, kept, change)) = self.changing.take() {
             // It may show already what didn't come to be.
             self.ui.ended(&at, done.is_ok());
-            if done.is_ok() {
-                // Nothing else.
+            if let Ok(said) = &mut done {
+                let is_kept = match change {
+                    Change::Smart(smart) => self.smarts.keep(smart),
+                    Change::Rename((pid, _), name) => self.smarts.rename(pid, &name),
+                    Change::Delete((pid, _)) => self.smarts.forget(pid),
+                    _ => true,
+                };
+                if !is_kept {
+                    *said += ", but its rules can't be saved on this computer";
+                }
+                self.ui.smarts.clone_from(&self.smarts.all);
             } else if !at.is_dir() {
                 self.changes.retain(|c| c.0 != at);
             } else if !kept.is_empty() {
@@ -606,6 +625,7 @@ impl App {
         let Some(ipod) = self.ipods.iter().find(|i| i.root == root).filter(|_| self.copying.is_none()) else { return };
         self.ui.copying = Some(Progress { to: Some(ipod.name.clone()), root: root.clone(), done: 0, of: order.songs.len(), title: String::new(), stopping: false });
         let proxy = self.proxy.clone();
+        let order = Order { smarts: self.smarts.all.clone(), ..order };
         self.copying = Some(Copying::start(root, order, self.ui.converter.clone(), self.data.clone(), move |t| drop(proxy.send_event(Msg::Copy(t)))));
     }
 
@@ -1483,13 +1503,13 @@ impl ApplicationHandler<Msg> for App {
         }
         let now = Instant::now();
         let mut sleeps = self.sleep(now);
+        let counts = self.listen(now);
         let mut saves = self.unsaved.map(|since| KEEP.saturating_sub(now.saturating_duration_since(since)));
         if saves == Some(Duration::ZERO) {
             self.save();
             saves = None;
         }
         let ticked = self.look_at_player();
-        let counts = self.listen(now);
         let (moved, mut moving) = self.ui.step(now);
         if moved > self.dirty {
             self.dirty = moved;
@@ -1597,7 +1617,9 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
     Scanner::default().start(settings.folders.clone(), library::load(&data.join("library.json")), move |f| drop(tell.send(f)));
     let mut library = found.iter().find_map(|f| if let Found::All(t) = f { Some(t) } else { None }).unwrap_or_default();
     Plays::load(data, Path::new("")).put_on(&mut library);
+    let smarts = Smarts::load(data, Path::new(""));
     let mut ui = ui(settings, &library, &Lists::load(data, Path::new("")), size, scale);
+    ui.smarts = smarts.all;
     let songs = ui.all_songs();
     if page != "empty" && let Some(track) = songs.get(3) {
         ui.now.track = Some(track.clone());
@@ -1623,6 +1645,21 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
             ui.open_tab(3);
             ui.key(Key::Down, &mut acts);
             ui.key(Key::Enter, &mut acts);
+        }
+        "smart" | "rules" | "rules-new" | "new-menu" => {
+            ui.open_tab(3);
+            let at = (size.0 - 60.0 * scale, if page == "new-menu" || page == "rules-new" { (STRIP + 30.0) * scale } else { 0.0 });
+            ui.mouse_down(at, false, &mut acts);
+            if page == "rules-new" {
+                (0..2).for_each(|_| ui.key(Key::Down, &mut acts));
+                ui.key(Key::Enter, &mut acts);
+            } else if page != "new-menu" {
+                ui.key(Key::Down, &mut acts);
+                ui.key(Key::Enter, &mut acts);
+                if page == "rules" {
+                    ui.edit_rules();
+                }
+            }
         }
         "home" => ui.show(View::Home),
         "heard" => if ipods_shown { (0..9).rev().any(|i| { ui.open_tab(i); ui.page().1 == View::Heard }); } else { ui.show(View::Heard) },

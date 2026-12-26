@@ -19,6 +19,7 @@ mod once;
 mod plays;
 mod queue;
 mod settings;
+mod smart;
 mod system;
 mod text;
 mod ui;
@@ -75,7 +76,8 @@ fn main() {
     let away = args.iter().any(|a| a == "--away");
     let Some(_only) = once::Only::new(&data, !away) else { return };
     let lists = lists::Lists::load(&data, &other);
+    let smarts = smart::Smarts::load(&data, &other);
     let plays = plays::Plays::load(&data, &other);
     let kept = lyrics::Kept { here: data.join("lyrics"), other: other.parent().filter(|_| !other.as_os_str().is_empty()).map(|f| f.join("lyrics")) };
-    app::run(settings, lists, plays, data, kept, ipods, away, !away || args.iter().any(|a| a == "--media"));
+    app::run(settings, lists, smarts, plays, data, kept, ipods, away, !away || args.iter().any(|a| a == "--media"));
 }

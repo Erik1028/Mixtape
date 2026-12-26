@@ -108,7 +108,7 @@ pub fn base() -> PathBuf {
 
 impl Settings {
     pub fn load(folder: &Path, other: &Path) -> Settings {
-        if let Ok(bytes) = std::fs::read(folder.join("settings.json")) {
+        if let Ok(bytes) = read(&folder.join("settings.json")) {
             let mut settings: Settings = serde_json::from_slice(&bytes).unwrap_or_default();
             // Settings from before there was any of this.
             settings.sound.get_or_insert_with(|| Other::load(other).sound());
@@ -131,6 +131,18 @@ impl Settings {
         if let Ok(json) = serde_json::to_vec_pretty(self) {
             write(&folder.join("settings.json"), &json);
         }
+    }
+}
+
+/// A file of ours, which another program may hold for a moment.
+pub fn read(file: &Path) -> std::io::Result<Vec<u8>> {
+    let mut wait = 20;
+    loop {
+        match std::fs::read(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && wait < 400 => std::thread::sleep(std::time::Duration::from_millis(wait)),
+            done => return done,
+        }
+        wait *= 2;
     }
 }
 

@@ -2,21 +2,24 @@
 //! songs. (What is to be copied is asked elsewhere: that is about the list behind it.)
 
 use super::field::{Field, Go};
+use super::rules::{RuleSpots, Rules};
 use super::*;
 use crate::library::More;
 
-enum What {
+pub(super) enum What {
     NewList(Vec<Arc<Track>>),
     Rename(ListName),
     Delete(ListName),
     Edit(Vec<Arc<Track>>),
     DeleteSongs(Vec<Arc<Track>>),
     AddFolders(Vec<PathBuf>),
+    /// A new one or one that is known: `rules` says which.
+    Smart,
 }
 
-struct Line {
+pub(super) struct Line {
     name: &'static str,
-    field: Field,
+    pub field: Field,
     /// As it was; None if it isn't the same for all the songs.
     was: Option<String>,
     /// Several of these are beside each other.
@@ -27,6 +30,10 @@ impl Line {
     fn new(name: &'static str, was: Option<String>, most: usize) -> Line {
         let short = most < 10;
         Line { name, field: Field::new(was.as_deref().unwrap_or_default(), most, short), was, short }
+    }
+
+    pub fn with(name: &'static str, was: &str, most: usize, digits: bool) -> Line {
+        Line { name, field: Field::new(was, most, digits), was: Some(was.into()), short: digits }
     }
 
     /// What it is now, if that is something else.
@@ -41,14 +48,16 @@ pub(super) struct Dialog {
     place: Place,
     what: What,
     pub title: String,
-    note: String,
+    pub note: String,
     /// It is a warning.
     warns: bool,
-    lines: Vec<Line>,
+    pub lines: Vec<Line>,
+    /// Of a smart playlist.
+    pub rules: Option<Box<Rules>>,
     /// 0 to 5, and as it was; None if the songs differ.
     stars: Option<[Option<u8>; 2]>,
     /// The line that is written to; after them come the stars.
-    focus: usize,
+    pub focus: usize,
     button: &'static str,
     /// Songs that would be lost: they can be copied to this computer first.
     only_there: Vec<Arc<Track>>,
@@ -56,19 +65,20 @@ pub(super) struct Dialog {
     careful: bool,
 }
 
-struct Spots {
-    all: Rect,
+pub(super) struct Spots {
+    pub all: Rect,
     /// The name beside it, and the field.
-    lines: Vec<(Rect, Rect)>,
-    stars: Option<[Rect; 5]>,
-    cancel: Rect,
-    go: Rect,
-    other: Option<Rect>,
+    pub lines: Vec<(Rect, Rect)>,
+    pub stars: Option<[Rect; 5]>,
+    pub cancel: Rect,
+    pub go: Rect,
+    pub other: Option<Rect>,
+    pub rules: Option<RuleSpots>,
 }
 
 impl Dialog {
-    fn new(place: Place, what: What, title: impl Into<String>, button: &'static str) -> Dialog {
-        Dialog { place, what, title: title.into(), note: String::new(), warns: false, lines: vec![], stars: None, focus: 0, button, only_there: vec![], careful: false }
+    pub fn new(place: Place, what: What, title: impl Into<String>, button: &'static str) -> Dialog {
+        Dialog { place, what, title: title.into(), note: String::new(), warns: false, lines: vec![], rules: None, stars: None, focus: 0, button, only_there: vec![], careful: false }
     }
 
     fn for_songs(root: PathBuf, songs: Vec<Arc<Track>>) -> Dialog {
@@ -103,6 +113,7 @@ impl Dialog {
         match &self.what {
             What::NewList(_) | What::Rename(_) => !self.lines[0].field.text().trim().is_empty(),
             What::Delete(_) | What::DeleteSongs(_) | What::AddFolders(_) => true,
+            What::Smart => self.rules.as_ref().map(|r| r.now(&self.lines)).is_some_and(|s| !s.name.is_empty() && s.rules.iter().all(|r| r.is_good())),
             // A song without a title couldn't be found on the iPod.
             What::Edit(_) => self.lines[0].name != "Title" || !self.lines[0].field.text().trim().is_empty(),
         }
@@ -117,6 +128,7 @@ impl Dialog {
             What::Delete(which) => Some(Change::Delete(which)),
             What::DeleteSongs(songs) => Some(Change::DeleteSongs(songs)),
             What::AddFolders(_) => None,
+            What::Smart => self.rules.and_then(|r| r.change(&self.lines)),
             What::Edit(songs) => {
                 let of = |name: &str| self.lines.iter().find(|l| l.name == name).and_then(Line::changed);
                 let number = |name: &str| of(name).map(|n| n.parse().unwrap_or(0));
@@ -263,6 +275,9 @@ impl Ui {
     // ---- where things are ----
 
     fn spots(&self, d: &Dialog) -> Spots {
+        if let Some(rules) = &d.rules {
+            return self.rule_spots(rules);
+        }
         let s = |v: f32| (v * self.scale).round();
         let songs = matches!(d.what, What::Edit(_));
         let (side, high, beside) = (s(20.0), s(30.0), if songs { s(100.0) } else { 0.0 });
@@ -289,7 +304,7 @@ impl Ui {
         let bottom = all.bottom() - s(16.0) - s(32.0);
         let go = Rect::new(right - s(110.0), bottom, s(110.0), s(32.0));
         let other = (!d.only_there.is_empty()).then(|| Rect::new(left, bottom, s(150.0), s(32.0)));
-        Spots { all, lines, stars, cancel: Rect::new(go.x - s(10.0) - s(96.0), bottom, s(96.0), s(32.0)), go, other }
+        Spots { all, lines, stars, cancel: Rect::new(go.x - s(10.0) - s(96.0), bottom, s(96.0), s(32.0)), go, other, rules: None }
     }
 
     #[cfg(test)]
@@ -306,7 +321,7 @@ impl Ui {
             () if at.cancel.has(p) => Hit::Cancel,
             () if at.go.has(p) => Hit::Go,
             () if at.other.is_some_and(|r| r.has(p)) => Hit::Other,
-            () => field.or(star).unwrap_or(Hit::Question),
+            () => field.or(star).or_else(|| self.rule_hit(at.rules.as_ref()?, p)).unwrap_or(Hit::Question),
         })
     }
 
@@ -342,6 +357,7 @@ impl Ui {
                 d.turn_to(d.lines.len());
                 d.give(n);
             }
+            Hit::AllOrAny | Hit::RuleSort | Hit::RuleAdd | Hit::RuleField(_) | Hit::RuleIs(_) | Hit::RuleOut(_) => self.click_rules(hit),
             // Beside it: nothing that was written is lost that way.
             Hit::None if d.lines.is_empty() => self.dialog = None,
             _ => {}
@@ -373,6 +389,11 @@ impl Ui {
     }
 
     pub(super) fn dialog_key(&mut self, key: Key, acts: &mut Vec<Act>) {
+        self.key_of_dialog(key, acts);
+        self.see_rule();
+    }
+
+    fn key_of_dialog(&mut self, key: Key, acts: &mut Vec<Act>) {
         let (shift, control) = (self.shift, self.control);
         let Some(d) = &mut self.dialog else { return };
         // A question alone: the keys go from one button to the other.
@@ -462,7 +483,8 @@ impl Ui {
         c.text(self.font(17.0, Weight::Semibold), &d.title, line(15.0), TEXT, Align::Left);
         c.text(self.font(14.0, Weight::Regular), &d.note, line(42.0), if d.warns { WARN } else { SUBTLE }, Align::Left);
         let ready = d.is_ready();
-        for (i, (l, (name, r))) in d.lines.iter_mut().zip(&at.lines).enumerate() {
+        self.paint_rules(c, d, at);
+        for (i, (l, (name, r))) in d.lines.iter_mut().zip(&at.lines).enumerate().filter(|(_, (_, (_, r)))| r.w > 0.0) {
             c.text(self.font(13.5, Weight::Regular), l.name, *name, SUBTLE, Align::Left);
             self.paint_field(c, l, *r, d.focus == i);
         }

@@ -198,6 +198,11 @@ impl Ui {
         let mut dirty = Dirty::No;
         // What makes the list wider or narrower begins first: its place is for what is painted now.
         self.notice();
+        // "Today" is another day since midnight.
+        if self.view == View::Home && self.made_on != crate::days::day(crate::days::now()) {
+            self.refill(true);
+            dirty = Dirty::All;
+        }
         if self.keep_place() {
             dirty = Dirty::All;
         }
@@ -218,7 +223,7 @@ impl Ui {
             again.push(FRAME);
             // What is under the mouse now is something else.
             if self.held == Hit::None && self.menu.is_none() && matches!(self.hover, Hit::Row(_) | Hit::Spot(_) | Hit::None) && self.mouse.0 >= 0.0 {
-                self.hover = self.hit(self.mouse);
+                self.look_under(self.mouse);
             }
         }
         // Another song has other names, elsewhere on its card.
