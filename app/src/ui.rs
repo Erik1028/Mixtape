@@ -15,6 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 
+mod menu;
+use menu::Menu;
+
 // Mixtape's Midnight, with the blue accent.
 const TOP: Color = rgb(9, 14, 28);
 const BOTTOM: Color = rgb(13, 28, 54);
@@ -99,6 +102,10 @@ pub enum Act {
     Play(Vec<Arc<Track>>, usize),
     /// The whole list, in any order.
     PlayShuffled(Vec<Arc<Track>>),
+    /// Heard after the present song: before those that wait already, or after them.
+    Queue(Vec<Arc<Track>>, bool),
+    /// Show the file in its folder.
+    Reveal(PathBuf),
     Toggle,
     Step(bool),
     Seek(f64),
@@ -166,6 +173,9 @@ pub enum Hit {
     CopyAll,
     Cancel,
     StopCopying,
+    /// The menu of the right button: an item, and where nothing can be chosen.
+    Menu(u8),
+    MenuEdge,
     Column(u8),
     Row(usize),
     Scrollbar,
@@ -187,6 +197,7 @@ pub enum Key {
     Left,
     Right,
     Find,
+    Menu,
 }
 
 /// What the strip shows of the player.
@@ -306,6 +317,7 @@ pub struct Ui {
     /// The panel for it is open.
     pub sounding: bool,
     question: Option<Question>,
+    menu: Option<Menu>,
     pub copying: Option<Progress>,
     /// Songs that an iPod doesn't know can be converted.
     pub can_convert: bool,
@@ -385,7 +397,7 @@ impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
         let logo = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8();
         Ui {
-            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), sounding: false, question: None, copying: None, can_convert: false, here: Shelf::default(), ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), sounding: false, question: None, menu: None, copying: None, can_convert: false, here: Shelf::default(), ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
             query: String::new(), typing: false, selected: None, scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, logo, logo_picture: None, scanning: None, has_folder: false, message: None,
         }
@@ -517,21 +529,9 @@ impl Ui {
         let selected = self.selected.and_then(|i| if let Rows::Songs(s) = &self.rows { s.get(i).map(|t| t.path.clone()) } else { None });
         let words: Vec<String> = fold(&self.query).split_whitespace().map(String::from).collect();
         let found = |s: &str| words.iter().all(|w| s.contains(w.as_str()));
-        let songs = |keep: &dyn Fn(&Track) -> bool| self.shelf().tracks.iter().filter(|t| keep(t) && found(&t.words)).cloned().collect::<Vec<_>>();
         self.rows = match &self.view {
-            View::Songs => Rows::Songs(self.sorted(songs(&|_| true))),
-            View::Album(key) => {
-                let mut songs = songs(&|t| album_key(t) == *key);
-                songs.sort_by_cached_key(|t| (t.place, fold(&t.title)));
-                Rows::Songs(songs)
-            }
-            View::Artist(key) => {
-                let mut songs = songs(&|t| fold(&t.album_artist) == *key);
-                songs.sort_by_cached_key(|t| (fold(&t.album), t.place, fold(&t.title)));
-                Rows::Songs(songs)
-            }
-            // As it was put together.
-            View::Playlist(i) => Rows::Songs(self.playlist(*i).iter().filter(|t| found(&t.words)).cloned().collect()),
+            View::Songs => Rows::Songs(self.sorted(self.shelf().tracks.iter().filter(|t| found(&t.words)).cloned().collect())),
+            view @ (View::Album(_) | View::Artist(_) | View::Playlist(_)) => Rows::Songs(self.songs_in(view).into_iter().filter(|t| found(&t.words)).collect()),
             View::Files => Rows::Songs(self.sorted(self.ipod().map_or(vec![], |d| d.files.iter().filter(|t| found(&t.words)).cloned().collect()))),
             View::Playlists => {
                 let all = self.ipod().map_or(&[][..], |d| &d.playlists).iter().enumerate().filter(|(_, p)| found(&fold(&p.0)));
@@ -549,13 +549,39 @@ impl Ui {
         }
     }
 
-    fn playlist(&self, i: usize) -> &[Arc<Track>] {
-        self.ipod().and_then(|d| d.playlists.get(i)).map_or(&[], |p| &p.1)
+    /// The songs of an album, an artist or a playlist, in their order.
+    fn songs_in(&self, view: &View) -> Vec<Arc<Track>> {
+        let songs = |keep: &dyn Fn(&Track) -> bool| self.shelf().tracks.iter().filter(|t| keep(t)).cloned().collect::<Vec<_>>();
+        match view {
+            View::Album(key) => {
+                let mut songs = songs(&|t| album_key(t) == *key);
+                songs.sort_by_cached_key(|t| (t.place, fold(&t.title)));
+                songs
+            }
+            View::Artist(key) => {
+                let mut songs = songs(&|t| fold(&t.album_artist) == *key);
+                songs.sort_by_cached_key(|t| (fold(&t.album), t.place, fold(&t.title)));
+                songs
+            }
+            // As it was put together.
+            View::Playlist(i) => self.ipod().and_then(|d| d.playlists.get(*i)).map_or(vec![], |p| p.1.clone()),
+            _ => vec![],
+        }
+    }
+
+    /// What a row of the present list of albums, artists or playlists opens.
+    fn inside(&self, key: &str) -> View {
+        match self.view {
+            View::Albums => View::Album(key.into()),
+            View::Playlists => View::Playlist(key.parse().unwrap_or(0)),
+            _ => View::Artist(key.into()),
+        }
     }
 
     pub fn set_scale(&mut self, scale: f32) {
         self.scale = scale;
         (self.pictures, self.logo_picture) = (None, None);
+        self.close_menu();
         self.settle();
     }
 
@@ -675,6 +701,9 @@ impl Ui {
     fn hit(&self, p: (f32, f32)) -> Hit {
         let l = self.places();
         let s = self.scale;
+        if let Some(menu) = &self.menu {
+            return self.menu_hit(menu, p).unwrap_or(Hit::None);
+        }
         if let Some(q) = &self.question {
             let a = self.asked(q);
             return match () {
@@ -825,6 +854,9 @@ impl Ui {
     }
 
     pub fn mouse_down(&mut self, p: (f32, f32), double: bool, acts: &mut Vec<Act>) {
+        if self.menu.is_some() {
+            return self.click_menu(p, acts);
+        }
         let hit = self.hit(p);
         self.hover = hit;
         if self.question.is_some() {
@@ -904,18 +936,18 @@ impl Ui {
             Hit::PlayAll => acts.push(Act::Play(self.there(), 0)),
             Hit::ShuffleAll => acts.push(Act::PlayShuffled(self.there())),
             Hit::ToIpod => self.ask(),
-            Hit::Eject => match (&self.copying, self.ipod()) {
-                (Some(copying), Some(ipod)) if copying.root == ipod.root => self.say("Songs are still being copied to it".into()),
-                (_, Some(ipod)) => acts.push(Act::Eject(ipod.root.clone())),
-                _ => {}
-            },
+            Hit::Eject => {
+                if let Some(root) = self.ipod().map(|i| i.root.clone()) {
+                    self.eject(root, acts);
+                }
+            }
             Hit::StopCopying => {
                 if let Some(copying) = &mut self.copying {
                     copying.stopping = true;
                     acts.push(Act::StopCopying);
                 }
             }
-            Hit::Question | Hit::CopyOne | Hit::CopyAll | Hit::Cancel => {}
+            Hit::Question | Hit::CopyOne | Hit::CopyAll | Hit::Cancel | Hit::Menu(_) | Hit::MenuEdge => {}
             Hit::Column(i) => {
                 self.sort = (i, self.sort.0 == i && !self.sort.1);
                 self.refill(true);
@@ -923,6 +955,14 @@ impl Ui {
             // These wait until the button is let go, still there.
             Hit::Minimize | Hit::Maximize | Hit::Close => self.held = hit,
             Hit::Search | Hit::None => {}
+        }
+    }
+
+    fn eject(&mut self, root: PathBuf, acts: &mut Vec<Act>) {
+        if self.copying.as_ref().is_some_and(|c| c.root == root) {
+            self.say("Songs are still being copied to it".into());
+        } else {
+            acts.push(Act::Eject(root));
         }
     }
 
@@ -945,7 +985,9 @@ impl Ui {
 
     /// Up is positive, in steps of the wheel.
     pub fn wheel(&mut self, steps: f32, acts: &mut Vec<Act>) {
-        if let Hit::Band(i) = self.hover {
+        if self.menu.is_some() {
+            // It stays, and so does the list under it.
+        } else if let Hit::Band(i) = self.hover {
             self.set_band(i, self.sound.bands[i as usize] + steps * 0.5, acts);
         } else if self.hover == Hit::FadeSeconds {
             self.set_fade(self.sound.fade_seconds + steps.signum(), acts);
@@ -960,22 +1002,39 @@ impl Ui {
 
     // ---- the keyboard ----
 
-    /// What is to be copied to the iPod? With several, to the one that was looked at last, if it takes songs.
-    pub fn ask(&mut self) {
-        if self.copying.is_some() {
-            return self.say("Songs are being copied already".into());
-        }
+    /// The iPod that songs go to. With several, the one that was looked at last, if it takes songs.
+    fn takes_songs(&self) -> Option<&Arc<Ipod>> {
         let ipods = || self.ipods.iter().map(|i| &i.0);
         let takes = |i: &&Arc<Ipod>| i.refuses.is_none();
-        let Some(ipod) = ipods().filter(takes).find(|i| i.root == self.chosen).or(ipods().find(takes)).or(ipods().next()).cloned() else { return };
-        if let Some(why) = &ipod.refuses {
-            return self.say(why.clone());
+        ipods().filter(takes).find(|i| i.root == self.chosen).or(ipods().find(takes)).or(ipods().next())
+    }
+
+    /// The same, or it is said why not now.
+    fn can_copy(&mut self) -> Option<Arc<Ipod>> {
+        let ipod = self.takes_songs()?.clone();
+        let why = if self.copying.is_some() { Some("Songs are being copied already".into()) } else { ipod.refuses.clone() };
+        match why {
+            Some(why) => {
+                self.say(why);
+                None
+            }
+            None => Some(ipod),
         }
+    }
+
+    /// Are these to be copied?
+    fn ask_for(&mut self, songs: &[Arc<Track>]) {
+        if let Some(ipod) = self.can_copy() {
+            let all = Offer::new(&ipod, songs, self.can_convert);
+            self.question = Some(Question { ipod, one: None, all });
+        }
+    }
+
+    /// What of the list is to be copied to the iPod?
+    pub fn ask(&mut self) {
+        let Some(ipod) = self.can_copy() else { return };
         let offer = |songs: &[Arc<Track>]| Offer::new(&ipod, songs, self.can_convert);
-        let of_group = |g: &Group| {
-            let album = self.view == View::Albums;
-            self.here.tracks.iter().filter(|t| if album { album_key(t) } else { fold(&t.album_artist) } == g.key).cloned().collect::<Vec<_>>()
-        };
+        let of_group = |g: &Group| self.songs_in(&self.inside(&g.key));
         let one = self.selected.filter(|_| self.rows.len() > 1);
         let (one, all) = match &self.rows {
             Rows::Songs(songs) => (one.and_then(|i| songs.get(i)).map(|t| (offer(std::slice::from_ref(t)), "Only this song")), offer(songs)),
@@ -997,7 +1056,7 @@ impl Ui {
     }
 
     pub fn typed(&mut self, text: &str) {
-        if self.question.is_some() {
+        if self.question.is_some() || self.menu.is_some() {
             return;
         }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
@@ -1010,6 +1069,9 @@ impl Ui {
 
     pub fn key(&mut self, key: Key, acts: &mut Vec<Act>) {
         let page = (self.places().list.h / self.row_height()) as isize - 1;
+        if self.menu.is_some() {
+            return self.menu_key(key, acts);
+        }
         if self.question.is_some() {
             match key {
                 Key::Enter => self.answer(false, acts),
@@ -1048,6 +1110,7 @@ impl Ui {
             Key::Left => acts.push(Act::Seek((self.now.at - 5.0).max(0.0))),
             Key::Right => acts.push(Act::Seek(self.now.at + 5.0)),
             Key::Find => self.typing = true,
+            Key::Menu => self.menu_by_key(),
         }
     }
 
@@ -1100,11 +1163,7 @@ impl Ui {
                 let Some(key) = groups.get(i).map(|g| g.key.clone()) else { return };
                 self.query.clear();
                 self.typing = false;
-                self.turn(match self.view {
-                    View::Albums => View::Album(key),
-                    View::Playlists => View::Playlist(key.parse().unwrap_or(0)),
-                    _ => View::Artist(key),
-                });
+                self.turn(self.inside(&key));
             }
         }
     }
@@ -1167,14 +1226,20 @@ impl Ui {
         } else if self.sounding {
             self.paint_panel(c);
         }
+        self.paint_menu(c);
+    }
+
+    /// Under a panel with round corners: a few soft edges.
+    fn paint_shadow(&self, c: &mut Canvas, r: Rect, radius: f32) {
+        for i in 1..=6 {
+            let out = 2.0 * i as f32 * self.scale;
+            c.round(r.inset(-out, -out), radius * self.scale + out, rgb(0, 0, 0).alpha(0.07));
+        }
     }
 
     fn paint_panel(&self, c: &mut Canvas) {
         let (s, l, sound) = (self.scale, self.panel(), &self.sound);
-        // A shadow of a few soft edges.
-        for i in 1..=6 {
-            c.round(l.all.inset(-2.0 * i as f32 * s, -2.0 * i as f32 * s), (11.0 + 2.0 * i as f32) * s, rgb(0, 0, 0).alpha(0.07));
-        }
+        self.paint_shadow(c, l.all, 11.0);
         c.round(l.all, 11.0 * s, rgb(24, 30, 52));
         c.outline(l.all, 11.0 * s, rgb(52, 62, 94));
         let (big, plain, small) = (self.font(16.0, Weight::Semibold), self.font(14.0, Weight::Regular), self.font(12.0, Weight::Regular));
@@ -1233,11 +1298,13 @@ impl Ui {
         c.text(self.font(17.0, Weight::Semibold), &format!("Copy to “{}”{}", q.ipod.name, if self.ipods.len() > 1 { format!("  ({})", q.ipod.root.display()) } else { String::new() }), line(16.0), TEXT, Align::Left);
         let plain = self.font(14.0, Weight::Regular);
         let new = &q.all;
+        let size = bytes(new.bytes.max(1_000_000));
         let first = match (new.songs.len(), new.there) {
             (0, 0) => "None of these can be copied".into(),
             (0, _) => "All of these are on it already".into(),
-            (n, 0) => format!("{}, about {}", count(n, "song"), bytes(new.bytes)),
-            (n, there) => format!("{}, about {}  ·  {there} more {} on it already", count(n, "song"), bytes(new.bytes), if there == 1 { "is" } else { "are" }),
+            (1, 0) => format!("“{}”, about {}", new.songs[0].title, size),
+            (n, 0) => format!("{}, about {}", count(n, "song"), size),
+            (n, there) => format!("{}, about {}  ·  {there} more {} on it already", count(n, "song"), size, if there == 1 { "is" } else { "are" }),
         };
         c.text(plain, &first, line(50.0), TEXT, Align::Left);
         let converted = new.songs.iter().filter(|t| !copy::is_known(&t.path)).count();

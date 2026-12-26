@@ -2,6 +2,7 @@
 //!
 //!     try files <the same sound as .wav> <files...>   decodes them and compares: length, place, place after a jump
 //!     try output <file> <seconds>                      plays it, muted, on the real sound output
+//!     try ends <files...>                              jumps near the end of each: what is left there
 //!     try levels <files...>                            how loud they are; compare with ffmpeg -af ebur128
 
 use mixtape_player::decode::Source;
@@ -83,6 +84,25 @@ fn main() -> Result<(), String> {
                 println!("{:7.3} at {:7.3} playing {}", start.elapsed().as_secs_f64(), p.at, p.playing);
             }
         }
+        ["ends", files @ ..] => {
+            let mut bad = 0;
+            for file in files {
+                let (whole, rate, _) = all(file, 0.0)?;
+                let seconds = Source::open(Path::new(file), 0.0)?.seconds.unwrap_or(whole.len() as f64 / rate as f64);
+                let mut wrong = String::new();
+                for before in [-1.0, 0.0, 0.0005, 0.002, 0.01, 0.03, 0.06, 0.1, 0.2, 0.4, 0.6, 1.0, 3.0].into_iter().filter(|b| *b < seconds) {
+                    match all(file, seconds - before) {
+                        // Up to a tenth of a second more or less: lossy files are cut at their packets.
+                        Ok((left, ..)) if (left.len() as f64 / rate as f64 - before.max(0.0)).abs() < 0.1 => {}
+                        Ok((left, ..)) => wrong += &format!("  -{before}: {:.3} s left", left.len() as f64 / rate as f64),
+                        Err(why) => wrong += &format!("  -{before}: {why}"),
+                    }
+                }
+                bad += !wrong.is_empty() as usize;
+                println!("{} {seconds:8.3} s  {file}{wrong}", if wrong.is_empty() { "ok " } else { "BAD" });
+            }
+            println!("{} files, {bad} bad", files.len());
+        }
         ["levels", files @ ..] => {
             let levels = mixtape_player::level::Levels::new(None);
             for file in files {
@@ -94,7 +114,7 @@ fn main() -> Result<(), String> {
                 println!("{:<14} {level:?} gain {:.2}, {:?}", Path::new(file).file_name().unwrap().to_string_lossy(), level.map_or(1.0, |l| l.gain()), start.elapsed());
             }
         }
-        _ => return Err("files <wav> <files...> | output <file> <seconds> | levels <files...>".into()),
+        _ => return Err("files <wav> <files...> | output <file> <seconds> | ends <files...> | levels <files...>".into()),
     }
     Ok(())
 }

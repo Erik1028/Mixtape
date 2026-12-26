@@ -86,6 +86,11 @@ impl Source {
                 self.skip = usize::MAX;
                 Ok(())
             }
+            // The same, as FLAC says it; or the file was cut short before that place.
+            Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => {
+                self.skip = usize::MAX;
+                Ok(())
+            }
             Err(e) => Err(e.to_string()),
         }
     }

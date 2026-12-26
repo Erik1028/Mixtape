@@ -8,12 +8,13 @@ An attempt at Mixtape's next version, beside the C# app, which stays the real on
 | 2. iPods: which one it is, its songs, playlists and pictures | done |
 | 2b. Copying songs to it, ejecting it | done, tried on folders like iPods only; no pictures yet, and nothing can be deleted or changed |
 | 3. The player | plays without gaps or fades songs into each other, all equally loud if wished, equalizer; finds its way back when the sound output goes |
-| 4. The window | a first, simple one: the music folder, albums, artists, search, iPods, the player and its sound, Windows' media buttons |
+| 4. The window | a first, simple one: the music folder, albums, artists, search, iPods, a menu on the right button, the player and its sound, Windows' media buttons |
 
     cargo build --release                                  target\release\mixtape-cli.exe
     cargo build --release -p mixtape-app                   target\release\mixtape-rust.exe, the window
     cargo test --workspace --profile quick                 all tests; the player's with a pretend sound card
     cargo run -p mixtape-player --profile quick --example try -- files <song.wav> <the same in other formats...>
+    cargo run -p mixtape-player --profile quick --example try -- ends <songs...>      jumps near the end of each
     cargo run -p mixtape-player --profile quick --example try -- levels <songs...>    compare with ffmpeg -af ebur128
     dotnet build compare\compare.csproj -c Release         the C# side; needs ..\Mixtape-phone built (or -p:AppDir=...)
     python -I compare\run.py <iTunesDB>                    both side by side: random edits, signatures, damaged files
@@ -42,6 +43,9 @@ list is damaged, can't be signed or was changed by another program meanwhile, no
 
 With any of the switches for tests a real iPod is neither shown nor written to (`ipod::only_pretend`): only `--ipod`
 folders and folders with a letter given by `subst`.
+
+"Play next" and "Add to queue" in the menu of the right button (`app/src/ui/menu.rs`, also on the menu key and Shift+F10)
+put songs after the present one, before the rest of the list; there is no page yet that shows what waits.
 
 Known gaps of the player: Opus and WMA files aren't played; AAC (.m4a) begins with 23 ms of silence, so two of them
 don't join without a gap; a jump in an Ogg Vorbis file lands 23 ms off. Text is drawn by Windows (`app/src/text.rs`);

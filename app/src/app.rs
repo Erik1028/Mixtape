@@ -158,6 +158,21 @@ impl App {
         self.ui.now.playing = true;
     }
 
+    fn add_to_queue(&mut self, songs: Vec<Arc<Track>>, first: bool) {
+        if self.queue.current().is_none() {
+            return self.play(songs, 0);
+        }
+        self.ui.say(match (&songs[..], first) {
+            ([], _) => return,
+            ([one], true) => format!("“{}” plays next", one.title),
+            ([one], false) => format!("“{}” was added to the queue", one.title),
+            (all, true) => format!("{} songs play next", all.len()),
+            (all, false) => format!("{} songs were added to the queue", all.len()),
+        });
+        let all = self.queue.add(songs, first);
+        self.does(all);
+    }
+
     /// Another song is the current one: show it, remember it, find its picture.
     fn new_song(&mut self) {
         let Some(track) = self.queue.current().cloned() else { return };
@@ -289,6 +304,8 @@ impl App {
             if lost {
                 self.forget_song();
             }
+            let all = self.queue.without(&gone.root);
+            self.does(all);
             if self.lost.take().is_none_or(|l| l != gone.root) {
                 self.ui.say(format!("“{}” is no longer connected{}", gone.name, if lost { ", so its song stopped" } else { "" }));
             }
@@ -364,6 +381,14 @@ impl App {
                 let any = (self.stepped.elapsed().as_nanos() as usize ^ self.clicked.0.elapsed().as_nanos() as usize) % songs.len().max(1);
                 self.play(songs, any);
             }
+            Act::Queue(songs, first) => self.add_to_queue(songs, first),
+            Act::Reveal(path) => {
+                if !path.is_file() {
+                    self.ui.say(format!("“{}” isn't there any more", path.display()));
+                } else if !self.away {
+                    reveal(&path);
+                }
+            }
             Act::Toggle => {
                 self.ui.now.playing = !self.ui.now.playing;
                 self.player.set_playing(self.ui.now.playing);
@@ -423,6 +448,9 @@ impl App {
                 if self.ui.now.track.as_ref().is_some_and(|t| t.path.starts_with(&root)) {
                     self.forget_song();
                 }
+                // Nor may it have opened the one that follows.
+                let all = self.queue.without(&root);
+                self.does(all);
                 let _ = self.ask.send(Ask::Eject(root));
             }
             Act::Close if self.copying.is_some() => {
@@ -580,6 +608,8 @@ impl App {
                 NamedKey::Escape => Key::Escape,
                 NamedKey::Backspace => Key::Backspace,
                 NamedKey::Space => Key::Space,
+                NamedKey::ContextMenu => Key::Menu,
+                NamedKey::F10 if self.keys.shift_key() => Key::Menu,
                 _ => return,
             },
             WinitKey::Character(c) if control && !self.keys.alt_key() => match c.as_str() {
@@ -605,6 +635,7 @@ impl App {
         self.settings.maximized = self.ui.maximized;
         self.ui.size = (size.width as f32, size.height as f32);
         self.remember_place();
+        self.ui.close_menu();
         self.ui.settle();
         self.paint(Dirty::All);
     }
@@ -727,7 +758,20 @@ impl ApplicationHandler<Msg> for App {
                     let double = near && at.elapsed() < Duration::from_millis(500);
                     // A third click is a first one again.
                     self.clicked = if double { (at, (-99.0, -99.0)) } else { (Instant::now(), self.mouse) };
+                    // A second click on an item of the menu isn't meant for the row under it.
+                    if self.ui.has_menu() {
+                        self.clicked.1 = (-99.0, -99.0);
+                    }
                     self.ui.mouse_down(self.mouse, double, &mut acts);
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
+                self.ui.mouse_right(self.mouse);
+                self.dirty = Dirty::All;
+            }
+            WindowEvent::Focused(false) => {
+                if self.ui.close_menu() {
+                    self.dirty = Dirty::All;
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Back, .. } => {
@@ -779,6 +823,23 @@ impl ApplicationHandler<Msg> for App {
         self.save();
         self.player.stop();
     }
+}
+
+/// The file in its folder, in Windows' own window for that.
+fn reveal(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let explorer = std::env::var_os("SystemRoot").map_or("explorer.exe".into(), |r| Path::new(&r).join("explorer.exe"));
+        let _ = std::process::Command::new(explorer).raw_arg(selecting(path)).spawn();
+    }
+    #[cfg(not(windows))]
+    let _ = selecting(path);
+}
+
+/// Explorer reads its line in its own way: the comma belongs to the word, the quotes only to the path.
+fn selecting(path: &Path) -> String {
+    format!("/select,\"{}\"", path.display().to_string().replace('/', "\\"))
 }
 
 /// How the copying went, in one line.
@@ -846,6 +907,17 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
                 ui.ask();
             }
         }
+        "menu" | "albums-menu" | "ipod-menu" | "low-menu" => {
+            match page {
+                "albums-menu" => ui.show(View::Albums),
+                "ipod-menu" => {}
+                _ => ui.show(View::Songs),
+            }
+            let y = if page == "low-menu" { size.1 - 40.0 * scale } else { 300.0 * scale };
+            ui.mouse_right((520.0 * scale, y));
+            ui.key(Key::Down, &mut acts);
+            ui.key(Key::Down, &mut acts);
+        }
         "message" => ui.say("Can't play “Something”: there is no sound in this file".into()),
         _ => (0..2).for_each(|_| ui.key(Key::Down, &mut acts)),
     }
@@ -860,4 +932,14 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
     eprintln!("painted in {:?}, again in {:?}", times[0], times[2] - times[1]);
     pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| *p = [p[2], p[1], p[0], 255]);
     image::save_buffer(file, &pixels, size.0 as u32, size.1 as u32, image::ColorType::Rgba8).expect("the picture is written");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_explorer_is_told() {
+        assert_eq!(selecting(Path::new("G:/Zene/Árvíz, tűr/01 a & b.flac")), "/select,\"G:\\Zene\\Árvíz, tűr\\01 a & b.flac\"");
+    }
 }

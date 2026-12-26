@@ -233,6 +233,47 @@ fn a_jump_lands_on_the_sample_and_does_not_click() {
     assert_eq!(b.events(), [Event::Started(1), Event::Started(2)]);
 }
 
+/// A FLAC file, each block of which has the same sample all along.
+fn flac(blocks: &[(u16, i16)]) -> Vec<u8> {
+    let crc = |bytes: &[u8], bits: u32, by: u32| bytes.iter().fold(0u32, |c, b| (0..8).fold(c ^ (*b as u32) << (bits - 8), |c, _| (c << 1 ^ if c >> (bits - 1) & 1 == 1 { by } else { 0 }) & ((1 << bits) - 1)));
+    let all: u64 = blocks.iter().map(|b| b.0 as u64).sum();
+    let mut out = b"fLaC\x80\0\0\x22\x10\0\x10\0\0\0\0\0\0\0".to_vec();
+    out.extend((44100u64 << 44 | 15 << 36 | all).to_be_bytes());
+    out.extend([0; 16]);
+    for (i, (length, sample)) in blocks.iter().enumerate() {
+        let mut frame = vec![0xff, 0xf8, 0x79, 0x08, i as u8];
+        frame.extend((length - 1).to_be_bytes());
+        frame.push(crc(&frame, 8, 0x07) as u8);
+        frame.push(0);
+        frame.extend(sample.to_be_bytes());
+        frame.extend((crc(&frame, 16, 0x8005) as u16).to_be_bytes());
+        out.extend(frame);
+    }
+    out
+}
+
+#[test]
+fn the_very_end_of_a_flac_is_no_fault() {
+    let file = std::env::temp_dir().join(format!("mixtape-end-{}.flac", std::process::id()));
+    let blocks: Vec<(u16, i16)> = (0..30).map(|i| (4096, 100 * i)).chain([(1000, 5000)]).collect();
+    let all = 30 * 4096 + 1000;
+    let bytes = flac(&blocks);
+    let left = |at: f64| {
+        let (mut source, mut out) = (crate::decode::Source::open(&file, at)?, vec![]);
+        while source.read(&mut out)? {}
+        Ok::<_, String>(out.len())
+    };
+    std::fs::write(&file, &bytes).unwrap();
+    let seconds = all as f64 / 44100.0;
+    let found: Vec<_> = [0.0, 1.0, seconds - 0.01, seconds, seconds + 1.0].map(left).into();
+    // Cut in the middle: what is behind that isn't there.
+    std::fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
+    let cut: Vec<_> = [1.0, 2.0, seconds].map(left).into();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(found, [Ok(all), Ok(all - 44100), Ok(441), Ok(0), Ok(0)]);
+    assert!(cut[0].as_ref().is_ok_and(|n| *n > 4096 && *n < 30000) && cut[1..] == [Ok(0), Ok(0)], "{cut:?}");
+}
+
 #[test]
 fn a_jump_to_the_very_end_does_not_lose_the_next_song() {
     for fade in [0.0, 3.0] {

@@ -4,6 +4,7 @@
 use crate::library::Track;
 use mixtape_player::{Event, Song};
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -32,6 +33,8 @@ pub struct Queue {
     at: usize,
     shuffle: bool,
     repeat: Repeat,
+    /// Up to here in the order are songs that were wished for; if not beyond the present one, there are none.
+    until: usize,
     /// Songs of the list that can't be played.
     bad: HashSet<usize>,
     failed_in_a_row: usize,
@@ -69,6 +72,7 @@ impl Queue {
             return vec![];
         }
         self.list = list;
+        self.until = 0;
         self.named.clear();
         self.bad.clear();
         self.failed_in_a_row = 0;
@@ -112,7 +116,7 @@ impl Queue {
     /// Choose what follows.
     fn prepare(&mut self) -> Do {
         let place = match self.repeat {
-            Repeat::One if !self.order.get(self.at).is_some_and(|i| self.bad.contains(i)) => Some(self.at),
+            Repeat::One if self.until <= self.at + 1 && !self.order.get(self.at).is_some_and(|i| self.bad.contains(i)) => Some(self.at),
             _ => self.good(true, self.repeat != Repeat::Off),
         };
         let song = place.map(|p| (p, self.song(p)));
@@ -130,6 +134,61 @@ impl Queue {
         (1..=n).map(|d| if forward { self.at + d } else { self.at + 2 * n - d }).take_while(|p| around || (*p < n) == forward && (forward || *p >= 2 * n)).map(|p| p % n).find(|p| !self.bad.contains(&self.order[*p]))
     }
 
+    /// To another place in the order. The songs that were wished for still follow, wherever that is.
+    fn go(&mut self, mut place: usize, forward: bool) {
+        let wished = self.at + 1..self.until.max(self.at + 1);
+        let n = wished.len();
+        if forward && place >= wished.end && self.order[wished].iter().any(|i| !self.bad.contains(i)) {
+            // This one had begun already when the wish came: they are heard after it.
+            self.order[self.at + 1..=place].rotate_left(n);
+            place -= n;
+            self.until = place + 1 + n;
+        } else if n == 0 || (place > self.at) != forward {
+            self.until = 0; // or it went around
+        }
+        self.at = place;
+    }
+
+    /// Hear these after the present song: before those that were wished for already, or after them. A song that waits
+    /// already isn't heard twice. There must be a present one.
+    pub fn add(&mut self, songs: Vec<Arc<Track>>, first: bool) -> Vec<Do> {
+        if self.order.is_empty() {
+            return vec![];
+        }
+        let after = self.at + 1;
+        let mut waiting = self.order.split_off(after);
+        let mut rest = waiting.split_off(self.until.max(after) - after);
+        let known: Vec<Option<usize>> = songs.iter().map(|t| waiting.iter().copied().find(|i| self.list[*i].path == t.path)).collect();
+        let fresh: Vec<_> = songs.into_iter().zip(&known).filter(|(_, k)| k.is_none()).map(|(t, _)| t).collect();
+        // In the list they come to the same place, for when shuffle is turned off later.
+        let place = waiting.last().filter(|_| !first).unwrap_or(&self.order[self.at]) + 1;
+        let n = fresh.len();
+        let shift = |i: usize| if i >= place { i + n } else { i };
+        self.list.splice(place..place, fresh);
+        self.order.iter_mut().chain(&mut waiting).chain(&mut rest).chain(self.named.iter_mut().map(|n| &mut n.1)).for_each(|i| *i = shift(*i));
+        self.bad = self.bad.iter().map(|i| shift(*i)).collect();
+        let mut new = place..;
+        let mut seen = HashSet::new();
+        let mut added: Vec<usize> = known.into_iter().filter_map(|k| k.map_or_else(|| new.next(), |i| first.then(|| shift(i)))).filter(|i| seen.insert(*i)).collect();
+        waiting.retain(|i| !seen.contains(i));
+        let at = if first { 0 } else { waiting.len() };
+        waiting.splice(at..at, added.drain(..));
+        self.until = after + waiting.len();
+        self.order.append(&mut waiting);
+        self.order.append(&mut rest);
+        vec![self.prepare()]
+    }
+
+    /// Nothing in this folder can be played any more.
+    pub fn without(&mut self, folder: &Path) -> Vec<Do> {
+        let there: Vec<usize> = (0..self.list.len()).filter(|i| self.list[*i].path.starts_with(folder)).collect();
+        if there.is_empty() {
+            return vec![];
+        }
+        self.bad.extend(there);
+        vec![self.prepare()]
+    }
+
     /// The buttons: forward, or back - to the beginning of the song if it has played for a while.
     pub fn step(&mut self, forward: bool, seconds: f64, playing: bool) -> Vec<Do> {
         if self.order.is_empty() {
@@ -141,7 +200,7 @@ impl Queue {
         self.failed_in_a_row = 0;
         match self.good(forward, self.repeat != Repeat::Off) {
             Some(place) => {
-                self.at = place;
+                self.go(place, forward);
                 self.start(0.0, playing)
             }
             None if forward => vec![],
@@ -154,7 +213,14 @@ impl Queue {
         if self.order.is_empty() {
             return vec![];
         }
-        self.arrange(self.order[self.at]);
+        let now = self.order[self.at];
+        let waiting: Vec<usize> = self.order[self.at + 1..self.until.max(self.at + 1)].to_vec();
+        self.arrange(now);
+        // What was wished for still comes first.
+        self.order.retain(|i| !waiting.contains(i));
+        self.at = self.order.iter().position(|i| *i == now).unwrap_or(0);
+        self.until = self.at + 1 + waiting.len();
+        self.order.splice(self.at + 1..self.at + 1, waiting);
         vec![self.prepare()]
     }
 
@@ -170,7 +236,8 @@ impl Queue {
             Event::Started(id) => {
                 let named = self.named.iter().find(|n| n.0 == *id).map(|n| n.1);
                 if let Some(place) = named.and_then(|index| self.order.iter().position(|i| *i == index)) {
-                    (self.now, self.at, self.began) = (*id, place, true);
+                    self.go(place, true);
+                    (self.now, self.began) = (*id, true);
                     self.failed_in_a_row = 0;
                     return (vec![self.prepare()], None);
                 }
@@ -183,7 +250,7 @@ impl Queue {
                 self.bad.insert(self.order[self.at]);
                 self.failed_in_a_row += 1;
                 if self.failed_in_a_row < GIVE_UP && let Some(place) = self.good(true, self.repeat != Repeat::Off) {
-                    self.at = place;
+                    self.go(place, true);
                     return (self.start(0.0, true), track);
                 }
                 self.next = None;
@@ -333,6 +400,97 @@ mod tests {
         f.hears(&Event::Started(heard.id));
         assert_eq!(f.heard(), "4");
         assert_eq!(f.rest(3), "4 4 4");
+    }
+
+    /// These are named by their numbers in another list, from 100 on.
+    fn wish(f: &mut Fake, numbers: &[usize], first: bool) {
+        let all = f.queue.add(numbers.iter().map(|i| Arc::new(Track::named(&i.to_string(), "a", "b"))).collect(), first);
+        f.does(all);
+    }
+
+    #[test]
+    fn songs_wished_for_come_first() {
+        let mut f = Fake::new(false, Repeat::Off, &[]);
+        f.play(5, 1);
+        wish(&mut f, &[100, 101], false);
+        wish(&mut f, &[102], false);
+        wish(&mut f, &[103], true);
+        wish(&mut f, &[101], false); // it waits already
+        assert_eq!(f.rest(20), "1 103 100 101 102 2 3 4");
+        // One that waits is brought forward, and one of the list itself is heard now and again in its place.
+        f.play(4, 0);
+        wish(&mut f, &[100, 101, 3], false);
+        wish(&mut f, &[3, 3], true);
+        assert_eq!(f.rest(20), "0 3 100 101 1 2 3");
+        // Later ones come after those that still wait, not at the end.
+        f.play(4, 0);
+        wish(&mut f, &[100, 101], false);
+        f.over();
+        wish(&mut f, &[102], false);
+        assert_eq!(f.rest(20), "100 101 102 1 2 3");
+        // Back and forward again; and at the end of the list, around.
+        let mut f = Fake::new(false, Repeat::All, &[]);
+        f.play(3, 1);
+        wish(&mut f, &[100], false);
+        for (forward, heard) in [(false, "0"), (true, "1"), (true, "100"), (true, "2"), (true, "0")] {
+            let all = f.queue.step(forward, 0.0, true);
+            f.does(all);
+            assert_eq!(f.heard(), heard);
+        }
+        wish(&mut f, &[101], false);
+        assert_eq!(f.rest(6), "0 101 1 100 2 0");
+        // The one that is repeated lets them through.
+        let mut f = Fake::new(false, Repeat::One, &[]);
+        f.play(3, 1);
+        wish(&mut f, &[100], true);
+        assert_eq!(f.rest(4), "1 100 100 100");
+        // Without a song there is nothing to come after.
+        let mut f = Fake::new(false, Repeat::Off, &[]);
+        wish(&mut f, &[100], true);
+        assert!(f.now.is_none() && f.queue.current().is_none());
+    }
+
+    #[test]
+    fn wishes_survive_shuffle_and_failures() {
+        let mut f = Fake::new(false, Repeat::Off, &["101"]);
+        f.play(30, 3);
+        wish(&mut f, &[100, 101, 102], false);
+        for shuffle in [true, false, true] {
+            let all = f.queue.set_shuffle(shuffle);
+            f.does(all);
+        }
+        f.over();
+        let all = f.queue.set_shuffle(false);
+        f.does(all);
+        assert_eq!((f.rest(4).as_str(), f.failed), ("100 102 4 5", 1));
+        // All of a shuffled list, each once.
+        let mut f = Fake::new(true, Repeat::Off, &[]);
+        f.play(30, 3);
+        wish(&mut f, &[100, 101], true);
+        let heard = f.rest(99);
+        let mut all: Vec<usize> = heard.split(' ').map(|s| s.parse().unwrap()).collect();
+        assert_eq!(all[..3], [3, 100, 101]);
+        all.sort();
+        assert_eq!(all, (0..30).chain([100, 101]).collect::<Vec<_>>());
+        // The wish comes when the next one is fading in already: it is heard after that.
+        let mut f = Fake::new(false, Repeat::Off, &[]);
+        f.play(6, 1);
+        let begun = f.next.clone().unwrap();
+        wish(&mut f, &[100, 101], true);
+        f.now = Some(begun.clone());
+        f.hears(&Event::Started(begun.id));
+        assert_eq!(f.rest(9), "2 100 101 3 4 5");
+        // Songs of a drive that is gone are left out.
+        let mut f = Fake::new(false, Repeat::Off, &[]);
+        f.play(3, 0);
+        let mut far = Track::named("100", "a", "b");
+        far.path = Path::new("X:/Music").join(far.path.file_name().unwrap());
+        let all = f.queue.add(vec![Arc::new(far)], true);
+        f.does(all);
+        assert!(f.queue.without(Path::new("Y:/")).is_empty());
+        let all = f.queue.without(Path::new("X:/"));
+        f.does(all);
+        assert_eq!((f.rest(9).as_str(), f.failed), ("0 1 2", 0));
     }
 
     #[test]
