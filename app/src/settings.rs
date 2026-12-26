@@ -16,7 +16,7 @@ pub struct Settings {
     pub repeat: u8,
     /// Column, and whether it runs backwards.
     pub sort: (u8, bool),
-    /// Place and size of the window.
+    /// Place of the window in pixels, and its size without the screen's scale.
     pub window: Option<(i32, i32, u32, u32)>,
     pub maximized: bool,
     /// The song it was at, and the second.
@@ -29,7 +29,7 @@ pub struct Settings {
     pub compact: Option<bool>,
     /// The program that converts songs, if it had to be chosen.
     pub ffmpeg: Option<PathBuf>,
-    /// Place and width of the small window.
+    /// The same of the small window, but only its width.
     pub mini: Option<(i32, i32, u32)>,
     /// Lyrics may be looked for on the internet.
     pub online: Option<bool>,

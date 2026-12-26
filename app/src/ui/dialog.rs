@@ -220,7 +220,9 @@ impl Ui {
         }
         let elsewhere: Vec<_> = {
             let mut here = self.stand_ins();
-            songs.iter().filter(|t| here(t).is_none()).collect()
+            let mut all: Vec<_> = songs.iter().collect();
+            all.sort_by_key(|t| t.gone);
+            all.into_iter().filter(|t| here(t).is_none()).collect()
         };
         // One whose file is missing there is no loss.
         let only_there: Vec<_> = elsewhere.iter().filter(|t| !t.gone).map(|t| Arc::clone(t)).collect();

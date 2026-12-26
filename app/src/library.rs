@@ -5,6 +5,7 @@ use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey};
+use mixtape_player::guard::guarded;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -62,7 +63,8 @@ impl Track {
         // A file whose tags can't be read is still shown, by its name: it may well play.
         let open = || Probe::open(&path).map(|p| p.options(options));
         // Some have an ending that isn't theirs.
-        if let Ok(file) = open().and_then(|p| p.read()).or_else(|_| open().and_then(|p| Ok(p.guess_file_type()?)).and_then(|p| p.read())) {
+        let read = || open().and_then(|p| p.read()).or_else(|_| open().and_then(|p| Ok(p.guess_file_type()?)).and_then(|p| p.read()));
+        if let Some(Ok(file)) = guarded(read) {
             t.seconds = file.properties().duration().as_secs_f64();
             if let Some(tag) = file.primary_tag().or(file.first_tag()) {
                 let text = |s: Option<std::borrow::Cow<str>>| s.map(|s| s.trim().to_string()).unwrap_or_default();

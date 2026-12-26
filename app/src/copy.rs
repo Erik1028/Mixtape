@@ -10,6 +10,7 @@ use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::mp4::{Mp4Codec, Mp4File};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey};
+use mixtape_player::guard::guarded;
 use mixtape_core::Error;
 use mixtape_core::device::Device;
 use mixtape_core::put::{self, Song, Writer};
@@ -308,7 +309,7 @@ fn prepare(track: &Track, ffmpeg: Option<&Path>, temp: &Path, go_on: &dyn Fn() -
 /// What the list of songs in the window doesn't know, but the iPod wants to.
 fn tags(path: &Path, song: &mut Song) {
     let options = ParseOptions::new().read_cover_art(false);
-    let Ok(file) = Probe::open(path).map(|p| p.options(options)).and_then(|p| p.read()) else { return };
+    let Some(Ok(file)) = guarded(|| Probe::open(path).map(|p| p.options(options)).and_then(|p| p.read())) else { return };
     let Some(tag) = file.primary_tag().or(file.first_tag()) else { return };
     song.genre = tag.genre().unwrap_or_default().trim().into();
     song.composer = tag.get_string(ItemKey::Composer).unwrap_or_default().trim().into();
@@ -320,14 +321,14 @@ fn tags(path: &Path, song: &mut Song) {
 /// Can an iPod play this very file? If so, what kind it is, how long, and the like.
 fn fits(path: &Path, song: &mut Song) -> bool {
     let options = || ParseOptions::new().read_cover_art(false);
-    let Ok(file) = Probe::open(path).and_then(|p| Ok(p.guess_file_type()?)).map(|p| p.options(options())).and_then(|p| p.read()) else { return false };
+    let Some(Ok(file)) = guarded(|| Probe::open(path).and_then(|p| Ok(p.guess_file_type()?)).map(|p| p.options(options())).and_then(|p| p.read())) else { return false };
     let p = file.properties();
     song.kind = match file.file_type() {
         FileType::Mpeg => put::MP3,
         FileType::Wav => put::WAV,
         FileType::Aiff => put::AIFF,
         FileType::Mp4 => {
-            let inside = std::fs::File::open(path).ok().and_then(|mut f| Mp4File::read_from(&mut f, options()).ok());
+            let inside = guarded(|| std::fs::File::open(path).ok().and_then(|mut f| Mp4File::read_from(&mut f, options()).ok())).flatten();
             match inside.filter(|f| !f.properties().is_drm_protected()).and_then(|f| f.properties().codec()) {
                 Some(Mp4Codec::AAC) => put::AAC,
                 Some(Mp4Codec::ALAC) => put::LOSSLESS,

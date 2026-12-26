@@ -1,6 +1,6 @@
 # Mixtape in Rust
 
-An attempt at Mixtape's next version, beside the C# app, which stays the real one and isn't touched by anything here.
+Mixtape's next version. Until it can do all that the C# app can, that one stays the real one, and nothing here touches it.
 
 | Part | State |
 |---|---|
@@ -9,8 +9,10 @@ An attempt at Mixtape's next version, beside the C# app, which stays the real on
 | 2b. Copying songs to it, ejecting it | done, tried on folders like iPods and on one real mini; no pictures yet |
 | 2c. Its playlists, and what it says of its songs (title, artist, stars and so on) | done, tried on folders like iPods only |
 | 2d. Deleting songs from it; copying a playlist of this computer to it, as a playlist | done, tried on folders like iPods only |
+| 2e. Copying songs and playlists from it to this computer | done, tried on folders like iPods only |
 | 3. The player | plays without gaps or fades songs into each other, all equally loud if wished, equalizer; finds its way back when the sound output goes |
-| 4. The window | a first, simple one: the music folder, albums, artists, playlists, search, iPods, a menu on the right button, the player and its sound, Windows' media buttons |
+| 4. The window | the music folder, albums, artists, playlists, search, iPods, a menu on the right button, the player and its sound, the queue, lyrics, a sleep timer, settings, a small window, Windows' media buttons; what changes moves |
+| 5. Still only in the C# app | covers as a grid and Cover Flow, choosing several songs at once, the page "Home", stars and counts of plays in the lists, playlists by rules, the other looks and colors, Hungarian, videos and photos, covers for the iPod, covers from the internet, Discord, the phone |
 
     cargo build --release                                  target\release\mixtape-cli.exe
     cargo build --release -p mixtape-app                   target\release\mixtape-rust.exe, the window
@@ -25,8 +27,8 @@ An attempt at Mixtape's next version, beside the C# app, which stays the real on
 `mixtape-cli` only reads: every edit it makes is to a copy in memory.
 
 The window keeps its settings, the list of songs and how loud they are (`levels.txt`) in `%APPDATA%\Mixtape-rust`. On its
-first start it reads the music folder, the volume, shuffle, equalizer, crossfade and levelling from the C# app's
-settings; it never writes there. If it ever stops by itself, the reason
+first start it reads the music folder, the volume, shuffle, what is done to the sound, the height of the rows, where ffmpeg is
+and what was chosen for lyrics from the C# app's settings; it never writes there. If it ever stops by itself, the reason
 is in `crash.txt` beside its settings. For tests: `--data-dir`, `--folder`, `--ipod`, `--away` and `--render` (see `app/src/main.rs`).
 
 An iPod is a drive with the folder `iPod_Control`. The app looks when it starts, when Windows says that something was
@@ -71,11 +73,28 @@ chosen by rules can be renamed and deleted, but nothing is put into it or taken 
 The playlists of this computer are in `playlists.json` beside the settings (`app/src/lists.rs`); on the first start those of
 the C# app are taken over. Songs that aren't in the library stay in them unseen. The songs' own files are never changed.
 
+Songs of an iPod come into the first music folder, as `Artist\Album\01 Title.ext` (`app/src/fetch.rs`). From the iPod it is only
+read. Each file is written under another name first and gets its own when it is whole; one that is there already is never
+written over. A song that is here already, by the same rule as for deleting, is left out, and the playlists that come with the
+songs name the file that is here. Where the iPod's list says something else than the tags of the file (a title that was changed there,
+say), the copy is told what the list says, and only kept so if all of its sound is still the same.
+
+Lyrics (`app/src/lyrics.rs`) come from what was chosen for the song, a `.lrc` file beside it, what was found before (in
+`lyrics` beside the settings; what the C# app has found is read, too), its tags, and last from lrclib.net. Only the artist, the
+title and the length of the song that plays go there, and only while the words are open; the settings can switch that off.
+
+What changes in the window moves for a moment (`app/src/ui/motion.rs`): what is seen now is compared with what was seen before,
+so whatever changes something needs to know nothing about it. Nothing moves if Windows is told to show no animations. While
+music plays only the bars over the cover are painted 30 times a second, and nothing at all when it is paused.
+
+The small window (`app/src/ui/mini.rs`) is the strip of the big one, laid out for less room, in a window of its own that stays over
+all others. The big one is hidden meanwhile, and its cross brings that back.
+
 With any of the switches for tests a real iPod is neither shown nor written to (`ipod::only_pretend`): only `--ipod`
 folders and folders with a letter given by `subst`.
 
 "Play next" and "Add to queue" in the menu of the right button (`app/src/ui/menu.rs`, also on the menu key and Shift+F10)
-put songs after the present one, before the rest of the list; there is no page yet that shows what waits.
+put songs after the present one, before the rest of the list; "Up next" on the strip shows them, and there they can be moved.
 
 Known gaps of the player: Opus and WMA files aren't played; AAC (.m4a) begins with 23 ms of silence, so two of them
 don't join without a gap; a jump in an Ogg Vorbis file lands 23 ms off. Text is drawn by Windows (`app/src/text.rs`);
@@ -97,5 +116,6 @@ Linux needs its own version of that file and of `once.rs`.
   numbers of songs differ, and leaves them out: they are lost.
 - Songs are deleted from the list first and from the disk afterwards. The C# app does it the other way round, so when the list
   can't be written it names songs that are gone.
+- What is open under the small window's buttons makes that window higher; the C# app opens other windows under it.
 - Copied songs keep all their artists, the album's artist and the disc's number. The C# app writes the first artist only.
 - After a save the file is compared with what was to be written, besides the checks the C# app makes.

@@ -46,6 +46,18 @@ impl Ui {
         self.side && self.is_wide()
     }
 
+    /// What waits now, what comes after it, and what was heard. A song that is just being dragged may have another place.
+    pub fn set_queue(&mut self, waiting: Vec<Arc<Track>>, coming: Vec<Arc<Track>>, heard: &[Arc<Track>]) {
+        if let Some(mut drag) = self.drag.take()
+            && let Some(taken) = self.waiting.get(drag.from)
+            && let Some(place) = waiting.iter().position(|t| t.path == taken.path)
+        {
+            drag.from = place;
+            self.drag = Some(drag);
+        }
+        (self.waiting, self.coming, self.heard) = (waiting, coming, heard.to_vec());
+    }
+
     fn entries(&self) -> Vec<Entry<'_>> {
         let mut all = vec![];
         if self.past {

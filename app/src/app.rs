@@ -5,7 +5,7 @@ use crate::change::{Change, Changing};
 use crate::clipboard;
 use crate::copy::{self, Copying, Order, Outcome, Piece, Told, Wanted};
 use crate::fetch;
-use crate::ipod::{self, Ask, Ipod, News};
+use crate::ipod::{self, Ask, Ipod, News, Sign};
 use crate::library::{self, Found, Scanner, Track};
 use crate::lists::Lists;
 use crate::media::{Media, Wish};
@@ -56,10 +56,15 @@ enum Msg {
     /// Chosen, or not.
     Folder(Option<PathBuf>),
     Converter(Option<PathBuf>),
+    /// Windows ends.
+    Leaving,
 }
 
 /// The bars move so often.
 const BARS: Duration = Duration::from_millis(33);
+
+/// What changed is saved so long after: a computer can be switched off without a word.
+const KEEP: Duration = Duration::from_secs(2);
 
 type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
 
@@ -89,9 +94,10 @@ struct App {
     /// Close when that is done.
     closing: bool,
     window: Option<(Rc<Window>, Surface)>,
-    /// The small one, if that is there instead; and where it was before it had to come up for what opened under it.
+    /// The small one, if that is there instead; and where it was before it had to come up for what opened under it, and
+    /// where it came to.
     mini: Option<(Rc<Window>, Surface)>,
-    lifted: Option<i32>,
+    lifted: Option<(i32, i32)>,
     /// Where the mouse was in the big one: nothing is said of it if it is still there when that comes back.
     left_at: (f32, f32),
     dirty: Dirty,
@@ -117,8 +123,9 @@ struct App {
     away: bool,
     with_media: bool,
     media: Option<Media>,
-    /// Settings changed while a button is held.
-    unsaved: bool,
+    /// Since when something of the settings isn't saved; and the window may have another place since they were looked at.
+    unsaved: Option<Instant>,
+    moved: bool,
 }
 
 /// `ipods` are folders to take for iPods, besides the drives that are some.
@@ -168,7 +175,7 @@ impl App {
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
             proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, past: vec![], ebbs: None,
-            mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: false,
+            mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: None, moved: false,
         };
         app.set_volume();
         app.set_sound();
@@ -199,8 +206,7 @@ impl App {
     }
 
     fn show_queue(&mut self) {
-        (self.ui.waiting, self.ui.coming) = (self.queue.waiting(), self.queue.coming(30));
-        self.ui.heard.clone_from(&self.past);
+        self.ui.set_queue(self.queue.waiting(), self.queue.coming(30), &self.past);
     }
 
     fn play(&mut self, songs: Vec<Arc<Track>>, index: usize) {
@@ -243,6 +249,7 @@ impl App {
         // An iPod's song isn't there the next time, most likely.
         if self.ipod_with(&track).is_none() {
             self.settings.last = Some((track.path.clone(), 0.0));
+            self.keep();
         }
         if let Some(media) = &self.media {
             media.show_song(&track, None);
@@ -256,17 +263,18 @@ impl App {
         });
         self.show_queue();
         if self.ui.no_words() {
-            self.find_words();
+            self.find_words(false);
         }
     }
 
     /// The words of the song that plays.
-    fn find_words(&self) {
+    /// `again`: somebody has asked for it, although there was nothing the last time.
+    fn find_words(&self, again: bool) {
         let Some(track) = self.ui.now.track.clone() else { return };
         let (proxy, kept, online, count) = (self.proxy.clone(), self.kept.clone(), self.ui.online, self.words.clone());
         let mine = count.fetch_add(1, Relaxed) + 1;
         std::thread::spawn(move || {
-            let answer = lyrics::find(&track, &kept, online, &|| count.load(Relaxed) == mine);
+            let answer = lyrics::find(&track, &kept, online, again, &|| count.load(Relaxed) == mine);
             let _ = proxy.send_event(Msg::Words(mine, answer));
         });
     }
@@ -614,6 +622,8 @@ impl App {
         self.queue.clear();
         (self.ui.now.track, self.ui.now.playing, self.ui.now.at, self.ui.now.seconds) = (None, false, 0.0, 0.0);
         self.ui.set_cover(None);
+        self.words.fetch_add(1, Relaxed);
+        self.ui.no_words();
         if let Some(media) = &mut self.media {
             media.show_nothing();
         }
@@ -621,7 +631,13 @@ impl App {
         self.dirty = Dirty::All;
     }
 
+    /// Something changed that is to be remembered: soon.
+    fn keep(&mut self) {
+        self.unsaved.get_or_insert_with(Instant::now);
+    }
+
     fn save(&mut self) {
+        self.unsaved = None;
         if let (Some((path, at)), Some(track)) = (&mut self.settings.last, &self.ui.now.track)
             && *path == track.path
         {
@@ -670,12 +686,12 @@ impl App {
             }
             Act::Side => {
                 self.settings.side = self.ui.side;
-                self.unsaved = true;
+                self.keep();
             }
             Act::Sleep(minutes) => self.ui.sleeps = (minutes > 0).then(|| (minutes, Instant::now() + Duration::from_secs(minutes as u64 * 60))),
-            Act::Words => {
+            Act::Words(again) => {
                 if self.ui.now.track.is_some() {
-                    self.find_words();
+                    self.find_words(again);
                 }
             }
             Act::WordsOthers => {
@@ -686,27 +702,27 @@ impl App {
                 if let Some(track) = &self.ui.now.track {
                     lyrics::choose(track, &self.kept, &text);
                     self.ui.no_words();
-                    self.find_words();
+                    self.find_words(false);
                 }
             }
             Act::WordsShift(shift) => {
                 if let Some(track) = &self.ui.now.track {
                     let (key, ms) = (lyrics::song_key(track), (shift * 1000.0).round() as i32);
                     if ms == 0 { self.settings.shifts.remove(&key) } else { self.settings.shifts.insert(key, ms) };
-                    self.unsaved = true;
+                    self.keep();
                 }
             }
             Act::Online => {
                 self.settings.online = Some(self.ui.online);
-                self.unsaved = true;
+                self.keep();
                 if self.ui.online && self.ui.no_words() {
-                    self.find_words();
+                    self.find_words(false);
                 }
             }
             Act::Mini => self.change_window(events),
             Act::Look => {
                 self.settings.compact = Some(!self.ui.tall);
-                self.unsaved = true;
+                self.keep();
             }
             Act::Converter => self.choose_converter(),
             Act::Data => {
@@ -742,28 +758,32 @@ impl App {
                 (self.settings.volume, self.settings.muted) = (volume, false);
                 (self.ui.now.volume, self.ui.now.muted) = (volume, false);
                 self.set_volume();
+                self.keep();
             }
             Act::Mute => {
                 self.settings.muted = !self.settings.muted;
                 self.ui.now.muted = self.settings.muted;
                 self.set_volume();
+                self.keep();
             }
             Act::Sound => {
                 self.settings.sound = Some(self.ui.sound.clone());
                 self.set_sound();
-                self.unsaved = true;
+                self.keep();
             }
             Act::Shuffle => {
                 self.settings.shuffle = !self.settings.shuffle;
                 self.ui.now.shuffle = self.settings.shuffle;
                 let all = self.queue.set_shuffle(self.settings.shuffle);
                 self.does(all);
+                self.keep();
             }
             Act::Repeat => {
                 self.settings.repeat = (self.settings.repeat + 1) % 3;
                 self.ui.now.repeat = repeat(self.settings.repeat);
                 let all = self.queue.set_repeat(self.ui.now.repeat);
                 self.does(all);
+                self.keep();
             }
             Act::Folder => self.choose_folder(),
             Act::Rescan => {
@@ -804,10 +824,7 @@ impl App {
             Act::DragWindow | Act::Minimize | Act::Maximize => {
                 let Some((window, _)) = self.shown() else { return };
                 match act {
-                    Act::DragWindow => {
-                        drop(window.drag_window());
-                        self.lifted = None;
-                    }
+                    Act::DragWindow => drop(window.drag_window()),
                     Act::Minimize => window.set_minimized(true),
                     _ => window.set_maximized(!window.is_maximized()),
                 }
@@ -890,7 +907,7 @@ impl App {
             .with_inner_size(LogicalSize::new(WIDE, STRIP))
             .with_position(if self.away { PhysicalPosition::new(-9000, -9000) } else { PhysicalPosition::new(x, y) });
         if wide > 0 {
-            look = look.with_inner_size(PhysicalSize::new(wide, (STRIP as f64 * big.scale_factor()).round() as u32));
+            look = look.with_inner_size(LogicalSize::new(wide as f32, STRIP));
         }
         #[cfg(windows)]
         {
@@ -924,10 +941,12 @@ impl App {
         if self.ui.flyout.is_some() {
             let over = at.y + high as i32 - screen.position().y - screen.size().height as i32;
             if over > 0 && !self.away {
-                self.lifted.get_or_insert(at.y);
+                // It may be the second time, for something higher.
+                let from = self.lifted.filter(|l| l.1 == at.y).map_or(at.y, |l| l.0);
+                self.lifted = Some((from, at.y - over));
                 window.set_outer_position(PhysicalPosition::new(at.x, at.y - over));
             }
-        } else if let Some(y) = self.lifted.take() {
+        } else if let Some((y, _)) = self.lifted.take().filter(|l| l.1 == at.y) {
             window.set_outer_position(PhysicalPosition::new(at.x, y));
         }
     }
@@ -947,7 +966,7 @@ impl App {
             look = look.with_class_name(once::CLASS).with_undecorated_shadow(true).with_corner_preference(CornerPreference::Round).with_skip_taskbar(self.away);
         }
         if let Some((x, y, w, h)) = self.settings.window.filter(|(x, y, w, _)| is_seen(events, *x, *y, *w)) {
-            look = look.with_position(PhysicalPosition::new(x, y)).with_inner_size(PhysicalSize::new(w, h));
+            look = look.with_position(PhysicalPosition::new(x, y)).with_inner_size(LogicalSize::new(w, h));
         }
         if self.away {
             look = look.with_position(PhysicalPosition::new(-9000, -9000));
@@ -962,7 +981,11 @@ impl App {
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         #[cfg(windows)]
         if let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) {
-            ipod::listen(handle.hwnd.get(), self.ask.clone());
+            let (ask, proxy) = (self.ask.clone(), self.proxy.clone());
+            ipod::listen(handle.hwnd.get(), Box::new(move |sign| match sign {
+                Sign::Plugged => drop(ask.send(Ask::Look)),
+                Sign::Leaving => drop(proxy.send_event(Msg::Leaving)),
+            }));
             if self.with_media {
                 let proxy = self.proxy.clone();
                 self.media = Media::new(handle.hwnd.get(), move |w| drop(proxy.send_event(Msg::Wish(w))));
@@ -1085,30 +1108,38 @@ impl App {
         }
         if self.mini.is_some() {
             self.ui.size = (size.width as f32, size.height as f32);
-            self.remember_place();
+            self.moved = true;
             return self.paint(Dirty::All);
         }
         let Some((window, _)) = &self.window else { return };
         self.ui.maximized = window.is_maximized();
-        self.settings.maximized = self.ui.maximized;
+        if self.settings.maximized != self.ui.maximized {
+            self.settings.maximized = self.ui.maximized;
+            self.unsaved.get_or_insert_with(Instant::now);
+        }
         self.ui.size = (size.width as f32, size.height as f32);
-        self.remember_place();
+        self.moved = true;
         self.ui.close_menu();
         self.ui.settle();
         self.paint(Dirty::All);
     }
 
+    /// The place in the screens' pixels, but the size as it is without a scale: another screen may have another one.
+    /// Not at the very moment it moves: Windows tells only a little later that it is maximized now.
     fn remember_place(&mut self) {
-        if let Some((window, _)) = &self.mini {
-            if self.ui.flyout.is_none() && !self.away && let Ok(p) = window.outer_position() {
-                self.settings.mini = Some((p.x, p.y, window.inner_size().width));
+        let Some(window) = self.shown().map(|w| w.0.clone()) else { return };
+        let (false, Ok(p)) = (window.is_minimized().unwrap_or(false), window.outer_position()) else { return };
+        let size: LogicalSize<u32> = window.inner_size().to_logical(window.scale_factor());
+        let before = (self.settings.window, self.settings.mini);
+        if self.mini.is_none() {
+            if !window.is_maximized() {
+                self.settings.window = Some((p.x, p.y, size.width, size.height));
             }
-            return;
+        } else if self.ui.flyout.is_none() && !self.away {
+            self.settings.mini = Some((p.x, p.y, size.width));
         }
-        let Some((window, _)) = &self.window else { return };
-        if !window.is_maximized() && !window.is_minimized().unwrap_or(false) && let Ok(p) = window.outer_position() {
-            let s = window.inner_size();
-            self.settings.window = Some((p.x, p.y, s.width, s.height));
+        if before != (self.settings.window, self.settings.mini) {
+            self.keep();
         }
     }
 }
@@ -1122,7 +1153,7 @@ fn app_icon() -> Option<Icon> {
 fn is_seen(events: &ActiveEventLoop, x: i32, y: i32, w: u32) -> bool {
     events.available_monitors().any(|m| {
         let (p, s) = (m.position(), m.size());
-        x + 100 < p.x + s.width as i32 && x + w as i32 > p.x + 100 && y >= p.y - 10 && y + 60 < p.y + s.height as i32
+        x + 100 < p.x + s.width as i32 && x + (w as f64 * m.scale_factor()) as i32 > p.x + 100 && y >= p.y - 10 && y + 60 < p.y + s.height as i32
     })
 }
 
@@ -1168,6 +1199,7 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
             Msg::Found(found) => self.found(found),
+            Msg::Leaving => self.save(),
             Msg::Words(which, answer) => {
                 // Those of the song before may come late.
                 if which == self.words.load(Relaxed) {
@@ -1238,7 +1270,7 @@ impl ApplicationHandler<Msg> for App {
             WindowEvent::CloseRequested => acts.push(if self.mini.is_some() { Act::Mini } else { Act::Close }),
             WindowEvent::RedrawRequested => self.paint(Dirty::All),
             WindowEvent::Resized(_) => self.resized(),
-            WindowEvent::Moved(_) => self.remember_place(),
+            WindowEvent::Moved(_) => self.moved = true,
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.ui.set_scale(scale_factor as f32);
                 self.dirty = Dirty::All;
@@ -1278,7 +1310,7 @@ impl ApplicationHandler<Msg> for App {
                 self.dirty = Dirty::All;
                 if state == ElementState::Released {
                     self.ui.mouse_up(self.mouse, &mut acts);
-                    if std::mem::take(&mut self.unsaved) {
+                    if self.unsaved.is_some() {
                         self.save();
                     }
                 } else if let (Some(edge), Some((window, _))) = (self.edge(), self.shown()) {
@@ -1336,8 +1368,16 @@ impl ApplicationHandler<Msg> for App {
     /// All that came is dealt with: move on, paint, and say when to look again.
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         self.fit_mini();
+        if std::mem::take(&mut self.moved) {
+            self.remember_place();
+        }
         let now = Instant::now();
         let mut sleeps = self.sleep(now);
+        let mut saves = self.unsaved.map(|since| KEEP.saturating_sub(now.saturating_duration_since(since)));
+        if saves == Some(Duration::ZERO) {
+            self.save();
+            saves = None;
+        }
         let ticked = self.look_at_player();
         let (moved, mut moving) = self.ui.step(now);
         if moved > self.dirty {
@@ -1380,7 +1420,7 @@ impl ApplicationHandler<Msg> for App {
             self.paint(self.dirty);
         }
         let ticks = (seen && self.ui.now.playing).then_some(Duration::from_millis(250));
-        let wait = moving.filter(|_| seen).into_iter().chain(ticks).chain(sleeps).min();
+        let wait = moving.filter(|_| seen).into_iter().chain(ticks).chain(sleeps).chain(saves).min();
         events.set_control_flow(wait.map_or(ControlFlow::Wait, ControlFlow::wait_duration));
     }
 

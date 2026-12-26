@@ -114,7 +114,7 @@ impl Ui {
         }
         (self.stage, self.typing) = (Some(Stage::new()), false);
         self.no_words();
-        acts.push(Act::Words);
+        acts.push(Act::Words(false));
     }
 
     pub(super) fn close_stage(&mut self) {

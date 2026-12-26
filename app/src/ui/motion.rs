@@ -201,6 +201,13 @@ impl Ui {
             dirty = Dirty::All;
             again.push(FRAME);
         }
+        // It may have become shorter.
+        if self.queue_scroll.1 > 0.0 {
+            let most = self.most_queue_scroll();
+            if self.queue_scroll.1 > most {
+                (self.queue_scroll, dirty) = ((self.queue_scroll.0.min(most), most), Dirty::All);
+            }
+        }
         if self.queue_scroll.0 != self.queue_scroll.1 {
             let away = self.queue_scroll.1 - self.queue_scroll.0;
             self.queue_scroll.0 = if away.abs() < 0.5 { self.queue_scroll.1 } else { self.queue_scroll.0 + away * (1.0 - (-passed.as_secs_f32().min(0.05) * 20.0).exp()) };

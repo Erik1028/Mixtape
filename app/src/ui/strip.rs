@@ -278,6 +278,20 @@ impl Ui {
         c.round(d, 9.0 * s, DECK);
         c.outline(d, 9.0 * s, BORDER);
         self.paint_art(c);
+        // In the small window there is no other place for a message.
+        if let Some((message, since)) = self.message.as_ref().filter(|_| self.mini) {
+            let (font, k) = (self.font(12.5, Weight::Regular), self.message_shows(*since));
+            let mut lines = stage::wrap(c, font, message, l.seek.w);
+            if lines.len() > 2 {
+                let rest = lines.split_off(1).join(" ");
+                lines.push(rest);
+            }
+            let top = d.y + (d.h - lines.len() as f32 * 18.0 * s) / 2.0;
+            for (i, line) in lines.iter().enumerate() {
+                c.text(font, line, Rect::new(l.seek.x, top + i as f32 * 18.0 * s, l.seek.w, 18.0 * s), TEXT.alpha(k), Align::Left);
+            }
+            return;
+        }
         let (title, second) = match &self.now.track {
             Some(t) => (t.title.as_str(), [t.artist.as_str(), t.album.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  ·  ")),
             None => ("Nothing playing", "Pick a song to start".into()),

@@ -43,9 +43,14 @@ fn main() {
     // Without a console nobody would see why it stopped.
     let log = data.join("crash.txt");
     std::panic::set_hook(Box::new(move |why| {
+        if mixtape_player::guard::is_guarded() {
+            return;
+        }
         let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let from = std::backtrace::Backtrace::force_capture();
         settings::write(&log, format!("{when} {}\n{why}\n{from}\n", env!("CARGO_PKG_VERSION")).as_bytes());
+        // Whatever it was in the middle of: a half of a program does more harm than none.
+        std::process::abort();
     }));
     if args.iter().any(|a| ["--data-dir", "--ipod", "--away", "--media", "--render"].contains(&a.as_str())) {
         ipod::only_pretend();

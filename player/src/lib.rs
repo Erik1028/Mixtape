@@ -7,6 +7,7 @@ pub mod decode;
 mod engine;
 pub mod eq;
 mod feed;
+pub mod guard;
 pub mod level;
 pub mod output;
 mod resample;

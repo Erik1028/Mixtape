@@ -467,7 +467,7 @@ impl Ui {
         match (item.pick, menu.about) {
             (Pick::WordsAgain, _) => {
                 self.no_words();
-                acts.push(Act::Words);
+                acts.push(Act::Words(true));
             }
             (Pick::WordsOthers, _) => acts.push(Act::WordsOthers),
             (Pick::Words(i), _) => self.other_words(i, acts),

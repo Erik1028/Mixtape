@@ -64,24 +64,33 @@ impl Offer {
     }
 
     /// The other way: songs of an iPod, into this folder. `lists` are the iPod's.
-    fn home(ui: &Ui, folder: &Path, songs: Vec<Arc<Track>>, lists: &[&List]) -> Offer {
+    fn home(ipod: &Ipod, ui: &Ui, folder: &Path, mut songs: Vec<Arc<Track>>, lists: &[&List]) -> Offer {
         let (mut seen, mut here) = (HashSet::new(), ui.stand_ins());
         let known = Known::new(&ui.here.tracks);
         let (mut there, mut cannot, mut alike, mut missing) = (HashMap::new(), 0, 0, vec![]);
+        // One without a file on the iPod mustn't take the one here that stands for another.
+        songs.sort_by_key(|t| t.gone);
         for song in songs.into_iter().filter(|t| seen.insert(t.path.clone())) {
             match here(&song) {
-                _ if song.gone => cannot += 1,
                 Some(file) => drop(there.insert(song.path.clone(), file.clone())),
+                None if song.gone => cannot += 1,
                 None => {
                     alike += known.find(&song).is_some_and(|t| ui.home_of(t).is_none()) as usize;
                     missing.push(song);
                 }
             }
         }
-        let lists = lists.iter().filter_map(|l| wanted_here(ui, l, &there, &missing)).collect();
+        // Nor were those of a playlist offered, but some may be here.
+        let n = there.len();
+        for song in lists.iter().flat_map(|l| &l.songs).filter(|t| t.gone) {
+            if seen.insert(song.path.clone()) && let Some(file) = here(song) {
+                there.insert(song.path.clone(), file.clone());
+            }
+        }
+        let lists = lists.iter().filter_map(|l| wanted_here(the_same_here(ipod, ui, &known, l), l, &there, &missing)).collect();
         let bytes = missing.iter().map(|t| t.size()).sum();
         let fits = missing.is_empty() || ipod::space(folder).is_none_or(|(free, _)| free >= bytes + fetch::SPARE);
-        Offer { order: Order { songs: missing, lists }, there: there.len(), cannot, alike, bytes, fits }
+        Offer { order: Order { songs: missing, lists }, there: n, cannot, alike, bytes, fits }
     }
 
     /// There is something to do.
@@ -168,9 +177,8 @@ impl Offer {
     }
 }
 
-/// A playlist of an iPod as one of this computer. If there is one of that name, it only gets what it lacks.
-fn wanted_here(ui: &Ui, list: &List, there: &HashMap<PathBuf, Arc<Track>>, copied: &[Arc<Track>]) -> Option<Wanted> {
-    let known = ui.lists.iter().find(|l| l.name.trim() == list.name.trim());
+/// A playlist of an iPod as one of this computer. If there is one of that name, `known`, it only gets what it lacks.
+fn wanted_here(known: Option<&List>, list: &List, there: &HashMap<PathBuf, Arc<Track>>, copied: &[Arc<Track>]) -> Option<Wanted> {
     let its_own = Known::new(known.map_or(&[], |l| &l.songs));
     let copied: HashSet<&Path> = copied.iter().map(|t| t.path.as_path()).collect();
     let mut seen = HashSet::new();
@@ -206,38 +214,52 @@ fn wanted(ipod: &Ipod, ui: &Ui, known: &Known, copied: &[Arc<Track>], lists: &[&
     lists.iter().filter_map(become_one).collect()
 }
 
-/// The playlist there that this one becomes: it has the same name. If several do, here or there, it is the one that has the
-/// most in common with it, and not with another one here.
-fn the_same<'a>(ipod: &'a Ipod, ui: &Ui, known: &Known, list: &List) -> Option<&'a List> {
-    let is_named = |l: &&List| l.name.trim() == list.name.trim();
-    let there: Vec<&List> = ipod.playlists.iter().filter(|p| !p.fixed && p.pid != 0).filter(is_named).collect();
-    let here: Vec<&List> = ui.lists.iter().filter(is_named).collect();
-    if there.len() < 2 && here.len() < 2 {
-        return there.first().copied();
-    }
-    let paths = |songs: &[Arc<Track>]| songs.iter().map(|t| t.path.clone()).collect::<HashSet<_>>();
-    let theirs: Vec<_> = there.iter().map(|l| paths(&l.songs)).collect();
+type Paths = HashSet<PathBuf>;
+
+fn paths<'a>(songs: impl IntoIterator<Item = &'a Arc<Track>>) -> Paths {
+    songs.into_iter().map(|t| t.path.clone()).collect()
+}
+
+/// Playlists of one name, here and there: which of theirs belongs to our `which`. It is the one that has the most in common
+/// with it, and not with another one of ours. Of ours it is also said how many songs they have in all.
+fn partner(which: usize, ours: &[(Paths, usize)], theirs: &[Paths]) -> Option<usize> {
     let mut pairs = vec![];
-    for (h, l) in here.iter().enumerate() {
-        let ours: HashSet<_> = l.songs.iter().filter_map(|t| known.find(t)).map(|t| t.path.clone()).collect();
-        for (t, theirs) in theirs.iter().enumerate() {
-            let both = ours.intersection(theirs).count();
-            pairs.push((2_000 * both / (l.songs.len() + theirs.len()).max(1), h, t));
-        }
+    for (o, (songs, all)) in ours.iter().enumerate() {
+        pairs.extend(theirs.iter().enumerate().map(|(t, theirs)| (2_000 * songs.intersection(theirs).count() / (all + theirs.len()).max(1), o, t)));
     }
-    pairs.sort_by_key(|(alike, h, t)| (std::cmp::Reverse(*alike), *h, *t));
+    pairs.sort_by_key(|(alike, o, t)| (std::cmp::Reverse(*alike), *o, *t));
     let (mut took, mut taken) = (HashSet::new(), HashSet::new());
-    for (alike, h, t) in pairs {
-        // With nothing in common it is another list, unless it is the only one of that name here.
-        if (alike > 0 || here.len() == 1) && !took.contains(&h) && !taken.contains(&t) {
-            if here[h].key() == list.key() {
-                return Some(there[t]);
+    for (alike, o, t) in pairs {
+        // With nothing in common it is another list, unless it is our only one of that name.
+        if (alike > 0 || ours.len() == 1) && !took.contains(&o) && !taken.contains(&t) {
+            if o == which {
+                return Some(t);
             }
-            took.insert(h);
+            took.insert(o);
             taken.insert(t);
         }
     }
     None
+}
+
+/// The playlist here that gets the songs of this one of the iPod.
+fn the_same_here<'a>(ipod: &Ipod, ui: &'a Ui, ours: &Known, list: &List) -> Option<&'a List> {
+    let is_named = |l: &&List| l.name.trim() == list.name.trim();
+    let here: Vec<&List> = ui.lists.iter().filter(is_named).collect();
+    let there: Vec<&List> = ipod.playlists.iter().filter(is_named).collect();
+    let songs: Vec<_> = there.iter().map(|l| (paths(l.songs.iter().filter_map(|t| ours.find(t))), l.songs.len())).collect();
+    let which = there.iter().position(|l| l.key() == list.key())?;
+    partner(which, &songs, &here.iter().map(|l| paths(&l.songs)).collect::<Vec<_>>()).map(|i| here[i])
+}
+
+/// The playlist there that this one becomes: it has the same name.
+fn the_same<'a>(ipod: &'a Ipod, ui: &Ui, known: &Known, list: &List) -> Option<&'a List> {
+    let is_named = |l: &&List| l.name.trim() == list.name.trim();
+    let there: Vec<&List> = ipod.playlists.iter().filter(|p| !p.fixed && p.pid != 0).filter(is_named).collect();
+    let here: Vec<&List> = ui.lists.iter().filter(is_named).collect();
+    let songs: Vec<_> = here.iter().map(|l| (paths(l.songs.iter().filter_map(|t| known.find(t))), l.songs.len())).collect();
+    let which = here.iter().position(|l| l.key() == list.key())?;
+    partner(which, &songs, &there.iter().map(|l| paths(&l.songs)).collect::<Vec<_>>()).map(|i| there[i])
 }
 
 impl Ui {
@@ -274,17 +296,22 @@ impl Ui {
             () if self.folders.is_empty() => "Choose your music folder first, at the bottom left: the songs go into it".into(),
             () if self.ipods.iter().any(|(i, _)| folder.starts_with(&i.root)) => "The music folder is on an iPod. Choose one of this computer first".into(),
             () if !folder.is_dir() => format!("The music folder isn't there now: {}", folder.display()),
+            // Until then many a song would seem to be missing here.
+            () if self.scanning.is_some() => "Your music folder is still being read: try again when that is done".into(),
             () => return Some(folder),
         };
         self.say(why);
         None
     }
 
-    /// Which file of this computer stands for a song of an iPod. Each one only for one song; and none that is on an iPod
-    /// itself.
+    /// Which file of this computer stands for a song of an iPod. Each one only for one song, unless the iPod has the very same
+    /// twice; and none that is on an iPod itself.
     pub(super) fn stand_ins<'a>(&'a self) -> impl FnMut(&Track) -> Option<&'a Arc<Track>> + 'a {
-        let (known, mut taken) = (Known::new(&self.here.tracks), HashSet::new());
-        move |song| known.files(song).find(|f| self.home_of(f).is_none() && taken.insert(&f.path))
+        let (known, mut taken) = (Known::new(&self.here.tracks), HashMap::new());
+        move |song| {
+            let all = (song.title.clone(), song.artist.clone(), song.album.clone(), song.place, song.size(), song.seconds.to_bits());
+            known.files(song).find(|f| self.home_of(f).is_none() && *taken.entry(&f.path).or_insert_with(|| all.clone()) == all)
+        }
     }
 
     /// These songs of this computer to the iPod, or those of the iPod into a folder; or a playlist of there, by its key.
@@ -296,7 +323,7 @@ impl Ui {
 
     fn offer_with(&self, ipod: &Ipod, home: Option<&Path>, songs: Vec<Arc<Track>>, lists: &[&List]) -> Offer {
         match home {
-            Some(folder) => Offer::home(self, folder, songs, lists),
+            Some(folder) => Offer::home(ipod, self, folder, songs, lists),
             None => Offer::new(ipod, self, songs, lists),
         }
     }

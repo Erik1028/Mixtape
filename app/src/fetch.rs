@@ -11,6 +11,7 @@ use lofty::probe::Probe;
 use lofty::tag::items::Timestamp;
 use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
 use mixtape_player::decode::same_sound;
+use mixtape_player::guard::guarded;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -71,7 +72,15 @@ fn one(song: &Track, folder: &Path, [part, told]: &[Temp; 2], go_on: &dyn Fn() -
     take(&song.path, &part.0, go_on)?;
     let ending = song.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let (names, is_told) = tell_it(song, &ending, &part.0, &told.0);
-    put(if is_told { &told.0 } else { &part.0 }, folder, &names, &ending).map_err(write_error)
+    let (file, is_new) = put(if is_told { &told.0 } else { &part.0 }, folder, &names, &ending).map_err(write_error)?;
+    Ok((as_written(&file, folder), is_new))
+}
+
+/// A path as the disk has it. Big letters and small ones are the same to Windows, but not to a playlist here, which finds
+/// its songs by the paths that reading the folder gives.
+fn as_written(file: &Path, folder: &Path) -> PathBuf {
+    let rest = || Some(std::fs::canonicalize(file).ok()?.strip_prefix(std::fs::canonicalize(folder).ok()?).ok()?.to_path_buf());
+    rest().map_or_else(|| file.into(), |rest| folder.join(rest))
 }
 
 /// Copy a file as it is.
@@ -123,7 +132,7 @@ fn tell_it(song: &Track, ending: &str, part: &Path, told: &Path) -> (Names, bool
     let file = FileType::from_ext(ending).and_then(|kind| {
         let file = File::open(part).ok()?;
         // By what is in it, if that can be told.
-        Probe::new(std::io::BufReader::new(file)).set_file_type(kind).options(ParseOptions::new()).guess_file_type().ok()?.read().ok()
+        guarded(|| Probe::new(std::io::BufReader::new(file)).set_file_type(kind).options(ParseOptions::new()).guess_file_type().ok()?.read().ok()).flatten()
     });
     let kind = file.as_ref().map(|f| f.primary_tag_type());
     let tag = file.as_ref().and_then(|f| f.primary_tag().or(f.first_tag()));
@@ -190,7 +199,7 @@ fn tell_it(song: &Track, ending: &str, part: &Path, told: &Path) -> (Names, bool
     // Whatever another program does with a new file, it is soon done with it.
     let is_good = (0..4).any(|i| {
         std::thread::sleep(Duration::from_millis(i * 100));
-        write().unwrap_or(false)
+        guarded(write).flatten().unwrap_or(false)
     });
     (names, is_good)
 }
@@ -364,6 +373,12 @@ mod tests {
         assert!(same_sound(&one.path, &songs[0].path).unwrap() && !same_sound(&one.path, &songs[2].path).unwrap());
         let again = fetch(&root, &music, &songs[..4], &|| true, &|_| {});
         assert_eq!((again.copied, again.there, under(&music).len()), (0, 4, 4));
+
+        // Another list writes the names in another way; the folders stay as they are.
+        let big = song(on_it.join("DDDD.wav"), "TWO", "x", "UNKNOWN ALBUM", more(5, 1, ""));
+        let made = fetch(&root, &music, std::slice::from_ref(&big), &|| true, &|_| {}).made;
+        assert_eq!(made[&big.path].strip_prefix(&music).unwrap(), Path::new("X/Unknown Album/05 TWO.wav"));
+        std::fs::remove_file(&made[&big.path]).unwrap();
 
         // A song that says all the same itself is copied to the last bit.
         let same = song(one.path.clone(), &one.title, &one.artist, &one.album, more(3, 1, "Omega"));

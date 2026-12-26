@@ -150,7 +150,8 @@ pub enum Act {
     /// Pause in so many minutes, or never.
     Sleep(u32),
     /// The words of the song that plays are to be seen: look for them. Or for others, or these are the ones.
-    Words,
+    /// Look for the words of the song that plays; or once more, by the menu.
+    Words(bool),
     WordsOthers,
     WordsChoose(String),
     /// They come so many seconds later than they say.
@@ -571,6 +572,7 @@ impl Ui {
             }
         };
         self.ipods = ipods.into_iter().map(shelf).collect();
+        self.thumbs.borrow_mut().look_again();
         self.leaving = None;
         self.check_dialog();
         self.hover = Hit::None;

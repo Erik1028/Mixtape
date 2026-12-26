@@ -31,9 +31,13 @@ pub(super) struct Thumbs {
     until: Option<Instant>,
 }
 
-/// Songs of one album have one picture; without an album each has its own.
+/// Songs of one album have one picture; without an album each has its own. An iPod may have none where this computer has one.
 fn key(song: &Track) -> String {
-    if song.album.is_empty() { song.path.to_string_lossy().into_owned() } else { album_key(song) }
+    let path = song.path.to_string_lossy();
+    if song.album.is_empty() {
+        return path.into_owned();
+    }
+    path.find("iPod_Control").map_or(String::new(), |i| path[..i].into()) + &album_key(song)
 }
 
 impl Thumbs {
@@ -104,5 +108,23 @@ impl Ui {
             c.image_inside(picture, r.x, r.y, shows);
         }
         shows > 0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ipod_may_have_none_where_this_computer_has_one() {
+        let of = |path: &str, album: &str| {
+            let mut t = Track::named("a", "Verges", album);
+            t.path = path.into();
+            key(&t)
+        };
+        let (here, there) = (of("Z:/Music/a.mp3", "Drive"), of("X:/iPod_Control/Music/F00/A.mp3", "Drive"));
+        assert_ne!(here, there);
+        assert_eq!((of("Y:/b.mp3", "Drive"), of("X:/iPod_Control/Music/F07/B.mp3", "Drive")), (here, there));
+        assert_ne!(of("Z:/a.mp3", ""), of("Z:/b.mp3", ""));
     }
 }

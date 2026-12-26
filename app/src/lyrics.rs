@@ -5,6 +5,7 @@
 use crate::library::Track;
 use lofty::file::TaggedFileExt;
 use lofty::tag::ItemKey;
+use mixtape_player::guard::guarded;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -72,8 +73,8 @@ fn hash(s: &str) -> String {
     Sha256::digest(s.as_bytes()).iter().take(10).map(|b| format!("{b:02x}")).collect()
 }
 
-/// Takes its time. `wanted` is asked once more before the internet is.
-pub fn find(song: &Track, kept: &Kept, online: bool, wanted: &dyn Fn() -> bool) -> Answer {
+/// Takes its time. `again`: ask the internet even if it had nothing lately. `wanted` is asked once more before that.
+pub fn find(song: &Track, kept: &Kept, online: bool, again: bool, wanted: &dyn Fn() -> bool) -> Answer {
     let file = name(song) + ".lrc";
     let is_chosen = |folder: &Path| folder.join(format!("{file}.chosen")).exists();
     let folders = || [Some(&kept.here), kept.other.as_ref()].into_iter().flatten();
@@ -88,7 +89,7 @@ pub fn find(song: &Track, kept: &Kept, online: bool, wanted: &dyn Fn() -> bool) 
         let Some(text) = read(&folder.join(&file)) else { continue };
         if let Some(when) = text.strip_prefix("#none") {
             let when = Duration::from_secs(when.trim().parse().unwrap_or(0));
-            nothing |= SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().saturating_sub(when) < BELIEVED;
+            nothing |= !again && SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().saturating_sub(when) < BELIEVED;
         } else if let Some(sheet) = parse(&text, song.seconds) {
             return Answer::Found(sheet);
         }
@@ -183,7 +184,7 @@ fn read(file: &Path) -> Option<String> {
 }
 
 fn inside(song: &Path) -> Option<String> {
-    let file = lofty::read_from_path(song).ok()?;
+    let file = guarded(|| lofty::read_from_path(song).ok()).flatten()?;
     let words = |key: ItemKey| file.tags().iter().find_map(|t| t.get_string(key)).filter(|t| !t.trim().is_empty()).map(str::to_owned);
     words(ItemKey::Lyrics).or_else(|| words(ItemKey::UnsyncLyrics))
 }
@@ -341,7 +342,7 @@ mod tests {
         song.seconds = 200.0;
         song.path = folder.join("song.mp3");
         let never = || panic!("the internet is not to be asked");
-        let find = |kept: &Kept| match super::find(&song, kept, false, &never) {
+        let find = |kept: &Kept| match super::find(&song, kept, false, false, &never) {
             Answer::Found(s) => s.lines[0].text.clone(),
             other => format!("{other:?}"),
         };
@@ -353,6 +354,7 @@ mod tests {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
         keep(&kept.here, &(name(&song) + ".lrc"), &format!("#none {now}"));
         assert_eq!(find(&kept), "Nothing");
+        assert_eq!(super::find(&song, &kept, false, true, &never), Answer::NotAsked);
         keep(kept.other.as_ref().unwrap(), &(name(&song) + ".lrc"), "[00:01.00]the other's");
         assert_eq!(find(&kept), "the other's");
         std::fs::write(folder.join("song.lrc"), [0xff, 0xfe, b'b', 0, b'e', 0, b's', 0, 0x51, 0x01]).unwrap();
@@ -371,13 +373,13 @@ mod tests {
         let mut song = Track::named("Bohemian Rhapsody", "Queen", "A Night at the Opera");
         song.seconds = 355.0;
         song.path = folder.join("nowhere.mp3");
-        let Answer::Found(sheet) = find(&song, &kept, true, &|| true) else { panic!("not found") };
+        let Answer::Found(sheet) = find(&song, &kept, true, false, &|| true) else { panic!("not found") };
         assert!(sheet.timed && sheet.lines.len() > 30);
-        assert!(matches!(find(&song, &kept, false, &|| true), Answer::Found(s) if s == sheet));
+        assert!(matches!(find(&song, &kept, false, false, &|| true), Answer::Found(s) if s == sheet));
         let others = others(&song).unwrap();
         assert!(!others.is_empty() && others[0].timed && (others[0].seconds - 355.0).abs() < 10.0);
         song.title = "No song has this name 8461".into();
-        assert_eq!(find(&song, &kept, true, &|| true), Answer::Nothing);
+        assert_eq!(find(&song, &kept, true, false, &|| true), Answer::Nothing);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -160,6 +160,45 @@ fn a_playlist_that_is_there_already() {
     assert!(order(&mut ui, false).is_none() && ui.question.is_some());
 }
 
+#[test]
+fn songs_without_a_file_and_playlists_of_one_name() {
+    let file = std::env::current_exe().unwrap();
+    // "a" is twice on the iPod: the first one's file is missing. "p5" has none either, but it is here.
+    let mut ui = ui(|ipod| {
+        let mut a = Track::clone(&ipod.songs[0]);
+        (a.seconds, a.path) = (a.seconds + 1.0, "X:/iPod_Control/Music/F00/9.mp3".into());
+        ipod.songs.push(Arc::new(a));
+        [0, 5].into_iter().for_each(|i| Arc::make_mut(&mut ipod.songs[i]).gone = true);
+        let of = |all: &[usize]| all.iter().map(|i| ipod.songs[*i].clone()).collect::<Vec<_>>();
+        ipod.playlists = vec![list(7, "Mix", of(&[6, 1])), list(8, "Mix", of(&[5, 3])), list(9, "Mix", of(&[4]))];
+    });
+    let ipod = ui.ipods[0].0.clone();
+    let here = |i: usize, path: PathBuf| {
+        let mut t = Track::clone(&ipod.songs[i]);
+        (t.path, t.more, t.gone) = (path, None, false);
+        Arc::new(t)
+    };
+    // One file written in two ways, as two.
+    let ours = [here(6, file.clone()), here(5, std::fs::canonicalize(&file).unwrap())];
+    ui.set_tracks(ours.to_vec());
+    let folder = std::env::temp_dir();
+    let all = |ui: &Ui| ui.offer_with(&ipod, Some(&folder), ipod.songs.clone(), &ipod.playlists.iter().collect::<Vec<_>>());
+    let lists = |o: &Offer| o.order.lists.iter().map(|l| (l.known, pieces(l))).collect::<Vec<_>>();
+    // Three that are new to this computer, and nothing of one goes into another.
+    let offer = all(&ui);
+    assert_eq!((offer.there, offer.cannot, offer.order.songs.len()), (2, 1, 4));
+    assert_eq!(lists(&offer), [(None, "a +1".into()), (None, "p5 +3".into()), (None, "+4".into())]);
+    // Two of them are here now: each gets what it lacks itself.
+    ui.set_lists(vec![list(1, "Mix", vec![ours[1].clone()]), list(2, "Mix", vec![ours[0].clone()])]);
+    assert_eq!(lists(&all(&ui)), [(Some(2), "+1".into()), (Some(1), "+3".into()), (None, "+4".into())]);
+    // One playlist alone: its songs that have no file on the iPod weren't offered, but this one is here.
+    let one = ui.offer(&ipod, Some(&folder), vec![ipod.songs[3].clone()], Some(&ipod.playlists[1].key()));
+    assert_eq!((one.there, one.cannot, lists(&one)), (0, 0, vec![(Some(1), "+3".into())]));
+    ui.set_lists(vec![]);
+    let one = ui.offer(&ipod, Some(&folder), vec![ipod.songs[3].clone()], Some(&ipod.playlists[1].key()));
+    assert_eq!(lists(&one), [(None, "p5 +3".into())]);
+}
+
 /// The same way back.
 fn back(ui: &mut Ui, one: bool) -> Option<(PathBuf, Order)> {
     let mut acts = vec![];
@@ -198,6 +237,9 @@ fn songs_of_the_ipod_come_here() {
     ui.changing = vec!["X:/".into()];
     assert!(!press(&mut ui));
     ui.changing.clear();
+    ui.scanning = Some((3, 9));
+    assert!(!press(&mut ui) && ui.message.as_ref().unwrap().0.contains("still being read"));
+    ui.scanning = None;
 
     // One is here, one has no file there, of two there is something alike.
     assert!(press(&mut ui));

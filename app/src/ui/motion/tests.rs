@@ -112,7 +112,7 @@ fn the_words_go_with_the_song() {
     ui.now.track = Some(ui.here.tracks[0].clone());
     (ui.now.playing, ui.now.seconds) = (true, 100.0);
     let button = middle(ui.strip().tool(Hit::Lyrics));
-    assert!(matches!(click(&mut ui, button)[..], [Act::Words]) && ui.has_stage());
+    assert!(matches!(click(&mut ui, button)[..], [Act::Words(false)]) && ui.has_stage());
     wait(&mut ui, 400);
     let text: String = (0..20).map(|i| format!("[00:{:02}.00]Line {i}\n", i * 3)).collect();
     ui.set_words(Answer::Found(parse(&text, 100.0).unwrap()), 0.5);
@@ -161,6 +161,26 @@ fn the_words_go_with_the_song() {
     ui.set_words(Answer::Nothing, 0.0);
     assert!(ui.no_words());
     paint(&mut ui);
+}
+
+#[test]
+fn the_queue_changes_while_somebody_looks_at_it() {
+    let mut ui = ui();
+    let songs = ui.here.tracks.clone();
+    (ui.now.track, ui.side) = (Some(songs[0].clone()), true);
+    ui.set_queue(songs[1..5].to_vec(), songs[5..35].to_vec(), &songs[40..42]);
+    ui.scroll_queue(99.0);
+    wait(&mut ui, 1000);
+    assert!(ui.queue_scroll.0 > 500.0 && ui.queue_scroll.0 == ui.queue_scroll.1);
+    // One of those that wait is held while the first one begins; and then while it begins itself.
+    ui.drag = Some(crate::ui::queue::Drag { from: 2, start: 0.0, y: 0.0, moves: true });
+    ui.set_queue(songs[2..5].to_vec(), songs[5..35].to_vec(), &[]);
+    assert_eq!(ui.drag.as_ref().map(|d| d.from), Some(1));
+    ui.set_queue(songs[4..5].to_vec(), songs[5..7].to_vec(), &[]);
+    assert!(ui.drag.is_none());
+    // It isn't empty because it has become short.
+    wait(&mut ui, 10);
+    assert_eq!(ui.queue_scroll, (0.0, 0.0));
 }
 
 #[test]
@@ -273,7 +293,7 @@ fn whatever_is_done() {
             14 => ui.mouse_right(p),
             15 if any(3) == 0 => ui.typed(["s", "1", "ő", "qq"][any(4)]),
             16 => {
-                ui.now.track = Some(songs[any(60)].clone()).filter(|_| any(9) > 0);
+                ui.now.track = (any(9) > 0).then_some(songs[any(60)].clone());
                 (ui.now.playing, ui.now.seconds, ui.now.at) = (any(3) > 0, 100.0, any(100) as f64);
                 (ui.waiting, ui.coming, ui.heard) = (songs[..any(5)].to_vec(), songs[5..5 + any(30)].to_vec(), songs[40..40 + any(9)].to_vec());
             }
@@ -281,7 +301,7 @@ fn whatever_is_done() {
             18 if any(4) == 0 => match any(4) {
                 0 => ui.set_ipods([vec![], vec![ipod("Y", 30)], vec![ipod("Y", 12), ipod("X", 3)]][any(3)].clone()),
                 1 => ui.set_tracks(songs[..any(61)].to_vec()),
-                2 => ui.copying = Some(Progress { to: None, root: "Y:/".into(), done: 1, of: 3, title: "s".into(), stopping: false }).filter(|_| any(2) == 0),
+                2 => ui.copying = (any(2) == 0).then_some(Progress { to: None, root: "Y:/".into(), done: 1, of: 3, title: "s".into(), stopping: false }),
                 _ if !ui.mini => {
                     ui.size = big[any(4)];
                     ui.settle();

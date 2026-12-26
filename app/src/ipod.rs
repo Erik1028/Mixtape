@@ -22,7 +22,7 @@ use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetErro
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME, IOCTL_STORAGE_EJECT_MEDIA, IOCTL_STORAGE_MEDIA_REMOVAL};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::WM_DEVICECHANGE;
+use windows::Win32::UI::WindowsAndMessaging::{WM_DEVICECHANGE, WM_QUERYENDSESSION};
 use windows::core::HSTRING;
 
 #[derive(Clone, Default)]
@@ -94,7 +94,8 @@ impl<'a> Known<'a> {
     pub fn files<'b>(&'b self, song: &'b Track) -> impl Iterator<Item = &'a Arc<Track>> + 'b {
         let all = self.0.get(&library::fold(&song.title)).into_iter().flatten().copied();
         let is_named = !(song.artist.trim().is_empty() && song.album.trim().is_empty());
-        all.filter(move |t| is_named && first_artist(song) == first_artist(t) && library::fold(&song.album) == library::fold(&t.album) && one_number(song, t) && (t.seconds - song.seconds).abs() < 3.0 && t.path.is_file())
+        let one_disc = |a: u32, b: u32| a / 1000 == b / 1000 || a < 1000 || b < 1000;
+        all.filter(move |t| is_named && one_disc(song.place, t.place) && first_artist(song) == first_artist(t) && library::fold(&song.album) == library::fold(&t.album) && one_number(song, t) && (t.seconds - song.seconds).abs() < 3.0 && t.path.is_file())
     }
 
     /// The same song: if there are several, one that can be played, and the one that is most like it.
@@ -429,20 +430,30 @@ fn read_files(ipod: &Ipod, data: PathBuf, tell: Sender<Ask>) {
     });
 }
 
-/// Windows tells every window that something was plugged in or out; the thread is to hear of it.
-pub fn listen(window: isize, ask: Sender<Ask>) {
-    unsafe extern "system" fn heard(window: HWND, message: u32, w: WPARAM, l: LPARAM, _: usize, ask: usize) -> LRESULT {
-        // Came, went, or "something is different".
-        if message == WM_DEVICECHANGE && matches!(w.0, 0x8000 | 0x8004 | 0x0007) {
-            // SAFETY: made below, and never freed.
-            let _ = unsafe { &*(ask as *const Sender<Ask>) }.send(Ask::Look);
-        }
+/// What Windows tells every window.
+pub enum Sign {
+    /// Something was plugged in or out.
+    Plugged,
+    /// Windows is about to end, or the user leaves; nobody is asked once more.
+    Leaving,
+}
+
+pub fn listen(window: isize, tell: Box<dyn Fn(Sign)>) {
+    unsafe extern "system" fn heard(window: HWND, message: u32, w: WPARAM, l: LPARAM, _: usize, tell: usize) -> LRESULT {
+        let sign = match message {
+            // Came, went, or "something is different".
+            WM_DEVICECHANGE if matches!(w.0, 0x8000 | 0x8004 | 0x0007) => Some(Sign::Plugged),
+            WM_QUERYENDSESSION => Some(Sign::Leaving),
+            _ => None,
+        };
+        // SAFETY: made below, and never freed.
+        sign.into_iter().for_each(unsafe { &*(tell as *const Box<dyn Fn(Sign)>) });
         // SAFETY: what came is passed on as it is.
         unsafe { DefSubclassProc(window, message, w, l) }
     }
-    let ask = Box::into_raw(Box::new(ask));
-    // SAFETY: a window of this thread; the sender lives as long as the program.
-    let _ = unsafe { SetWindowSubclass(HWND(window as *mut _), Some(heard), 1, ask as usize) };
+    let tell = Box::into_raw(Box::new(tell));
+    // SAFETY: a window of this thread; what it calls lives as long as the program.
+    let _ = unsafe { SetWindowSubclass(HWND(window as *mut _), Some(heard), 1, tell as usize) };
 }
 
 #[cfg(test)]
@@ -487,7 +498,7 @@ pub mod tests {
         let both = [me(song("A", "X", 61.0, 1009)), me(song("A", "X", 62.5, 1003))];
         assert_eq!(Known::new(&both).find(&one()).unwrap().place, 1003);
         let files = |here: Track, there: Track| Known::new(&[me(here)]).files(&there).count();
-        assert_eq!([song("a", "x", 61.0, 3), song("A", "X", 61.0, 0), song("A", "X", 61.0, 1009), song("A", "X (Live)", 61.0, 1003), song("A", "X", 75.0, 1003)].map(|t| files(one(), t)), [1, 1, 0, 0, 0]);
+        assert_eq!([song("a", "x", 61.0, 3), song("A", "X", 61.0, 0), song("A", "X", 61.0, 1009), song("A", "X (Live)", 61.0, 1003), song("A", "X", 75.0, 1003), song("A", "X", 61.0, 2003)].map(|t| files(one(), t)), [1, 1, 0, 0, 0, 0]);
         // Without any names it is the length alone; and no name isn't a name that they share.
         assert!(is_same(song("", "", 60.0, 0), song("", "", 61.0, 0)) && !is_same(song("", "", 60.0, 0), song("", "", 75.0, 0)) && !is_same(song("", "X", 60.0, 0), song("", "Y", 60.0, 0)));
     }

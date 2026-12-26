@@ -75,15 +75,18 @@ fn songs_are_deleted_from_the_ipod_after_a_question() {
         let note = if stays { "From the iPod; it stays on this computer." } else { "It wasn't found on this computer: it will be gone for good." };
         assert_eq!(asked(&ui), ("Delete “Exit”?".into(), note.into(), !stays));
     }
-    // One file here can't stand for two songs there; nor one that is on the iPod itself.
-    let twice = |ui: &mut Ui| {
+    // One file here can't stand for two songs there, unless they are the very same; nor one that is on the iPod itself.
+    let twice = |ui: &mut Ui, longer: f64| {
         let exit = if let Rows::Songs(s) = &ui.rows { s.iter().find(|t| t.title == "Exit").unwrap().clone() } else { panic!() };
-        ui.ask_delete_songs(vec![exit.clone(), exit]);
+        let mut other = Track::clone(&exit);
+        other.seconds += longer;
+        ui.ask_delete_songs(vec![exit, Arc::new(other)]);
         asked(ui)
     };
-    assert_eq!(twice(&mut ui), ("Delete 2 songs?".into(), "One wasn't found on this computer: it will be gone for good.".into(), true));
+    assert_eq!(twice(&mut ui, 0.0).1, "From the iPod; they stay on this computer.");
+    assert_eq!(twice(&mut ui, 1.0), ("Delete 2 songs?".into(), "One wasn't found on this computer: it will be gone for good.".into(), true));
     ui.here = Shelf::new(vec![here(length, &file), here(length, &std::fs::canonicalize(&file).unwrap())]);
-    assert_eq!(twice(&mut ui).1, "From the iPod; they stay on this computer.");
+    assert_eq!(twice(&mut ui, 1.0).1, "From the iPod; they stay on this computer.");
     ui.dialog = None;
     paint(&mut ui);
     assert!(press(&mut ui, &[Key::Escape]).is_empty() && ui.dialog.is_none());

@@ -53,6 +53,28 @@ fn what_opens_makes_it_higher() {
 }
 
 #[test]
+fn a_message_takes_the_place_of_the_title() {
+    let mut ui = ui(WIDTHS.0, 1.0);
+    let (w, h) = ui.size;
+    let mut text = crate::text::Text::new();
+    let mut look = |ui: &mut Ui| {
+        let mut pixels = vec![0u8; (w * h * 4.0) as usize];
+        ui.paint_strip(&mut Canvas::new(&mut pixels, w as u32, h as u32, &mut text).unwrap());
+        pixels
+    };
+    let before = look(&mut ui);
+    for message in ["Short", "The iPod was disconnected: 12 of 200 songs were copied, and the playlists “Haza” and “Party” aren't there yet"] {
+        ui.say(message.into());
+        let mut now = ui.motion.clock;
+        let mut wait = |ui: &mut Ui, ms: u64| (0..ms / 10).for_each(|_| { now += Duration::from_millis(10); ui.step(now); });
+        wait(&mut ui, 600);
+        assert!(look(&mut ui) != before);
+        wait(&mut ui, 7000);
+        assert!(ui.message.is_none() && look(&mut ui) == before);
+    }
+}
+
+#[test]
 fn the_ways_back_and_the_keys() {
     let mut ui = ui(WIDE, 1.0);
     let t = ui.strip();
