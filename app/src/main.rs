@@ -5,6 +5,7 @@ mod app;
 mod cover;
 mod draw;
 mod library;
+mod media;
 mod once;
 mod queue;
 mod settings;
@@ -17,6 +18,7 @@ use std::path::PathBuf;
 /// `--data-dir <folder>`  settings and library somewhere else, and nothing taken from the other Mixtape
 /// `--folder <folder>`    the music folder, for this time
 /// `--away`               the window far from all screens and without the keyboard, for tests
+/// `--media`              with `--away`: Windows' media buttons all the same
 /// `--render <file.png> <width> <height> <scale> <page>`  a picture of the window instead of the window
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,5 +46,5 @@ fn main() {
     // Two of them would play over each other.
     let away = args.iter().any(|a| a == "--away");
     let Some(_only) = once::Only::new(&data, !away) else { return };
-    app::run(settings, data, away);
+    app::run(settings, data, away, !away || args.iter().any(|a| a == "--media"));
 }

@@ -2,6 +2,7 @@
 //!
 //!     try files <the same sound as .wav> <files...>   decodes them and compares: length, place, place after a jump
 //!     try output <file> <seconds>                      plays it, muted, on the real sound output
+//!     try levels <files...>                            how loud they are; compare with ffmpeg -af ebur128
 
 use mixtape_player::decode::Source;
 use mixtape_player::output::Speakers;
@@ -72,7 +73,7 @@ fn main() -> Result<(), String> {
         }
         ["output", file, seconds] => {
             let start = Instant::now();
-            let player = Player::new(Speakers::default(), move |e| println!("{:7.3} {e:?}", start.elapsed().as_secs_f64()));
+            let player = Player::new(Speakers::default(), None, move |e| println!("{:7.3} {e:?}", start.elapsed().as_secs_f64()));
             player.set_volume(0.0);
             player.start(Song { id: 1, path: file.into() }, 0.0, true);
             let seconds: f64 = seconds.parse().map_err(|_| "seconds?")?;
@@ -82,7 +83,18 @@ fn main() -> Result<(), String> {
                 println!("{:7.3} at {:7.3} playing {}", start.elapsed().as_secs_f64(), p.at, p.playing);
             }
         }
-        _ => return Err("files <wav> <files...> | output <file> <seconds>".into()),
+        ["levels", files @ ..] => {
+            let levels = mixtape_player::level::Levels::new(None);
+            for file in files {
+                let start = Instant::now();
+                let gain = levels.gain(Path::new(file));
+                println!("  at a glance: gain {gain:.2}, {:?}", start.elapsed());
+                let start = Instant::now();
+                let level = mixtape_player::level::measure(Path::new(file));
+                println!("{:<14} {level:?} gain {:.2}, {:?}", Path::new(file).file_name().unwrap().to_string_lossy(), level.map_or(1.0, |l| l.gain()), start.elapsed());
+            }
+        }
+        _ => return Err("files <wav> <files...> | output <file> <seconds> | levels <files...>".into()),
     }
     Ok(())
 }

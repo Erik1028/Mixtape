@@ -1,6 +1,7 @@
 //! What the sound card takes its samples from. This side runs on the sound card's own thread: it never waits, never
 //! allocates, and every change of loudness is a short ramp, so that nothing clicks.
 
+use crate::eq::{BANDS, Eq, Limiter};
 use rtrb::Consumer;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -16,6 +17,8 @@ pub struct Ring {
 pub struct Controls {
     pub playing: AtomicBool,
     volume: AtomicU32,
+    /// The equalizer, in dB; all 0 when it is off.
+    eq: [AtomicU32; BANDS],
     /// Another ring to go on with: after a jump, or another song.
     next: Mutex<Option<Ring>>,
     has_next: AtomicBool,
@@ -28,6 +31,10 @@ pub struct Controls {
 impl Controls {
     pub fn set_volume(&self, volume: f32) {
         self.volume.store(volume.clamp(0.0, 1.0).to_bits(), Relaxed);
+    }
+
+    pub fn set_eq(&self, db: [f32; BANDS]) {
+        self.eq.iter().zip(db).for_each(|(to, db)| to.store(db.clamp(-crate::eq::MOST, crate::eq::MOST).to_bits(), Relaxed));
     }
 
     pub fn go_on_with(&self, ring: Ring) {
@@ -50,13 +57,15 @@ pub struct Feed {
     gain: f32,
     /// 1 normally; goes to 0 before the ring is exchanged and back after.
     edge: f32,
+    eq: Eq,
+    limiter: Limiter,
     /// The ring before this one, until there is a safe moment to free it.
     old: Option<Ring>,
 }
 
 impl Feed {
     pub fn new(controls: Arc<Controls>) -> Feed {
-        Feed { controls, ring: None, gain: 0.0, edge: 0.0, old: None }
+        Feed { controls, ring: None, gain: 0.0, edge: 0.0, eq: Eq::new(), limiter: Limiter::new(), old: None }
     }
 
     /// A new output begins from silence.
@@ -77,6 +86,8 @@ impl Feed {
         let volume = if playing { f32::from_bits(self.controls.volume.load(Relaxed)) } else { 0.0 };
         let step = 1.0 / (rate as f32 * 0.012); // all the way in 12 ms
         let edge_step = 1.0 / (rate as f32 * 0.005);
+        let eq: [f32; BANDS] = std::array::from_fn(|i| f32::from_bits(self.controls.eq[i].load(Relaxed)));
+        self.eq.at_rate(rate);
         let mut played = 0;
         for frame in out.chunks_mut(channels) {
             let swap = self.controls.has_next.load(Relaxed);
@@ -89,15 +100,16 @@ impl Feed {
             let sample = if playing || self.gain > 0.0 {
                 let sample = self.ring.as_mut().and_then(|r| r.samples.pop().ok());
                 played += sample.is_some() as u64;
-                sample.unwrap_or_default()
+                self.eq.pass(sample.unwrap_or_default(), &eq)
             } else {
                 [0.0; 2]
             };
             frame.fill(0.0);
             let gain = self.gain * self.edge;
+            let sample = self.limiter.pass(sample.map(|s| s * gain), rate);
             match frame {
-                [one] => *one = (sample[0] + sample[1]) * 0.5 * gain,
-                [left, right, ..] => (*left, *right) = (sample[0] * gain, sample[1] * gain),
+                [one] => *one = (sample[0] + sample[1]) * 0.5,
+                [left, right, ..] => (*left, *right) = (sample[0], sample[1]),
                 [] => {}
             }
         }

@@ -70,7 +70,7 @@ impl Bench {
         card.rate.store(rate, SeqCst);
         let events = Arc::new(Mutex::new(vec![]));
         let told = events.clone();
-        let (player, feed) = Player::build(Fake(card.clone()), move |e| told.lock().unwrap().push(e));
+        let (player, feed) = Player::build(Fake(card.clone()), None, move |e| told.lock().unwrap().push(e));
         Bench { player, feed, card, events, folder, heard: vec![] }
     }
 
@@ -139,10 +139,13 @@ impl Bench {
         let rate = self.card.rate.load(SeqCst);
         let mut frames = (seconds * rate as f64).round() as usize;
         let mut patience = Instant::now();
+        let mut dry = false; // nothing came for a while: silence, and no more waiting until there is something
         while frames > 0 {
             let n = frames.min(441);
             let mut feed = self.feed.lock().unwrap();
-            if feed.holds() + self.waiting() < n && patience.elapsed() < Duration::from_millis(250) {
+            let enough = feed.holds() + self.waiting() >= n;
+            dry = !enough && (dry || patience.elapsed() >= Duration::from_millis(250));
+            if !enough && !dry {
                 drop(feed);
                 std::thread::sleep(Duration::from_millis(1));
                 continue;
@@ -228,6 +231,24 @@ fn a_jump_lands_on_the_sample_and_does_not_click() {
     assert!(b.biggest_step() < NO_CLICK, "{}", b.biggest_step());
     b.until("the next song, after the jump", |b| b.started(2));
     assert_eq!(b.events(), [Event::Started(1), Event::Started(2)]);
+}
+
+#[test]
+fn a_jump_to_the_very_end_does_not_lose_the_next_song() {
+    for fade in [0.0, 3.0] {
+        let mut b = Bench::new(&format!("seek-end-{fade}"), 48000);
+        b.player.set_fade(fade);
+        let (one, two) = (b.song(1, 48000, 0.0, 4.0), b.song(2, 48000, 4.0, 12.0));
+        b.play(&one, 0.0, Some(&two));
+        for at in [3.0, 3.5, 2.9, 3.8] {
+            b.player.seek(at);
+            b.settle();
+            b.listen(0.02);
+        }
+        b.listen(1.5);
+        b.until("the next song", |b| b.started(2));
+        assert_eq!(b.events(), [Event::Started(1), Event::Started(2)]);
+    }
 }
 
 #[test]
@@ -359,6 +380,7 @@ fn the_end_is_told_once_and_play_begins_again() {
     b.listen(0.8);
     b.until("the end", |b| b.events().contains(&Event::Ended));
     assert!(!b.player.position().playing);
+    b.listen(0.02); // the sound card goes on asking
     b.player.set_playing(true);
     b.settle();
     b.heard.clear();
@@ -383,4 +405,129 @@ fn it_can_wait_paused_and_is_quieter_when_told() {
     b.listen(1.0);
     let loudest = b.heard.iter().fold(0.0f32, |m, s| m.max(s.abs()));
     assert!((loudest - 0.125).abs() < 0.001, "{loudest}");
+}
+
+/// How loud it is around a second: the tone's height.
+fn height(b: &Bench, at: f64) -> f32 {
+    let rate = b.card.rate.load(SeqCst) as f64;
+    let part = &b.heard[((at - 0.02) * rate) as usize..((at + 0.02) * rate) as usize];
+    (part.iter().map(|s| s * s).sum::<f32>() / part.len() as f32 * 2.0).sqrt()
+}
+
+#[test]
+fn songs_fade_into_each_other() {
+    for (name, rate) in [("fade-44", 44100), ("fade-48", 48000)] {
+        let mut b = Bench::new(name, rate);
+        // The same tone goes on in the second song from where the first one's fade begins: in the middle of the fade
+        // both are heard at 0.707, and as they are the same, together at 1.414.
+        let (one, two) = (b.song(1, 44100, 0.0, 6.0), b.song(2, 44100, 4.0, 10.0));
+        b.player.set_fade(2.0);
+        b.play(&one, 0.0, Some(&two));
+        b.listen(4.9);
+        b.settle();
+        assert_eq!(b.player.position().id, Some(1), "before the middle the first one is shown");
+        b.listen(0.2);
+        b.until("the second song", |b| b.started(2));
+        assert!((b.player.position().at - 1.1).abs() < 0.001, "{:?}", b.player.position());
+        b.listen(4.7);
+        assert!(b.error_db(0.05, 3.99, 0.05) < -80.0 && b.error_db(6.01, 9.7, 6.01) < -80.0, "outside the fade nothing is touched");
+        for (at, want) in [(3.9, 0.5), (4.5, 0.653), (5.0, 0.707), (5.5, 0.653), (6.1, 0.5)] {
+            assert!((height(&b, at) - want).abs() < 0.005, "at {at}: {}", height(&b, at));
+        }
+        assert!(b.biggest_step() < NO_CLICK * 1.45);
+        b.listen(0.4);
+        b.until("the end", |b| b.events().contains(&Event::Ended));
+        assert_eq!(b.events(), [Event::Started(1), Event::Started(2), Event::Ended]);
+        assert!(height(&b, 9.9) > 0.49, "with nothing to follow the last song is played to its end");
+    }
+}
+
+#[test]
+fn short_songs_fade_too_and_late_wishes_are_heard() {
+    let mut b = Bench::new("fade-short", 48000);
+    b.player.set_fade(6.0);
+    let songs: Vec<Song> = (0..4).map(|i| b.song(i + 1, 48000, i as f64, i as f64 + 1.0)).collect();
+    b.play(&songs[0], 0.0, Some(&songs[1]));
+    for i in 1..4 {
+        b.listen(if i == 1 { 1.05 } else { 1.0 });
+        b.until("the next song", |b| b.started(i as u64 + 1));
+        b.player.set_next(songs.get(i + 1).cloned());
+        b.settle();
+    }
+    b.listen(1.0);
+    b.until("the end", |b| b.events().contains(&Event::Ended));
+    assert_eq!(b.events().len(), 5);
+    // So short that all is on its way to the sound card before the next one is named: no fade, but no gap either.
+    let last = b.heard.iter().rposition(|s| *s != 0.0).unwrap() as f64 / 48000.0;
+    assert!((last - 4.0).abs() < 0.01 && (1..39).all(|i| height(&b, i as f64 / 10.0) > 0.3), "{last}");
+
+    // The song that follows is only named when the last seconds are being played: it fades over what is left.
+    let mut b = Bench::new("fade-late", 48000);
+    b.player.set_fade(3.0);
+    let (one, two) = (b.song(1, 48000, 0.0, 5.0), b.song(2, 48000, 0.0, 9.0));
+    b.play(&one, 0.0, None);
+    b.listen(3.5);
+    b.settle();
+    b.player.set_next(Some(two));
+    b.settle();
+    b.listen(3.0);
+    b.until("the second song", |b| b.started(2));
+    assert!(!b.events().contains(&Event::Ended) && (0..30).all(|i| height(&b, 3.4 + i as f64 / 10.0) > 0.3));
+}
+
+#[test]
+fn a_song_that_is_heard_already_stays_the_next() {
+    let mut b = Bench::new("fade-change", 48000);
+    b.player.set_fade(2.0);
+    let (one, two, three) = (b.song(1, 48000, 0.0, 5.0), b.song(2, 48000, 5.0, 12.0), b.song(3, 48000, 5.0, 12.0));
+    b.play(&one, 0.0, Some(&two));
+    b.listen(2.5);
+    b.player.set_next(Some(three.clone())); // still time
+    b.settle();
+    b.listen(1.0);
+    b.player.set_next(Some(two)); // too late: the third one is heard, though the first is still shown
+    b.settle();
+    b.listen(1.0);
+    b.until("the third", |b| b.started(3));
+    b.settle();
+    assert_eq!(b.events(), [Event::Started(1), Event::Started(3)]);
+}
+
+#[test]
+fn all_songs_are_equally_loud() {
+    let mut b = Bench::new("even", 48000);
+    let one = b.song(1, 48000, 0.0, 8.0); // a tone of -6 dB in both sides: -6 LUFS, a little less at 441 Hz
+    b.player.set_even(true);
+    b.play(&one, 0.0, None);
+    b.listen(1.0);
+    let level = crate::level::measure(&one.path).unwrap();
+    assert!((level.loudness + 6.7).abs() < 0.3 && (level.peak - 0.5).abs() < 0.001, "{level:?}");
+    assert!((height(&b, 0.5) - 0.5 * level.gain()).abs() < 0.003 && height(&b, 0.5) < 0.25, "{}", height(&b, 0.5));
+    // Off while it plays: as loud as it is, in the same place, without a click.
+    b.player.set_even(false);
+    b.settle();
+    b.listen(1.0);
+    assert!((height(&b, 1.8) - 0.5).abs() < 0.003 && (b.player.position().at - 2.0).abs() < 0.006, "{:?}", b.player.position());
+    assert!(b.biggest_step() < NO_CLICK && b.events() == [Event::Started(1)]);
+}
+
+#[test]
+fn the_equalizer_is_heard_at_once() {
+    let mut b = Bench::new("eq", 48000);
+    let one = b.song(1, 48000, 0.0, 9.0);
+    b.play(&one, 0.0, None);
+    b.listen(0.5);
+    let mut bands = [0.0; 10];
+    bands[4] = -12.0; // 500 Hz; the tone is at 442
+    b.player.set_eq(Some(bands));
+    b.listen(0.5);
+    let low = height(&b, 0.9);
+    assert!(low < 0.18, "{low}");
+    bands[4] = 12.0;
+    b.player.set_eq(Some(bands));
+    b.listen(0.5);
+    assert!((0.98..=1.0).contains(&b.heard.iter().fold(0.0f32, |m, s| m.max(*s))), "held below the top");
+    b.player.set_eq(None);
+    b.listen(1.0);
+    assert!((height(&b, 2.4) - 0.5).abs() < 0.003, "{}", height(&b, 2.4));
 }

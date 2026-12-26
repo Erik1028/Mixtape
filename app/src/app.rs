@@ -2,6 +2,7 @@
 
 use crate::draw::Canvas;
 use crate::library::{self, Found, Scanner, Track};
+use crate::media::{Media, Wish};
 use crate::queue::{Do, Queue, Repeat};
 use crate::settings::Settings;
 use crate::text::Text;
@@ -25,6 +26,8 @@ use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowId};
 /// From the other threads.
 enum Msg {
     Player(Event),
+    /// A media key, or the like.
+    Wish(Wish),
     Found(Found),
     Cover(PathBuf, Option<RgbaImage>),
     /// Chosen, or not.
@@ -60,15 +63,19 @@ struct App {
     choosing: bool,
     /// For tests: where nobody is disturbed.
     away: bool,
+    with_media: bool,
+    media: Option<Media>,
+    /// Settings changed while a button is held.
+    unsaved: bool,
 }
 
-pub fn run(settings: Settings, data: PathBuf, away: bool) {
+pub fn run(settings: Settings, data: PathBuf, away: bool, media: bool) {
     let events = EventLoop::<Msg>::with_user_event().build().expect("an event loop");
     let proxy = events.create_proxy();
     let tell = proxy.clone();
-    let player = Player::new(Speakers::default(), move |e| drop(tell.send_event(Msg::Player(e))));
+    let player = Player::new(Speakers::default(), Some(data.join("levels.txt")), move |e| drop(tell.send_event(Msg::Player(e))));
     let mut app = App::new(settings, data, proxy, player);
-    app.away = away;
+    (app.away, app.with_media) = (away, media);
     let _ = events.run_app(&mut app);
 }
 
@@ -78,6 +85,7 @@ fn ui(settings: &Settings, library: &[Arc<Track>], size: (f32, f32), scale: f32)
     ui.now.volume = settings.volume;
     ui.now.muted = settings.muted;
     ui.now.shuffle = settings.shuffle;
+    ui.sound = settings.sound.clone().unwrap_or_default();
     ui.set_tracks(library.to_vec());
     ui
 }
@@ -96,9 +104,10 @@ impl App {
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
             proxy, data, settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, window: None, dirty: Dirty::All, stepped: now,
-            mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false,
+            mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: false,
         };
         app.set_volume();
+        app.set_sound();
         // Where it was the last time, waiting for the button.
         if let Some((path, at)) = app.settings.last.clone() {
             let songs = app.ui.all_songs();
@@ -141,6 +150,9 @@ impl App {
             return;
         }
         self.settings.last = Some((track.path.clone(), 0.0));
+        if let Some(media) = &self.media {
+            media.show_song(&track, None);
+        }
         self.ui.now.track = Some(track.clone());
         if let Some((window, _)) = &self.window {
             window.set_title(&title(Some(&track)));
@@ -185,6 +197,13 @@ impl App {
 
     fn set_volume(&self) {
         self.player.set_volume(if self.settings.muted { 0.0 } else { self.settings.volume });
+    }
+
+    fn set_sound(&self) {
+        let sound = &self.ui.sound;
+        self.player.set_eq(sound.eq.then_some(sound.bands));
+        self.player.set_fade(if sound.fade { sound.fade_seconds as f64 } else { 0.0 });
+        self.player.set_even(sound.even);
     }
 
     // ---- the files ----
@@ -272,6 +291,11 @@ impl App {
                 self.ui.now.muted = self.settings.muted;
                 self.set_volume();
             }
+            Act::Sound => {
+                self.settings.sound = Some(self.ui.sound.clone());
+                self.set_sound();
+                self.unsaved = true;
+            }
             Act::Shuffle => {
                 self.settings.shuffle = !self.settings.shuffle;
                 self.ui.now.shuffle = self.settings.shuffle;
@@ -350,6 +374,17 @@ impl App {
         let size = window.inner_size();
         self.ui.size = (size.width as f32, size.height as f32);
         self.window = Some((window.clone(), surface));
+        #[cfg(windows)]
+        if self.with_media {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let proxy = self.proxy.clone();
+            if let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) {
+                self.media = Media::new(handle.hwnd.get(), move |w| drop(proxy.send_event(Msg::Wish(w))));
+            }
+            if let (Some(media), Some(track)) = (&self.media, &self.ui.now.track) {
+                media.show_song(track, None);
+            }
+        }
         self.paint(Dirty::All);
         if self.settings.maximized {
             window.set_maximized(true);
@@ -474,12 +509,21 @@ impl ApplicationHandler<Msg> for App {
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, msg: Msg) {
+    fn user_event(&mut self, events: &ActiveEventLoop, msg: Msg) {
         match msg {
+            Msg::Wish(Wish::Step(forward)) => self.act(Act::Step(forward), events),
+            Msg::Wish(Wish::Playing(playing)) => {
+                if playing != self.ui.now.playing && self.ui.now.track.is_some() {
+                    self.act(Act::Toggle, events);
+                }
+            }
             Msg::Player(event) => self.player_says(event),
             Msg::Found(found) => self.found(found),
             Msg::Cover(path, cover) => {
                 if self.ui.now.track.as_ref().is_some_and(|t| t.path == path) {
+                    if let (Some(media), Some(track), Some(_)) = (&self.media, &self.ui.now.track, &cover) {
+                        media.show_song(track, cover.as_ref());
+                    }
                     self.ui.set_cover(cover);
                     self.dirty = Dirty::All;
                 }
@@ -537,6 +581,9 @@ impl ApplicationHandler<Msg> for App {
                 self.dirty = Dirty::All;
                 if state == ElementState::Released {
                     self.ui.mouse_up(self.mouse, &mut acts);
+                    if std::mem::take(&mut self.unsaved) {
+                        self.save();
+                    }
                 } else if let (Some(edge), Some((window, _))) = (self.edge(), &self.window) {
                     let _ = window.drag_resize_window(edge);
                 } else {
@@ -575,6 +622,9 @@ impl ApplicationHandler<Msg> for App {
             self.dirty = Dirty::All;
         }
         let seen = self.window.as_ref().is_some_and(|(w, _)| !w.is_minimized().unwrap_or(false));
+        if let Some(media) = &mut self.media {
+            media.show_playing(self.ui.now.playing);
+        }
         if self.look_at_player() && self.dirty == Dirty::No {
             self.dirty = Dirty::Strip;
         }
@@ -616,6 +666,7 @@ pub fn render(settings: &Settings, data: &Path, file: &Path, size: (f32, f32), s
         }
         "search" => ui.typed("ar"),
         "nothing" => ui.typed("qqq"),
+        "sound" => (ui.sounding, ui.sound.eq, ui.sound.fade, ui.sound.bands) = (true, true, true, [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
         "message" => ui.say("Can't play “Something”: there is no sound in this file".into()),
         _ => (0..2).for_each(|_| ui.key(Key::Down, &mut acts)),
     }

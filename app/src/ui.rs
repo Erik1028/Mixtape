@@ -4,6 +4,7 @@
 use crate::draw::{Align, Canvas, Color, Icon, Rect, picture, rgb};
 use crate::library::{Track, fold};
 use crate::queue::Repeat;
+use crate::settings::Sound;
 use crate::text::{Font, Weight};
 use image::RgbaImage;
 use std::collections::BTreeMap;
@@ -28,6 +29,14 @@ const SUBTLE: Color = rgb(168, 172, 176);
 const FAINT: Color = rgb(138, 143, 152);
 
 const ROW: f32 = 28.0;
+const PRESETS: [(&str, [f32; 10]); 6] = [
+    ("Flat", [0.0; 10]),
+    ("Bass", [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("Treble", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 4.0, 5.0, 6.0]),
+    ("Vocal", [-2.0, -1.0, 0.0, 2.0, 4.0, 4.0, 3.0, 1.0, 0.0, -1.0]),
+    ("Rock", [4.0, 3.0, 1.0, -1.0, -1.0, 0.0, 2.0, 3.0, 4.0, 4.0]),
+    ("Pop", [-1.0, 0.0, 2.0, 3.0, 3.0, 2.0, 0.0, -1.0, -1.0, -2.0]),
+];
 /// The strip at the top, with the buttons and the song.
 pub const STRIP: f32 = 78.0;
 
@@ -74,6 +83,8 @@ pub enum Act {
     Seek(f64),
     Volume(f32),
     Mute,
+    /// What is done to the sound has changed.
+    Sound,
     Shuffle,
     Repeat,
     Folder,
@@ -96,11 +107,20 @@ pub enum Hit {
     Next,
     Repeat,
     Seek,
+    Sound,
     Mute,
     Volume,
     Minimize,
     Maximize,
     Close,
+    /// The panel for the sound: where there is nothing, and what is on it.
+    Panel,
+    EqOn,
+    Preset(u8),
+    Band(u8),
+    FadeOn,
+    FadeSeconds,
+    EvenOn,
     Search,
     ClearSearch,
     Nav(u8),
@@ -145,12 +165,26 @@ pub struct Now {
     pub muted: bool,
 }
 
+struct Panel {
+    all: Rect,
+    eq: Rect,
+    presets: [Rect; 6],
+    /// Each band's whole column, and between which heights its knob moves.
+    bands: [Rect; 10],
+    top: f32,
+    bottom: f32,
+    fade: Rect,
+    seconds: Rect,
+    even: Rect,
+}
+
 struct Places {
     strip: Rect,
     logo: Rect,
     buttons: [(Hit, Rect); 5],
     deck: Rect,
     seek: Rect,
+    sound: Rect,
     mute: Rect,
     volume: Rect,
     window: [(Hit, Rect); 3],
@@ -174,6 +208,9 @@ pub struct Ui {
     pub size: (f32, f32),
     pub maximized: bool,
     pub now: Now,
+    pub sound: Sound,
+    /// The panel for it is open.
+    pub sounding: bool,
     tracks: Vec<Arc<Track>>,
     counts: [usize; 3],
     view: View,
@@ -186,6 +223,7 @@ pub struct Ui {
     target: f32,
     pub hover: Hit,
     held: Hit,
+    mouse: (f32, f32),
     /// Where in the scrollbar's handle it was taken.
     grip: f32,
     seeking: Option<f64>,
@@ -216,8 +254,8 @@ impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
         let logo = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8();
         Ui {
-            scale, size, maximized: false, now: Now::default(), tracks: vec![], counts: [0; 3], view: View::Songs, rows: Rows::Songs(vec![]), sort,
-            query: String::new(), typing: false, selected: None, scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, grip: 0.0, seeking: None,
+            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), sounding: false, tracks: vec![], counts: [0; 3], view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            query: String::new(), typing: false, selected: None, scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, logo, logo_picture: None, scanning: None, has_folder: false, message: None,
         }
     }
@@ -346,7 +384,8 @@ impl Ui {
         let window = [(Hit::Minimize, 2.0), (Hit::Maximize, 1.0), (Hit::Close, 0.0)].map(|(hit, n)| (hit, Rect::new(close - n * s(38.0), middle - s(17.0), s(38.0), s(34.0))));
         let volume = Rect::new(window[0].1.x - s(20.0) - s(86.0), middle - s(12.0), s(86.0), s(24.0));
         let mute = Rect::new(volume.x - s(38.0), middle - s(16.0), s(32.0), s(32.0));
-        let (left, right) = (x + s(16.0), mute.x - s(16.0));
+        let sound = Rect::new(mute.x - s(36.0), mute.y, s(32.0), s(32.0));
+        let (left, right) = (x + s(16.0), sound.x - s(14.0));
         let wide = (right - left).min(s(620.0));
         let deck = Rect::new(((left + right - wide) / 2.0).round(), s(11.0), wide, strip.h - s(22.0));
         let seek = Rect::new(deck.x + s(62.0), deck.bottom() - s(15.0), deck.w - s(76.0), s(14.0));
@@ -373,7 +412,26 @@ impl Ui {
             x += r.w;
             r
         });
-        Places { strip, logo, buttons, deck, seek, mute, volume, window, rail, search, nav, cover, rescan, folder, card, art, play_all: button(2.0), shuffle_all: button(1.0), captions, list, columns }
+        Places { strip, logo, buttons, deck, seek, sound, mute, volume, window, rail, search, nav, cover, rescan, folder, card, art, play_all: button(2.0), shuffle_all: button(1.0), captions, list, columns }
+    }
+
+    fn panel(&self) -> Panel {
+        let s = |v: f32| (v * self.scale).round();
+        let sound = self.places().sound;
+        let all = Rect::new((sound.right() + s(60.0)).min(self.size.0 - s(14.0)) - s(404.0), s(STRIP) + s(2.0), s(404.0), s(356.0));
+        let (left, wide) = (all.x + s(18.0), all.w - s(36.0));
+        let switch = |y: f32| Rect::new(all.right() - s(18.0) - s(40.0), all.y + s(y), s(40.0), s(22.0));
+        let part = |i: usize, n: usize| ((wide * i as f32 / n as f32).round(), (wide * (i + 1) as f32 / n as f32).round());
+        let presets = std::array::from_fn(|i| {
+            let (a, b) = part(i, 6);
+            Rect::new(left + a, all.y + s(50.0), b - a, s(28.0))
+        });
+        let bands = std::array::from_fn(|i| {
+            let (a, b) = part(i, 10);
+            Rect::new(left + a, all.y + s(88.0), b - a, s(164.0))
+        });
+        let seconds = Rect::new(all.x + s(128.0), all.y + s(276.0), s(148.0), s(24.0));
+        Panel { all, eq: switch(16.0), presets, bands, top: all.y + s(102.0), bottom: all.y + s(222.0), fade: switch(277.0), seconds, even: switch(315.0) }
     }
 
     fn row_height(&self) -> f32 {
@@ -395,6 +453,20 @@ impl Ui {
     fn hit(&self, p: (f32, f32)) -> Hit {
         let l = self.places();
         let s = self.scale;
+        if self.sounding {
+            let panel = self.panel();
+            if panel.all.has(p) {
+                let near = |r: Rect| r.inset(-8.0 * s, -6.0 * s).has(p);
+                let one_of = |all: &[Rect]| all.iter().position(|r| r.has(p)).map(|i| i as u8);
+                return match () {
+                    () if near(panel.eq) => Hit::EqOn,
+                    () if near(panel.fade) => Hit::FadeOn,
+                    () if near(panel.seconds) => Hit::FadeSeconds,
+                    () if near(panel.even) => Hit::EvenOn,
+                    () => one_of(&panel.presets).map(Hit::Preset).or(one_of(&panel.bands).map(Hit::Band)).unwrap_or(Hit::Panel),
+                };
+            }
+        }
         if l.strip.has(p) {
             for (hit, r) in l.buttons.iter().chain(&l.window) {
                 if r.has(p) {
@@ -405,6 +477,7 @@ impl Ui {
                 () if l.seek.inset(-4.0 * s, -3.0 * s).has(p) && self.now.track.is_some() => Hit::Seek,
                 () if l.volume.inset(-6.0 * s, 0.0).has(p) => Hit::Volume,
                 () if l.mute.has(p) => Hit::Mute,
+                () if l.sound.has(p) => Hit::Sound,
                 () => Hit::Strip,
             };
         }
@@ -445,6 +518,7 @@ impl Ui {
 
     /// True if something looks different now.
     pub fn mouse_moved(&mut self, p: (f32, f32), acts: &mut Vec<Act>) -> bool {
+        self.mouse = p;
         if self.held != Hit::None {
             return self.dragged(p, acts);
         }
@@ -468,17 +542,66 @@ impl Ui {
                     self.target = self.scroll;
                 }
             }
+            Hit::Band(i) => {
+                let panel = self.panel();
+                let part = 1.0 - ((p.1 - panel.top) / (panel.bottom - panel.top)).clamp(0.0, 1.0);
+                // Half decibels, and flat is easy to find.
+                let db = ((part * 24.0 - 12.0) * 2.0).round() / 2.0;
+                self.set_band(i, if db.abs() < 0.6 { 0.0 } else { db }, acts);
+            }
+            Hit::FadeSeconds => {
+                let line = self.panel().seconds;
+                self.set_fade(1.0 + (p.0 - line.x) / line.w * 11.0, acts);
+            }
             _ => return false,
         }
         true
     }
 
+    fn set_band(&mut self, i: u8, db: f32, acts: &mut Vec<Act>) {
+        self.sound.bands[i as usize] = db.clamp(-12.0, 12.0);
+        self.sound.eq = true;
+        acts.push(Act::Sound);
+    }
+
+    fn set_fade(&mut self, seconds: f32, acts: &mut Vec<Act>) {
+        self.sound.fade_seconds = seconds.round().clamp(1.0, 12.0);
+        self.sound.fade = true;
+        acts.push(Act::Sound);
+    }
+
     pub fn mouse_down(&mut self, p: (f32, f32), double: bool, acts: &mut Vec<Act>) {
         let hit = self.hit(p);
         self.hover = hit;
+        // Beside the open panel: a click closes it and does nothing else, except on the strip.
+        let on_panel = matches!(hit, Hit::Panel | Hit::EqOn | Hit::Preset(_) | Hit::Band(_) | Hit::FadeOn | Hit::FadeSeconds | Hit::EvenOn);
+        if self.sounding && !on_panel && p.1 >= STRIP * self.scale {
+            self.sounding = false;
+            self.hover = self.hit(p);
+            return;
+        }
         self.typing = matches!(hit, Hit::Search | Hit::ClearSearch) || self.typing && matches!(hit, Hit::Strip);
         match hit {
-            Hit::Seek | Hit::Volume => {
+            Hit::Sound => self.sounding = !self.sounding,
+            Hit::Panel => {}
+            Hit::EqOn => {
+                self.sound.eq = !self.sound.eq;
+                acts.push(Act::Sound);
+            }
+            Hit::FadeOn => {
+                self.sound.fade = !self.sound.fade;
+                acts.push(Act::Sound);
+            }
+            Hit::EvenOn => {
+                self.sound.even = !self.sound.even;
+                acts.push(Act::Sound);
+            }
+            Hit::Preset(i) => {
+                (self.sound.eq, self.sound.bands) = (true, PRESETS[i as usize].1);
+                acts.push(Act::Sound);
+            }
+            Hit::Band(i) if double => self.set_band(i, 0.0, acts),
+            Hit::Seek | Hit::Volume | Hit::Band(_) | Hit::FadeSeconds => {
                 self.held = hit;
                 self.dragged(p, acts);
             }
@@ -546,7 +669,13 @@ impl Ui {
 
     /// Up is positive, in steps of the wheel.
     pub fn wheel(&mut self, steps: f32, acts: &mut Vec<Act>) {
-        if matches!(self.hover, Hit::Volume | Hit::Mute) {
+        if let Hit::Band(i) = self.hover {
+            self.set_band(i, self.sound.bands[i as usize] + steps * 0.5, acts);
+        } else if self.hover == Hit::FadeSeconds {
+            self.set_fade(self.sound.fade_seconds + steps.signum(), acts);
+        } else if self.sounding && self.panel().all.has(self.mouse) {
+            // Not the list under it.
+        } else if matches!(self.hover, Hit::Volume | Hit::Mute) {
             acts.push(Act::Volume((self.now.volume + steps * 0.04).clamp(0.0, 1.0)));
         } else {
             self.target = (self.target - steps * 3.0 * self.row_height()).clamp(0.0, self.most_scroll());
@@ -578,6 +707,7 @@ impl Ui {
                     self.open(i, acts);
                 }
             }
+            Key::Escape if self.sounding => self.sounding = false,
             Key::Escape if !self.query.is_empty() => {
                 self.query.clear();
                 self.refill(false);
@@ -686,6 +816,70 @@ impl Ui {
         self.paint_rail(c, &l);
         self.paint_strip(c);
         self.paint_message(c, &l);
+        if self.sounding {
+            self.paint_panel(c);
+        }
+    }
+
+    fn paint_panel(&self, c: &mut Canvas) {
+        let (s, l, sound) = (self.scale, self.panel(), &self.sound);
+        // A shadow of a few soft edges.
+        for i in 1..=6 {
+            c.round(l.all.inset(-2.0 * i as f32 * s, -2.0 * i as f32 * s), (11.0 + 2.0 * i as f32) * s, rgb(0, 0, 0).alpha(0.07));
+        }
+        c.round(l.all, 11.0 * s, rgb(24, 30, 52));
+        c.outline(l.all, 11.0 * s, rgb(52, 62, 94));
+        let (big, plain, small) = (self.font(16.0, Weight::Semibold), self.font(14.0, Weight::Regular), self.font(12.0, Weight::Regular));
+        let left = l.presets[0].x;
+        let beside = |r: Rect, w: f32| Rect::new(left, r.y - 4.0 * s, w * s, r.h + 8.0 * s);
+        c.text(big, "Equalizer", beside(l.eq, 200.0), TEXT, Align::Left);
+        self.switch(c, l.eq, sound.eq, Hit::EqOn);
+
+        let row = Rect::new(left, l.presets[0].y, l.presets[5].right() - left, l.presets[0].h);
+        c.round(row, 7.0 * s, CARD);
+        c.outline(row, 7.0 * s, BORDER);
+        for (i, ((name, bands), r)) in PRESETS.iter().zip(l.presets).enumerate() {
+            let chosen = sound.eq && bands.iter().zip(&sound.bands).all(|(a, b)| (a - b).abs() < 0.3);
+            if chosen || self.hover == Hit::Preset(i as u8) {
+                c.round(r.inset(2.0 * s, 2.0 * s), 5.5 * s, if chosen { ACCENT.alpha(0.55) } else { HOVER });
+            }
+            c.text(self.font(13.0, Weight::Regular), name, r, if chosen { TEXT } else { SUBTLE }, Align::Centre);
+        }
+
+        let middle = ((l.top + l.bottom) / 2.0).round();
+        c.fill(Rect::new(left, middle, row.w, 1.0), rgb(58, 68, 98));
+        for (i, r) in l.bands.iter().enumerate() {
+            let x = (r.x + r.w / 2.0).round();
+            let db = sound.bands[i];
+            let y = l.bottom - (db + 12.0) / 24.0 * (l.bottom - l.top);
+            let on = self.held == Hit::Band(i as u8) || self.held == Hit::None && self.hover == Hit::Band(i as u8);
+            let w = (3.0 * s).round();
+            c.round(Rect::new(x - (w / 2.0).floor(), l.top, w, l.bottom - l.top), w / 2.0, rgb(50, 58, 86));
+            let color = if sound.eq { ACCENT } else { FAINT };
+            c.round(Rect::new(x - (w / 2.0).floor(), y.min(middle), w, (y - middle).abs().max(1.0)), w / 2.0, color);
+            c.circle(x + 0.5, y, if on { 7.0 } else { 6.0 } * s, if sound.eq { rgb(255, 255, 255) } else { SUBTLE });
+            let name = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"][i];
+            let label = if on { format!("{db:+}").replace("+0", "0") } else { name.into() };
+            c.text(small, &label, Rect::new(r.x, l.bottom + 9.0 * s, r.w, 18.0 * s), if on { TEXT } else { SUBTLE }, Align::Centre);
+        }
+
+        c.fill(Rect::new(left, l.fade.y - 15.0 * s, row.w, 1.0), LINE);
+        c.text(plain, "Crossfade", beside(l.fade, 104.0), TEXT, Align::Left);
+        let part = (sound.fade_seconds - 1.0) / 11.0;
+        let on = self.hover == Hit::FadeSeconds || self.held == Hit::FadeSeconds;
+        self.slider(c, l.seconds, part, if on { 6.0 } else { 5.0 });
+        let seconds = Rect::new(l.seconds.right() + 12.0 * s, l.seconds.y, 36.0 * s, l.seconds.h);
+        c.text(self.font(13.0, Weight::Regular), &format!("{} s", sound.fade_seconds), seconds, SUBTLE, Align::Left);
+        self.switch(c, l.fade, sound.fade, Hit::FadeOn);
+        c.text(plain, "Play all songs equally loud", beside(l.even, 280.0), TEXT, Align::Left);
+        self.switch(c, l.even, sound.even, Hit::EvenOn);
+    }
+
+    fn switch(&self, c: &mut Canvas, r: Rect, on: bool, hit: Hit) {
+        let hover = self.hover == hit;
+        c.round(r, r.h / 2.0, if on { if hover { BRIGHT } else { ACCENT } } else if hover { rgb(74, 84, 116) } else { rgb(58, 67, 96) });
+        let x = if on { r.right() - r.h / 2.0 } else { r.x + r.h / 2.0 };
+        c.circle(x, r.y + r.h / 2.0, r.h / 2.0 - 3.0 * self.scale, rgb(255, 255, 255));
     }
 
     fn paint_list(&self, c: &mut Canvas, l: &Places) {
@@ -918,6 +1112,11 @@ impl Ui {
         }
         self.paint_deck(c, &l);
 
+        if self.hover == Hit::Sound || self.sounding {
+            c.round(l.sound, 7.0 * s, HOVER);
+        }
+        let any = self.sound.eq || self.sound.fade || self.sound.even;
+        c.icon(Icon::Sound, l.sound, 16.0 * s, if any { BRIGHT } else { SUBTLE });
         let quiet = self.now.muted || self.now.volume == 0.0;
         if self.hover == Hit::Mute {
             c.round(l.mute, 7.0 * s, HOVER);
@@ -963,7 +1162,8 @@ impl Ui {
         let small = self.font(12.5, Weight::Regular);
         let mut wide = 0.0;
         if self.now.track.is_some() {
-            let time = format!("{} / {}", clock(at), clock(self.now.seconds));
+            // In a narrow window the title needs the room more than the song's length does.
+            let time = if d.w < 250.0 * s { clock(at) } else { format!("{} / {}", clock(at), clock(self.now.seconds)) };
             wide = c.text(small, &time, Rect::new(d.right() - 124.0 * s, d.y + 5.0 * s, 110.0 * s, 20.0 * s), SUBTLE, Align::Right) + 14.0 * s;
         }
         let x = l.seek.x;
@@ -1120,17 +1320,52 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_for_the_sound() {
+        let mut ui = ui();
+        let mut acts = vec![];
+        let button = middle(ui.places().sound);
+        ui.mouse_down(button, false, &mut acts);
+        ui.mouse_up(button, &mut acts);
+        let l = ui.panel();
+        assert!(ui.sounding && acts.is_empty());
+        // Bass; then the last band up as far as it goes, and flat again with a double click.
+        ui.mouse_down(middle(l.presets[1]), false, &mut acts);
+        assert!(ui.sound.eq && ui.sound.bands[0] == 6.0);
+        ui.mouse_down((middle(l.bands[9]).0, l.bottom), false, &mut acts);
+        assert_eq!(ui.sound.bands[9], -12.0);
+        ui.mouse_moved((middle(l.bands[0]).0, 0.0), &mut acts); // it stays with the band it began on
+        ui.mouse_up((0.0, 0.0), &mut acts);
+        assert_eq!((ui.sound.bands[9], ui.sound.bands[0]), (12.0, 6.0));
+        ui.mouse_down(middle(l.bands[9]), true, &mut acts);
+        assert_eq!(ui.sound.bands[9], 0.0);
+        ui.mouse_down((l.seconds.right(), l.seconds.y + 5.0), false, &mut acts);
+        ui.mouse_up((0.0, 0.0), &mut acts);
+        ui.mouse_down(middle(l.even), false, &mut acts);
+        ui.mouse_down(middle(l.fade), false, &mut acts);
+        assert!((ui.sound.fade_seconds, ui.sound.even, ui.sound.fade) == (12.0, true, false));
+        assert!(acts.len() >= 7 && acts.iter().all(|a| matches!(a, Act::Sound)));
+        // A click on the list only closes it.
+        acts.clear();
+        let p = row(&ui, 1);
+        ui.mouse_down(p, false, &mut acts);
+        assert!(!ui.sounding && ui.selected.is_none() && acts.is_empty());
+    }
+
+    #[test]
     fn nothing_lies_over_another_in_any_size() {
         for (w, h, scale) in [(860.0, 480.0, 1.0), (1180.0, 720.0, 1.0), (1936.0, 1048.0, 1.0), (1290.0, 720.0, 1.5), (1720.0, 960.0, 2.0)] {
             let mut ui = ui();
             (ui.size, ui.scale) = ((w, h), scale);
             let l = ui.places();
-            let strip: Vec<Rect> = [l.logo].into_iter().chain(l.buttons.map(|b| b.1)).chain([l.deck, l.mute, l.volume]).chain(l.window.map(|b| b.1)).collect();
+            let strip: Vec<Rect> = [l.logo].into_iter().chain(l.buttons.map(|b| b.1)).chain([l.deck, l.sound, l.mute, l.volume]).chain(l.window.map(|b| b.1)).collect();
             assert!(strip.windows(2).all(|p| p[0].right() <= p[1].x + 0.5) && strip.iter().all(|r| r.w > 0.0) && l.deck.w >= 150.0 * scale, "{w} {h} {scale}: {strip:?}");
             let rail: Vec<Rect> = [l.search].into_iter().chain(l.nav).chain(l.cover).chain([l.rescan]).collect();
             assert!(rail.windows(2).all(|p| p[0].bottom() < p[1].y) && l.rescan.right() < l.folder.x, "{w} {h} {scale}: {rail:?}");
             assert!(l.card.right() < w && l.card.bottom() < h && l.list.h > 100.0 * scale && l.columns[3].right() <= l.list.right() + 0.5);
             assert!(l.art.right() + 80.0 * scale < l.play_all.x);
+            let p = ui.panel();
+            assert!(p.all.x > 0.0 && p.all.right() < w && p.all.bottom() < h && p.all.y >= l.strip.bottom());
+            assert!(p.bands[9].right() <= p.all.right() - 17.0 * scale && p.bands[0].bottom() < p.fade.y && p.even.bottom() < p.all.bottom() - 10.0 * scale);
         }
     }
 

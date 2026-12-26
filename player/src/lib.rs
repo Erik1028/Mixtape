@@ -4,7 +4,9 @@
 
 pub mod decode;
 mod engine;
+pub mod eq;
 mod feed;
+pub mod level;
 pub mod output;
 mod resample;
 #[cfg(test)]
@@ -12,6 +14,7 @@ mod tests;
 
 use engine::{Command, Engine};
 use feed::{Controls, Feed};
+use level::Levels;
 use output::Output;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -68,12 +71,12 @@ pub struct Player {
 }
 
 impl Player {
-    /// `tell` is called on the player's own thread.
-    pub fn new(output: impl Output + 'static, tell: impl Fn(Event) + Send + 'static) -> Player {
-        Self::build(output, tell).0
+    /// `tell` is called on the player's own thread. How loud songs are is remembered in the file `levels`.
+    pub fn new(output: impl Output + 'static, levels: Option<PathBuf>, tell: impl Fn(Event) + Send + 'static) -> Player {
+        Self::build(output, levels, tell).0
     }
 
-    fn build(output: impl Output + 'static, tell: impl Fn(Event) + Send + 'static) -> (Player, Arc<Mutex<Feed>>) {
+    fn build(output: impl Output + 'static, levels: Option<PathBuf>, tell: impl Fn(Event) + Send + 'static) -> (Player, Arc<Mutex<Feed>>) {
         let (to_self, commands) = mpsc::channel();
         let controls = Arc::new(Controls::default());
         controls.set_volume(1.0);
@@ -86,7 +89,7 @@ impl Player {
                 let (output, tell) = (Box::new(output), Box::new(tell));
                 let engine = Engine {
                     commands, to_self, controls, feed, output, now, tell, rate: 0, line: None, next: None, open: None, opened: 0, tries: 0,
-                    retry_at: start, calls: (0, start), paused_at: start,
+                    retry_at: start, calls: (0, start), paused_at: start, fade: 0.0, even: false, levels: Levels::new(levels),
                 };
                 engine.run()
             }
@@ -124,6 +127,21 @@ impl Player {
     /// 0 to 1.
     pub fn set_volume(&self, volume: f32) {
         self.controls.set_volume(volume);
+    }
+
+    /// Fade each song into the next for so many seconds, 12 at most; 0 joins them without a gap.
+    pub fn set_fade(&self, seconds: f64) {
+        self.send(Command::Fade(seconds));
+    }
+
+    /// Play all songs equally loud.
+    pub fn set_even(&self, even: bool) {
+        self.send(Command::Even(even));
+    }
+
+    /// The equalizer's bands in dB (see [`eq`]), or None for off.
+    pub fn set_eq(&self, bands: Option<[f32; eq::BANDS]>) {
+        self.controls.set_eq(bands.unwrap_or_default());
     }
 
     pub fn position(&self) -> Position {

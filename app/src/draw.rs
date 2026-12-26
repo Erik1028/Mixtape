@@ -201,6 +201,8 @@ pub enum Icon {
     RepeatOne,
     Speaker,
     Muted,
+    /// Three sliders.
+    Sound,
     Search,
     Clear,
     Note,
@@ -266,6 +268,13 @@ impl Icon {
                 } else {
                     shape(&mut l, &[(10.6, 6.0), (14.6, 10.0)], false);
                     shape(&mut l, &[(14.6, 6.0), (10.6, 10.0)], false);
+                }
+            }
+            Icon::Sound => {
+                for (x, y) in [(3.0, 10.5), (8.0, 5.0), (13.0, 9.0)] {
+                    shape(&mut l, &[(x, 2.0), (x, y - 2.4)], false);
+                    shape(&mut l, &[(x, y + 2.4), (x, 14.0)], false);
+                    f.push_circle(x, y, 1.9);
                 }
             }
             Icon::Search => {

@@ -40,6 +40,9 @@ pub struct Queue {
     now: u64,
     began: bool,
     next: Option<(u64, usize)>,
+    /// The last few that were named to follow, by their place in the list: when the wish changes at the last moment,
+    /// the one before may be heard already.
+    named: Vec<(u64, usize)>,
     random: u64,
 }
 
@@ -61,6 +64,7 @@ impl Queue {
             return vec![];
         }
         self.list = list;
+        self.named.clear();
         self.bad.clear();
         self.failed_in_a_row = 0;
         self.arrange(index);
@@ -108,6 +112,10 @@ impl Queue {
         };
         let song = place.map(|p| (p, self.song(p)));
         self.next = song.as_ref().map(|(p, s)| (s.id, *p));
+        if let Some((id, place)) = self.next {
+            self.named.push((id, self.order[place]));
+            self.named.drain(..self.named.len().saturating_sub(8));
+        }
         Do::Next(song.map(|(_, s)| s))
     }
 
@@ -155,7 +163,8 @@ impl Queue {
         match event {
             Event::Started(id) if *id == self.now => self.began = true,
             Event::Started(id) => {
-                if let Some((_, place)) = self.next.filter(|n| n.0 == *id) {
+                let named = self.named.iter().find(|n| n.0 == *id).map(|n| n.1);
+                if let Some(place) = named.and_then(|index| self.order.iter().position(|i| *i == index)) {
                     (self.now, self.at, self.began) = (*id, place, true);
                     self.failed_in_a_row = 0;
                     return (vec![self.prepare()], None);
@@ -304,6 +313,21 @@ mod tests {
         assert_eq!(f.heard(), now);
         f.over();
         assert_eq!(f.heard(), (now.parse::<usize>().unwrap() + 1).to_string());
+    }
+
+    #[test]
+    fn a_wish_that_comes_too_late() {
+        let mut f = Fake::new(false, Repeat::Off, &[]);
+        f.play(50, 3);
+        let heard = f.next.clone().unwrap(); // 4 is fading in already...
+        let all = f.queue.set_shuffle(true); // ...when shuffle names another one, which the player doesn't take
+        f.does(all);
+        let all = f.queue.set_repeat(Repeat::One);
+        f.does(all);
+        f.now = Some(heard.clone());
+        f.hears(&Event::Started(heard.id));
+        assert_eq!(f.heard(), "4");
+        assert_eq!(f.rest(3), "4 4 4");
     }
 
     #[test]

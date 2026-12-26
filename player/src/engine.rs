@@ -3,10 +3,12 @@
 
 use crate::decode::Source;
 use crate::feed::{Controls, Feed, Ring};
+use crate::level::Levels;
 use crate::output::{Output, Running};
 use crate::resample::Resampler;
 use crate::{Event, Now, Song};
 use rtrb::{Producer, RingBuffer};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -19,6 +21,10 @@ pub enum Command {
     Next(Option<Song>),
     Seek(f64),
     Playing(bool),
+    /// Seconds one song fades into the next; 0 for none.
+    Fade(f64),
+    /// All songs equally loud.
+    Even(bool),
     Stop,
     /// From the output: it is over, and which one it was.
     Lost(u64, String),
@@ -41,9 +47,18 @@ pub(crate) struct Part {
     pub song: Song,
     /// Its first sample in the ring, counted from the ring's beginning.
     pub start: u64,
-    /// Where in the song that is, in seconds.
+    /// From here on it is the one that is shown: in a fade that is the middle.
+    pub shown: u64,
+    /// Where in the song `start` is, in seconds.
     pub at: f64,
     pub seconds: Option<f64>,
+}
+
+/// The end of a song while the next one is already heard.
+struct Over {
+    frames: VecDeque<[f32; 2]>,
+    /// How long the fade is, in samples.
+    long: usize,
 }
 
 /// One ring and what is in it. Another one is made after every jump.
@@ -52,8 +67,12 @@ pub(crate) struct Line {
     samples: Producer<[f32; 2]>,
     pub played: Arc<AtomicU64>,
     written: u64,
-    /// Decoded but not in the ring yet, when that is full.
-    ready: Vec<[f32; 2]>,
+    /// Decoded but not in the ring yet: because that is full, or because it may be the song's end, which the next one
+    /// is to fade over.
+    ready: VecDeque<[f32; 2]>,
+    over: Option<Over>,
+    /// How loud the song is made.
+    gain: f32,
     resampler: Option<Resampler>,
     parts: Vec<Part>,
     /// The first of `parts` the listener was not told about yet.
@@ -74,7 +93,7 @@ pub(crate) struct Engine {
     pub tell: Box<dyn Fn(Event) + Send>,
     pub rate: u32,
     pub line: Option<Line>,
-    pub next: Option<(Song, Option<Source>)>,
+    pub next: Option<(Song, Source)>,
     pub open: Option<Box<dyn Running>>,
     /// Goes up with every output opened: what an earlier one still reports doesn't count.
     pub opened: u64,
@@ -82,6 +101,10 @@ pub(crate) struct Engine {
     pub retry_at: Instant,
     pub calls: (u64, Instant),
     pub paused_at: Instant,
+    pub fade: f64,
+    /// All songs equally loud.
+    pub even: bool,
+    pub levels: Levels,
 }
 
 impl Engine {
@@ -136,6 +159,15 @@ impl Engine {
                 self.retry_at = Instant::now();
                 self.set_playing(playing && self.line.is_some());
             }
+            Command::Fade(seconds) => self.fade = seconds.clamp(0.0, 12.0),
+            Command::Even(even) if even != self.even => {
+                self.even = even;
+                // What is decoded has the old loudness.
+                if let Some((song, at, _)) = self.heard() {
+                    self.start_again(song, at);
+                }
+            }
+            Command::Even(_) => {}
             Command::Stop => {
                 self.set_playing(false);
                 (self.line, self.next, self.open) = (None, None, None);
@@ -152,7 +184,7 @@ impl Engine {
     fn heard(&self) -> Option<(Song, f64, Option<f64>)> {
         let line = self.line.as_ref()?;
         let played = line.played.load(Relaxed);
-        let part = line.parts.iter().rev().find(|p| p.start <= played)?;
+        let part = line.parts.iter().rev().find(|p| p.shown <= played)?;
         Some((part.song.clone(), part.at + (played - part.start) as f64 / line.rate as f64, part.seconds))
     }
 
@@ -173,8 +205,8 @@ impl Engine {
         let (samples, taken) = RingBuffer::new((self.rate as f64 * AHEAD) as usize);
         let played = Arc::new(AtomicU64::new(0));
         let mut line = Line {
-            rate: self.rate, samples, played: played.clone(), written: 0, ready: vec![], resampler: None,
-            parts: vec![Part { song, start: 0, at, seconds: source.seconds }], told: 0, source: Some(source), ended: false,
+            rate: self.rate, samples, played: played.clone(), written: 0, ready: VecDeque::new(), over: None, gain: self.gain(&song), resampler: None,
+            parts: vec![Part { song, start: 0, shown: 0, at, seconds: source.seconds }], told: 0, source: Some(source), ended: false,
         };
         // A little in the ring before it is needed.
         for _ in 0..4 {
@@ -190,23 +222,21 @@ impl Engine {
         let after = self.line.as_mut().and_then(|l| l.parts.iter().position(|p| p.song.id == song.id).and_then(|i| l.parts.get(i + 1)).map(|p| p.song.clone()));
         let told = self.line.as_ref().is_some_and(|l| l.told > 0);
         if let Some(after) = after {
-            self.next = Some((after, None));
+            self.set_next_source(after); // before the start, which may reach the end of the song at once
         }
         self.start(song, at.max(0.0));
         if let Some(line) = &mut self.line {
             line.told = told as usize; // it is no new song
-        }
-        if let Some((song, None)) = &self.next {
-            self.set_next_source(song.clone());
         }
     }
 
     fn set_next(&mut self, song: Option<Song>) {
         let Some((heard, at, _)) = self.heard() else { return };
         let line = self.line.as_ref().expect("something is heard");
-        let joined = line.parts.iter().position(|p| p.song.id == heard.id).and_then(|i| line.parts.get(i + 1)).map(|p| p.song.id);
+        let joined = line.parts.iter().position(|p| p.song.id == heard.id).and_then(|i| line.parts.get(i + 1));
         if let Some(joined) = joined {
-            if song.as_ref().map(|s| s.id) == Some(joined) {
+            // Too late when it can be heard already: then it is the next one, whatever was wished.
+            if song.as_ref().map(|s| s.id) == Some(joined.song.id) || joined.start <= line.played.load(Relaxed) {
                 return;
             }
             // Another one is in the ring already: once more from here, without it.
@@ -224,8 +254,11 @@ impl Engine {
     }
 
     fn set_next_source(&mut self, song: Song) {
+        if self.even {
+            self.levels.ask(&song.path); // known by the time it is needed
+        }
         match Source::open(&song.path, 0.0) {
-            Ok(source) => self.next = Some((song, Some(source))),
+            Ok(source) => self.next = Some((song, source)),
             Err(why) => {
                 self.next = None;
                 (self.tell)(Event::Failed { id: song.id, why });
@@ -233,16 +266,26 @@ impl Engine {
         }
     }
 
+    /// What to multiply a song by.
+    fn gain(&self, song: &Song) -> f32 {
+        if self.even { self.levels.gain(&song.path) } else { 1.0 }
+    }
+
     /// Decode until the ring is full or nothing is left.
     fn fill(&mut self) {
         let Some(line) = &mut self.line else { return };
+        let fade = (self.fade * line.rate as f64) as usize;
         loop {
-            let n = line.ready.len().min(line.samples.slots());
+            // The last seconds stay here: any moment they may turn out to be the end, which the next song fades over.
+            let held = if line.source.is_some() || self.next.is_some() { fade } else { 0 };
+            // At the end, with nothing following YET: it may still be named while the ring empties.
+            let waits = line.source.is_none() && self.next.is_none() && line.written - line.played.load(Relaxed) > line.rate as u64 / 4;
+            let n = if waits && fade > 0 { 0 } else { line.ready.len().saturating_sub(held).min(line.samples.slots()) };
             for frame in line.ready.drain(..n) {
                 let _ = line.samples.push(frame);
             }
             line.written += n as u64;
-            if !line.ready.is_empty() {
+            if line.samples.slots() == 0 || waits {
                 return;
             }
             if line.source.is_some() {
@@ -252,30 +295,32 @@ impl Engine {
                 }
                 continue;
             }
-            // The song is through. What follows is joined to it: through the same filter if it has the same rate.
-            let same_rate = |r: &Resampler| self.next.as_ref().and_then(|(_, s)| s.as_ref()).is_some_and(|s| s.rate == r.from);
-            if line.resampler.as_ref().is_some_and(|r| !same_rate(r)) {
-                // Nothing follows YET: it may still be named while the ring empties.
-                let left = line.written - line.played.load(Relaxed);
-                if self.next.is_none() && left > line.rate as u64 / 4 {
-                    return;
-                }
-                line.resampler.take().expect("just seen").finish(&mut line.ready);
+            // The song is through. Without a fade, what follows goes through the same filter if it has the same rate:
+            // then there is no seam at all.
+            let same_rate = |r: &Resampler| self.next.as_ref().is_some_and(|(_, s)| s.rate == r.from);
+            if line.resampler.as_ref().is_some_and(|r| fade > 0 || !same_rate(r)) {
+                line.finish();
                 continue;
             }
-            match self.next.take() {
-                Some((song, Some(source))) => {
-                    line.ended = false;
-                    let held = line.resampler.as_ref().map_or(0, |r| r.held());
-                    let start = line.written + line.ready.len() as u64 + held;
-                    line.parts.push(Part { song, start, at: 0.0, seconds: source.seconds });
-                    line.source = Some(source);
+            let Some((song, source)) = self.next.take() else {
+                if !line.ready.is_empty() {
+                    continue;
                 }
-                _ => {
-                    line.ended = true;
-                    return;
-                }
+                line.ended = true;
+                return;
+            };
+            line.gain = if self.even { self.levels.gain(&song.path) } else { 1.0 };
+            line.ended = false;
+            // No longer than half of the song that comes: it has an end to fade, too.
+            let half = source.seconds.map_or(usize::MAX, |s| (s * line.rate as f64 / 2.0) as usize);
+            let long = fade.min(line.ready.len()).min(half);
+            if long > 0 {
+                line.over = Some(Over { frames: line.ready.split_off(line.ready.len() - long), long });
             }
+            let held = line.resampler.as_ref().map_or(0, |r| r.held());
+            let start = line.written + line.ready.len() as u64 + held;
+            line.parts.push(Part { song, start, shown: start + long as u64 / 2, at: 0.0, seconds: source.seconds });
+            line.source = Some(source);
         }
     }
 
@@ -283,7 +328,7 @@ impl Engine {
     fn report(&mut self) {
         let Some(line) = &mut self.line else { return };
         let played = line.played.load(Relaxed);
-        while line.parts.get(line.told).is_some_and(|p| p.start <= played) {
+        while line.parts.get(line.told).is_some_and(|p| p.shown <= played) {
             // Only once it is really heard - except the one that waits, paused.
             (self.tell)(Event::Started(line.parts[line.told].song.id));
             line.told += 1;
@@ -293,7 +338,7 @@ impl Engine {
             (self.tell)(Event::Ended);
         }
         let line = self.line.as_ref().expect("still there");
-        if let Some(part) = line.parts.iter().rev().find(|p| p.start <= played) {
+        if let Some(part) = line.parts.iter().rev().find(|p| p.shown <= played) {
             let mut now = self.now.lock().unwrap();
             (now.id, now.seconds) = (Some(part.song.id), part.seconds);
             now.clock = Some((line.played.clone(), part.start, part.at, line.rate));
@@ -375,12 +420,15 @@ impl Line {
         let more = source.read(&mut frames);
         if !frames.is_empty() {
             let from = source.rate;
-            if self.resampler.as_ref().is_none_or(|r| r.from != from)
-                && let Some(mut old) = self.resampler.replace(Resampler::new(from, self.rate))
-            {
-                old.finish(&mut self.ready);
+            if self.gain != 1.0 {
+                frames.iter_mut().for_each(|f| *f = f.map(|s| s * self.gain));
             }
-            self.resampler.as_mut().expect("just made").push(&frames, &mut self.ready);
+            if self.resampler.as_ref().is_some_and(|r| r.from != from) {
+                self.finish();
+            }
+            let mut out = vec![];
+            self.resampler.get_or_insert_with(|| Resampler::new(from, self.rate)).push(&frames, &mut out);
+            self.take(&out);
         }
         match more {
             Ok(true) => None,
@@ -392,6 +440,36 @@ impl Line {
                 self.source = None;
                 Some(why)
             }
+        }
+    }
+
+    /// What is left in the filter, and of the song before if this one was over sooner.
+    fn finish(&mut self) {
+        let mut out = vec![];
+        if let Some(mut resampler) = self.resampler.take() {
+            resampler.finish(&mut out);
+        }
+        self.take(&out);
+        if self.source.is_none() && let Some(over) = &self.over {
+            self.take(&vec![[0.0; 2]; over.frames.len()]);
+        }
+    }
+
+    /// Put it to what is ready, mixed with the end of the song before.
+    fn take(&mut self, frames: &[[f32; 2]]) {
+        let Some(over) = &mut self.over else { return self.ready.extend(frames) };
+        for frame in frames {
+            let Some(old) = over.frames.pop_front() else {
+                self.ready.push_back(*frame);
+                continue;
+            };
+            // Equal power: as loud in the middle as at both ends.
+            let part = 1.0 - (over.frames.len() as f32 + 0.5) / over.long as f32;
+            let (up, down) = (part * std::f32::consts::FRAC_PI_2).sin_cos();
+            self.ready.push_back([frame[0] * up + old[0] * down, frame[1] * up + old[1] * down]);
+        }
+        if over.frames.is_empty() {
+            self.over = None;
         }
     }
 }

@@ -20,11 +20,32 @@ pub struct Settings {
     pub maximized: bool,
     /// The song it was at, and the second.
     pub last: Option<(PathBuf, f64)>,
+    /// None until it is taken over from the other Mixtape.
+    pub sound: Option<Sound>,
+}
+
+/// What is done to the sound.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sound {
+    pub eq: bool,
+    pub bands: [f32; 10],
+    /// Songs fade into each other, and for how many seconds.
+    pub fade: bool,
+    pub fade_seconds: f32,
+    /// All songs equally loud.
+    pub even: bool,
+}
+
+impl Default for Sound {
+    fn default() -> Sound {
+        Sound { eq: false, bands: [0.0; 10], fade: false, fade_seconds: 6.0, even: false }
+    }
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None }
+        Settings { folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None, sound: None }
     }
 }
 
@@ -35,6 +56,24 @@ struct Other {
     local_music_folders: Vec<PathBuf>,
     volume: Option<f32>,
     shuffle: bool,
+    eq_enabled: bool,
+    eq_gains: Vec<f32>,
+    crossfade_enabled: bool,
+    crossfade_seconds: Option<f32>,
+    normalize_volume: bool,
+}
+
+impl Other {
+    fn load(file: &Path) -> Other {
+        std::fs::read(file).ok().and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok()).unwrap_or_default()
+    }
+
+    fn sound(&self) -> Sound {
+        let mut bands = [0.0; 10];
+        bands.iter_mut().zip(&self.eq_gains).for_each(|(to, db)| *to = db.clamp(-12.0, 12.0));
+        let fade_seconds = self.crossfade_seconds.unwrap_or(6.0).clamp(1.0, 12.0);
+        Sound { eq: self.eq_enabled, bands, fade: self.crossfade_enabled, fade_seconds, even: self.normalize_volume }
+    }
 }
 
 /// Where Windows keeps programs' settings; on Linux what is usual there.
@@ -46,10 +85,14 @@ pub fn base() -> PathBuf {
 impl Settings {
     pub fn load(folder: &Path, other: &Path) -> Settings {
         if let Ok(bytes) = std::fs::read(folder.join("settings.json")) {
-            return serde_json::from_slice(&bytes).unwrap_or_default();
+            let mut settings: Settings = serde_json::from_slice(&bytes).unwrap_or_default();
+            // Settings from before there was any of this.
+            settings.sound.get_or_insert_with(|| Other::load(other).sound());
+            return settings;
         }
-        let other: Other = std::fs::read(other).ok().and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok()).unwrap_or_default();
-        Settings { folders: other.local_music_folders, volume: other.volume.unwrap_or(0.5).clamp(0.0, 1.0), shuffle: other.shuffle, ..Settings::default() }
+        let other = Other::load(other);
+        let sound = Some(other.sound());
+        Settings { sound, folders: other.local_music_folders, volume: other.volume.unwrap_or(0.5).clamp(0.0, 1.0), shuffle: other.shuffle, ..Settings::default() }
     }
 
     pub fn save(&self, folder: &Path) {
@@ -77,16 +120,23 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("mixtape-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let other = folder.join("other.json");
-        assert_eq!(Settings::load(&folder, &other), Settings::default());
-        write(&other, br#"{"LocalMusicFolders":["E:\\Music"],"Volume":0.31,"Shuffle":true,"PhoneKey":"x","Sort":{"a":[1]}}"#);
+        let fresh = Settings { sound: Some(Sound::default()), ..Settings::default() };
+        assert_eq!(Settings::load(&folder, &other), fresh);
+        write(&other, br#"{"LocalMusicFolders":["E:\\Music"],"Volume":0.31,"Shuffle":true,"PhoneKey":"x","EqEnabled":true,"EqGains":[6,5.5,-40],"CrossfadeEnabled":true,"CrossfadeSeconds":4,"NormalizeVolume":true,"Sort":{"a":[1]}}"#);
         let mut s = Settings::load(&folder, &other);
         assert_eq!((s.folders.len(), s.volume, s.shuffle, s.repeat), (1, 0.31, true, 0));
+        let sound = Sound { eq: true, bands: [6.0, 5.5, -12.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], fade: true, fade_seconds: 4.0, even: true };
+        assert_eq!(s.sound, Some(sound.clone()));
         s.last = Some(("a.flac".into(), 12.5));
         s.volume = 0.7;
         s.save(&folder);
         assert_eq!(Settings::load(&folder, &other), s);
+        // One from the first version: the sound is taken over now, all else stays.
+        std::fs::write(folder.join("settings.json"), r#"{"volume":0.2}"#).unwrap();
+        assert_eq!(Settings::load(&folder, &other), Settings { volume: 0.2, sound: Some(sound), ..Settings::default() });
+        std::fs::remove_file(&other).unwrap();
         std::fs::write(folder.join("settings.json"), "{ damaged").unwrap();
-        assert_eq!(Settings::load(&folder, &other), Settings::default());
+        assert_eq!(Settings::load(&folder, &other), fresh);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }
