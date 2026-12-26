@@ -94,8 +94,9 @@ impl<'a> Known<'a> {
     pub fn files<'b>(&'b self, song: &'b Track) -> impl Iterator<Item = &'a Arc<Track>> + 'b {
         let all = self.0.get(&library::fold(&song.title)).into_iter().flatten().copied();
         let is_named = !(song.artist.trim().is_empty() && song.album.trim().is_empty());
-        let one_disc = |a: u32, b: u32| a / 1000 == b / 1000 || a < 1000 || b < 1000;
-        all.filter(move |t| is_named && one_disc(song.place, t.place) && first_artist(song) == first_artist(t) && library::fold(&song.album) == library::fold(&t.album) && one_number(song, t) && (t.seconds - song.seconds).abs() < 3.0 && t.path.is_file())
+        // Some lists don't say which disc it is.
+        let no_disc = song.more.as_ref().is_some_and(|m| m.disc == 0);
+        all.filter(move |t| is_named && (no_disc || song.place / 1000 == t.place / 1000) && first_artist(song) == first_artist(t) && library::fold(&song.album) == library::fold(&t.album) && one_number(song, t) && (t.seconds - song.seconds).abs() < 3.0 && t.path.is_file())
     }
 
     /// The same song: if there are several, one that can be played, and the one that is most like it.
@@ -497,8 +498,14 @@ pub mod tests {
         };
         let both = [me(song("A", "X", 61.0, 1009)), me(song("A", "X", 62.5, 1003))];
         assert_eq!(Known::new(&both).find(&one()).unwrap().place, 1003);
-        let files = |here: Track, there: Track| Known::new(&[me(here)]).files(&there).count();
-        assert_eq!([song("a", "x", 61.0, 3), song("A", "X", 61.0, 0), song("A", "X", 61.0, 1009), song("A", "X (Live)", 61.0, 1003), song("A", "X", 75.0, 1003), song("A", "X", 61.0, 2003)].map(|t| files(one(), t)), [1, 1, 0, 0, 0, 0]);
+        let files = |here: Track, there: (&str, &str, u32, u32, u32)| {
+            let (artist, album, seconds, disc_number, track_number) = there;
+            let there = mixtape_core::read::Track { title: Some("Interlude".into()), artist: Some(artist.into()), album: Some(album.into()), length_ms: seconds * 1000, disc_number, track_number, ..Default::default() };
+            Known::new(&[me(here)]).files(&Track::on_ipod(&there, "X:/a.mp3".into(), false)).count()
+        };
+        assert_eq!([("a", "x", 61, 1, 3), ("A", "X", 61, 1, 0), ("A", "X", 61, 1, 9), ("A", "X (Live)", 61, 1, 3), ("A", "X", 75, 1, 3), ("A", "X", 61, 2, 3)].map(|t| files(one(), t)), [1, 1, 0, 0, 0, 0]);
+        // On the second disc; and a list that says nothing of discs.
+        assert_eq!([("A", "X", 61, 2, 3), ("A", "X", 61, 1, 3), ("A", "X", 61, 0, 3), ("A", "X", 61, 0, 4)].map(|t| files(song("A", "X", 60.0, 2003), t)), [1, 0, 1, 0]);
         // Without any names it is the length alone; and no name isn't a name that they share.
         assert!(is_same(song("", "", 60.0, 0), song("", "", 61.0, 0)) && !is_same(song("", "", 60.0, 0), song("", "", 75.0, 0)) && !is_same(song("", "X", 60.0, 0), song("", "Y", 60.0, 0)));
     }

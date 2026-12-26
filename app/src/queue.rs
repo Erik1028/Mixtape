@@ -35,8 +35,8 @@ pub struct Queue {
     repeat: Repeat,
     /// Up to here in the order are songs that were wished for; if not beyond the present one, there are none.
     until: usize,
-    /// The present one was wished for, too.
-    is_wish: bool,
+    /// So many that were wished for were heard one after the other, the present one the last of them.
+    heard: usize,
     /// Songs of the list that can't be played, or were taken out.
     bad: HashSet<usize>,
     failed_in_a_row: usize,
@@ -83,7 +83,7 @@ impl Queue {
             return vec![];
         }
         self.list = list;
-        (self.until, self.is_wish) = (0, false);
+        (self.until, self.heard) = (0, 0);
         self.named.clear();
         self.bad.clear();
         self.failed_in_a_row = 0;
@@ -149,12 +149,13 @@ impl Queue {
     fn go(&mut self, mut place: usize, forward: bool) {
         let wished = self.at + 1..self.until.max(self.at + 1);
         let n = wished.len();
-        let is_wish = forward && wished.contains(&place);
+        let mut heard = if forward && wished.contains(&place) { self.heard + place - self.at } else { 0 };
         if !forward && place < self.at {
-            // Back: if the one that is left was wished for, it waits again.
-            let n = n + self.is_wish as usize;
-            self.order[place + 1..wished.end].rotate_right(n);
-            self.until = place + 1 + n;
+            // Back: those that are left and were wished for wait again.
+            let again = self.heard.min(self.at - place);
+            heard = self.heard - again;
+            self.order[place + 1..wished.end].rotate_right(n + again);
+            self.until = place + 1 + n + again;
         } else if forward && place >= wished.end && self.order[wished].iter().any(|i| !self.bad.contains(i)) {
             // This one had begun already when the wish came: they are heard after it.
             self.order[self.at + 1..=place].rotate_left(n);
@@ -163,7 +164,7 @@ impl Queue {
         } else if n == 0 || (place > self.at) != forward {
             self.until = 0; // or it went around
         }
-        (self.at, self.is_wish) = (place, is_wish);
+        (self.at, self.heard) = (place, heard);
     }
 
     /// Hear these after the present song: before those that were wished for already, or after them. A song that waits
@@ -263,7 +264,7 @@ impl Queue {
             let song = self.order[place];
             let waiting: Vec<usize> = self.order.drain(wished).collect();
             self.at = self.order.iter().position(|i| *i == song).unwrap_or(0);
-            (self.until, self.is_wish) = (self.at + 1 + waiting.len(), false);
+            (self.until, self.heard) = (self.at + 1 + waiting.len(), 0);
             self.order.splice(self.at + 1..self.at + 1, waiting);
             self.failed_in_a_row = 0;
         }
@@ -318,6 +319,7 @@ impl Queue {
         self.order.retain(|i| !waiting.contains(i));
         self.at = self.order.iter().position(|i| *i == now).unwrap_or(0);
         self.until = self.at + 1 + waiting.len();
+        self.heard = self.heard.min(1); // before it there are others now
         self.order.splice(self.at + 1..self.at + 1, waiting);
         vec![self.prepare()]
     }
@@ -336,7 +338,7 @@ impl Queue {
                 if let Some(index) = named.filter(|index| !self.order.contains(index)) {
                     // It was taken out when it had begun already: now it is heard all the same.
                     self.order.insert(self.at + 1, index);
-                    self.until += (self.until > self.at + 1) as usize;
+                    self.until = self.until.max(self.at + 1) + 1;
                     self.bad.remove(&index);
                 }
                 if let Some(place) = named.and_then(|index| self.order.iter().position(|i| *i == index)) {
@@ -701,6 +703,134 @@ mod tests {
         assert_eq!(f.rest(3), "0 100 101");
         assert_eq!(step(&mut f, true), is("2", "", "3 4 5"));
         assert_eq!(step(&mut f, false), is("1", "", "2 3 4 5"));
+        // The second of them, and back over both.
+        f.play(4, 0);
+        wish(&mut f, &[100, 101, 102], false);
+        step(&mut f, true);
+        assert_eq!(step(&mut f, true), is("101", "102", "1 2 3"));
+        assert_eq!(step(&mut f, false), is("100", "101 102", "1 2 3"));
+        assert_eq!(step(&mut f, false), is("0", "100 101 102", "1 2 3"));
+    }
+
+    /// Whatever is pressed: what is shown to wait is what comes, and nothing is lost or comes twice.
+    #[test]
+    fn anything_in_any_order() {
+        let mut seed = 88172645463325252u64;
+        let mut any = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let titles = |songs: Vec<Arc<Track>>| songs.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
+        for round in 0..400 {
+            let mut f = Fake::new(any(2) == 0, [Repeat::Off, Repeat::All][any(2)], &[]);
+            let songs = 1 + any(6);
+            f.play(songs, any(songs));
+            let mut dropped: HashSet<String> = HashSet::new();
+            let mut number = 100;
+            for _ in 0..60 {
+                if f.now.is_none() {
+                    break;
+                }
+                let (before, waiting, heard) = (f.heard(), titles(f.queue.waiting()), f.queue.heard);
+                let mut expect = None;
+                match any(10) {
+                    0 | 1 => {
+                        let first = any(2) == 0;
+                        let new: Vec<usize> = (0..1 + any(3)).map(|i| number + i).collect();
+                        number += new.len();
+                        wish(&mut f, &new, first);
+                        let new: Vec<String> = new.iter().map(|n| n.to_string()).collect();
+                        expect = Some((before, if first { [new, waiting].concat() } else { [waiting, new].concat() }));
+                    }
+                    2 if !waiting.is_empty() => {
+                        let i = any(waiting.len());
+                        let begun = f.next.clone().filter(|_| any(3) == 0);
+                        let all = f.queue.drop_waiting(Some(i));
+                        f.does(all);
+                        let mut left = waiting.clone();
+                        let gone = left.remove(i);
+                        if let Some(begun) = begun {
+                            // It was fading in already.
+                            let name = begun.path.file_stem().unwrap().to_string_lossy().into_owned();
+                            f.now = Some(begun.clone());
+                            f.hears(&Event::Started(begun.id));
+                            if i > 0 {
+                                left.remove(0);
+                                dropped.insert(gone);
+                            }
+                            expect = Some((name, left));
+                        } else {
+                            dropped.insert(gone);
+                            expect = Some((before, left));
+                        }
+                    }
+                    3 if !waiting.is_empty() => {
+                        let (from, to) = (any(waiting.len()), any(waiting.len()));
+                        let all = f.queue.move_waiting(from, to);
+                        f.does(all);
+                        let mut moved = waiting;
+                        let song = moved.remove(from);
+                        moved.insert(to, song);
+                        expect = Some((before, moved));
+                    }
+                    4 if !waiting.is_empty() => {
+                        let i = any(waiting.len());
+                        let all = f.queue.play_waiting(i, true);
+                        f.does(all);
+                        dropped.extend(waiting[..i].iter().cloned());
+                        expect = Some((waiting[i].clone(), waiting[i + 1..].to_vec()));
+                    }
+                    5 => {
+                        let coming = titles(f.queue.coming(99));
+                        if !coming.is_empty() {
+                            let i = any(coming.len());
+                            let all = f.queue.play_waiting(i, false);
+                            f.does(all);
+                            expect = Some((coming[i].clone(), waiting));
+                        }
+                    }
+                    6 => {
+                        let on = !f.queue.shuffle();
+                        let all = f.queue.set_shuffle(on);
+                        f.does(all);
+                        expect = Some((before, waiting));
+                    }
+                    7 if f.queue.at > 0 => {
+                        let all = f.queue.step(false, 0.0, true);
+                        f.does(all);
+                        let again = if heard > 0 { vec![before] } else { vec![] };
+                        expect = Some((f.heard(), [again, waiting].concat()));
+                    }
+                    8 if !waiting.is_empty() => {
+                        let all = f.queue.step(true, 0.0, true);
+                        f.does(all);
+                        expect = Some((waiting[0].clone(), waiting[1..].to_vec()));
+                    }
+                    _ if !waiting.is_empty() => {
+                        f.over();
+                        expect = Some((waiting[0].clone(), waiting[1..].to_vec()));
+                    }
+                    _ => f.over(),
+                }
+                if f.now.is_none() {
+                    break;
+                }
+                let is = (f.heard(), titles(f.queue.waiting()));
+                if let Some(expect) = expect {
+                    assert_eq!(is, expect, "round {round}");
+                }
+                let all = [vec![is.0], is.1, titles(f.queue.coming(99))].concat();
+                assert_eq!(all.iter().collect::<HashSet<_>>().len(), all.len(), "round {round}: twice in {all:?}");
+                assert!(all.iter().all(|t| !dropped.contains(t)), "round {round}: {dropped:?} in {all:?}");
+                let mut places = f.queue.order.clone();
+                places.sort();
+                places.dedup();
+                assert_eq!(places.len(), f.queue.order.len(), "round {round}");
+                assert!((0..f.queue.list.len()).all(|i| places.contains(&i) || f.queue.bad.contains(&i)), "round {round}");
+            }
+        }
     }
 
     #[test]

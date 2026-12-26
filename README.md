@@ -29,7 +29,8 @@ Mixtape's next version. Until it can do all that the C# app can, that one stays 
 The window keeps its settings, the list of songs and how loud they are (`levels.txt`) in `%APPDATA%\Mixtape-rust`. On its
 first start it reads the music folder, the volume, shuffle, what is done to the sound, the height of the rows, where ffmpeg is
 and what was chosen for lyrics from the C# app's settings; it never writes there. If it ever stops by itself, the reason
-is in `crash.txt` beside its settings. For tests: `--data-dir`, `--folder`, `--ipod`, `--away` and `--render` (see `app/src/main.rs`).
+is in `crash.txt` beside its settings. A damaged song or picture isn't one: what reads those files is a lot of code by others, and
+if it gives up in the middle, that file just can't be read (`player/src/guard.rs`). For tests: `--data-dir`, `--folder`, `--ipod`, `--away` and `--render` (see `app/src/main.rs`).
 
 An iPod is a drive with the folder `iPod_Control`. The app looks when it starts, when Windows says that something was
 plugged in or out, and on Rescan. The tags of songs in its `Music` folder
