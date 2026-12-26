@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod copy;
 mod cover;
 mod draw;
 mod ipod;
@@ -16,6 +17,8 @@ mod ui;
 use settings::Settings;
 use std::path::PathBuf;
 
+/// These are for tests; with any of them but `--folder`, a real iPod is neither looked for nor written to.
+///
 /// `--data-dir <folder>`  settings and library somewhere else, and nothing taken from the other Mixtape
 /// `--folder <folder>`    the music folder, for this time
 /// `--ipod <folder>`      a folder that is taken for an iPod, as if it were a drive
@@ -36,6 +39,9 @@ fn main() {
         let from = std::backtrace::Backtrace::force_capture();
         settings::write(&log, format!("{when} {}\n{why}\n{from}\n", env!("CARGO_PKG_VERSION")).as_bytes());
     }));
+    if args.iter().any(|a| ["--data-dir", "--ipod", "--away", "--media", "--render"].contains(&a.as_str())) {
+        ipod::only_pretend();
+    }
     let ipods: Vec<PathBuf> = after("--ipod", 1).into_iter().map(PathBuf::from).collect();
     let mut settings = Settings::load(&data, &other);
     if let Some(folder) = after("--folder", 1) {

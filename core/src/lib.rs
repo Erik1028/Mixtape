@@ -9,6 +9,7 @@ pub mod device;
 pub mod edit;
 pub mod hash58;
 pub mod play_counts;
+pub mod put;
 pub mod read;
 pub mod safe_write;
 pub mod sign;
@@ -29,6 +30,8 @@ pub enum Error {
     NotVerified(String),
     /// As above, and putting the earlier one back failed too: the text says where the good copy is.
     NotRestored(String),
+    /// It could be done, but it is better not to; why.
+    Refused(String),
     Io(std::io::Error),
 }
 
@@ -37,7 +40,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Damaged(s) | Error::NotVerified(s) | Error::NotRestored(s) => f.write_str(s),
+            Error::Damaged(s) | Error::NotVerified(s) | Error::NotRestored(s) | Error::Refused(s) => f.write_str(s),
             Error::CantSign(s) => f.write_str(s),
             Error::Io(e) => e.fmt(f),
         }

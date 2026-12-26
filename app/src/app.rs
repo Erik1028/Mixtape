@@ -1,13 +1,14 @@
 //! The window, and everything between it, the player and the files.
 
 use crate::draw::Canvas;
-use crate::ipod::{self, Ask, Ipod};
+use crate::copy::{self, Copying, Told};
+use crate::ipod::{self, Ask, Ipod, News};
 use crate::library::{self, Found, Scanner, Track};
 use crate::media::{Media, Wish};
 use crate::queue::{Do, Queue, Repeat};
 use crate::settings::Settings;
 use crate::text::Text;
-use crate::ui::{Act, Hit, Key, STRIP, Ui, View};
+use crate::ui::{Act, Hit, Key, Progress, STRIP, Ui, View};
 use crate::{cover, once};
 use image::RgbaImage;
 use mixtape_player::output::Speakers;
@@ -33,7 +34,8 @@ enum Msg {
     Found(Found),
     Cover(PathBuf, Option<RgbaImage>),
     /// All that are connected.
-    Ipods(Vec<Arc<Ipod>>),
+    Ipods(News),
+    Copy(Told),
     /// Chosen, or not.
     Folder(Option<PathBuf>),
 }
@@ -61,6 +63,11 @@ struct App {
     ipods: Vec<Arc<Ipod>>,
     /// The thread that looks for them.
     ask: Sender<Ask>,
+    copying: Option<Copying>,
+    /// The iPod that was pulled out while songs were copied to it: that has been said.
+    lost: Option<PathBuf>,
+    /// Close when that is done.
+    closing: bool,
     window: Option<(Rc<Window>, Surface)>,
     dirty: Dirty,
     stepped: Instant,
@@ -83,7 +90,7 @@ pub fn run(settings: Settings, data: PathBuf, ipods: Vec<PathBuf>, away: bool, m
     let tell = proxy.clone();
     let player = Player::new(Speakers::default(), Some(data.join("levels.txt")), move |e| drop(tell.send_event(Msg::Player(e))));
     let tell = proxy.clone();
-    let ask = ipod::watch(ipods, data.clone(), move |all| drop(tell.send_event(Msg::Ipods(all))));
+    let ask = ipod::watch(ipods, data.clone(), move |news| drop(tell.send_event(Msg::Ipods(news))));
     let mut app = App::new(settings, data, proxy, player, ask);
     (app.away, app.with_media) = (away, media);
     let _ = events.run_app(&mut app);
@@ -92,6 +99,7 @@ pub fn run(settings: Settings, data: PathBuf, ipods: Vec<PathBuf>, away: bool, m
 fn ui(settings: &Settings, library: &[Arc<Track>], size: (f32, f32), scale: f32) -> Ui {
     let mut ui = Ui::new(scale, size, settings.sort);
     ui.has_folder = !settings.folders.is_empty();
+    ui.can_convert = copy::ffmpeg().is_some();
     ui.now.volume = settings.volume;
     ui.now.muted = settings.muted;
     ui.now.shuffle = settings.shuffle;
@@ -113,7 +121,7 @@ impl App {
         let now = Instant::now();
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
-            proxy, data, settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, window: None, dirty: Dirty::All, stepped: now,
+            proxy, data, settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, copying: None, lost: None, closing: false, window: None, dirty: Dirty::All, stepped: now,
             mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: false,
         };
         app.set_volume();
@@ -281,13 +289,41 @@ impl App {
             if lost {
                 self.forget_song();
             }
-            self.ui.say(format!("“{}” is no longer connected{}", gone.name, if lost { ", so its song stopped" } else { "" }));
+            if self.lost.take().is_none_or(|l| l != gone.root) {
+                self.ui.say(format!("“{}” is no longer connected{}", gone.name, if lost { ", so its song stopped" } else { "" }));
+            }
         } else if let Some(come) = come {
             self.ui.say(format!("“{}” is connected", come.name));
         }
         self.ipods = now.clone();
         self.ui.set_ipods(now);
         self.dirty = Dirty::All;
+    }
+
+    fn copy(&mut self, root: PathBuf, songs: Vec<Arc<Track>>) {
+        let Some(ipod) = self.ipods.iter().find(|i| i.root == root).filter(|_| self.copying.is_none()) else { return };
+        self.ui.copying = Some(Progress { to: ipod.name.clone(), root: root.clone(), done: 0, of: songs.len(), title: String::new(), stopping: false });
+        let proxy = self.proxy.clone();
+        self.copying = Some(Copying::start(root, songs, copy::ffmpeg(), self.data.clone(), move |t| drop(proxy.send_event(Msg::Copy(t)))));
+    }
+
+    fn copy_says(&mut self, told: Told) {
+        self.dirty = Dirty::All;
+        let outcome = match told {
+            Told::At(done, title) => {
+                if let Some(progress) = &mut self.ui.copying {
+                    (progress.done, progress.title) = (done, title);
+                }
+                return;
+            }
+            Told::Done(outcome) => outcome,
+        };
+        self.copying = None;
+        let (to, root) = self.ui.copying.take().map_or(Default::default(), |p| (p.to, p.root));
+        self.lost = Some(root).filter(|r| outcome.trouble.is_some() && !r.is_dir());
+        self.ui.settle();
+        let _ = self.ask.send(Ask::Look);
+        self.ui.say(said(&outcome, &to));
     }
 
     /// Its file is gone for good: nothing is playing, and nothing follows.
@@ -373,8 +409,29 @@ impl App {
             }
             Act::Folder => self.choose_folder(),
             Act::Rescan => {
-                let _ = self.ask.send(Ask::Look);
+                let _ = self.ask.send(Ask::LookAgain);
                 self.scan();
+            }
+            Act::Copy(root, songs) => self.copy(root, songs),
+            Act::StopCopying => {
+                if let Some(copying) = &self.copying {
+                    copying.stop();
+                }
+            }
+            Act::Eject(root) => {
+                // The player holds the file it plays.
+                if self.ui.now.track.as_ref().is_some_and(|t| t.path.starts_with(&root)) {
+                    self.forget_song();
+                }
+                let _ = self.ask.send(Ask::Eject(root));
+            }
+            Act::Close if self.copying.is_some() => {
+                // What was copied has to be listed first; that takes a moment.
+                self.closing = true;
+                self.act(Act::StopCopying, events);
+                if let Some(progress) = &mut self.ui.copying {
+                    progress.stopping = true;
+                }
             }
             Act::Close => {
                 self.save();
@@ -585,7 +642,17 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
             Msg::Player(event) => self.player_says(event),
-            Msg::Ipods(all) => self.see_ipods(all),
+            Msg::Ipods(News::All(all)) => self.see_ipods(all),
+            Msg::Ipods(News::Say(what)) => {
+                self.ui.say(what);
+                self.dirty = Dirty::All;
+            }
+            Msg::Copy(told) => {
+                self.copy_says(told);
+                if self.closing && self.copying.is_none() {
+                    self.act(Act::Close, events);
+                }
+            }
             Msg::Found(found) => self.found(found),
             Msg::Cover(path, cover) => {
                 if self.ui.now.track.as_ref().is_some_and(|t| t.path == path) {
@@ -708,8 +775,24 @@ impl ApplicationHandler<Msg> for App {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.copying = None; // waits for it
         self.save();
         self.player.stop();
+    }
+}
+
+/// How the copying went, in one line.
+fn said(o: &copy::Outcome, to: &str) -> String {
+    let songs = if o.copied == 1 { "1 song was".into() } else { format!("{} songs were", o.copied) };
+    let copied = format!("{songs} copied to “{to}”");
+    match (&o.trouble, o.failed.first()) {
+        (Some(why), _) if o.copied == 0 => format!("Nothing was copied. {why}"),
+        (Some(why), _) => format!("{copied}, then it stopped. {why}"),
+        (None, Some((title, why))) if o.copied == 0 && o.failed.len() == 1 => format!("“{title}” wasn't copied: {why}"),
+        (None, Some((title, why))) if o.failed.len() == 1 => format!("{copied}, but not “{title}”: {why}"),
+        (None, Some((title, why))) => format!("{copied}, {} were not. “{title}”: {why}", o.failed.len()),
+        (None, None) if o.stopped => format!("Stopped. {copied}"),
+        (None, None) => copied,
     }
 }
 
@@ -754,6 +837,15 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
         "search" => ui.typed("ar"),
         "nothing" => ui.typed("qqq"),
         "sound" => (ui.sounding, ui.sound.eq, ui.sound.fade, ui.sound.bands) = (true, true, true, [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        "ask" | "copying" | "albums-ask" => {
+            ui.show(if page == "albums-ask" { View::Albums } else { View::Songs });
+            ui.key(Key::Down, &mut acts);
+            if page == "copying" {
+                ui.copying = Some(Progress { to: "Anna iPodja".into(), root: PathBuf::new(), done: 4, of: 12, title: "Signal Fire".into(), stopping: false });
+            } else {
+                ui.ask();
+            }
+        }
         "message" => ui.say("Can't play “Something”: there is no sound in this file".into()),
         _ => (0..2).for_each(|_| ui.key(Key::Down, &mut acts)),
     }

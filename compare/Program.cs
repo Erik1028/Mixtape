@@ -7,8 +7,8 @@ using System.Text;
 using iPodCommander;
 
 var o = new StringBuilder();
-byte[] file = args[0] == "ipods" ? [] : File.ReadAllBytes(args[1]);
-ulong a = args.Length > 2 ? ulong.Parse(args[2]) : 0, n = args.Length > 3 ? ulong.Parse(args[3]) : 0;
+byte[] file = args[0] is "ipods" or "add" ? [] : File.ReadAllBytes(args[1]);
+ulong a = args.Length > 2 && args[0] != "add" ? ulong.Parse(args[2]) : 0, n = args.Length > 3 && args[0] != "add" ? ulong.Parse(args[3]) : 0;
 switch (args[0])
 {
     case "dump": o.Append(Dump(ITunesDbReader.Read(file))); break;
@@ -17,8 +17,18 @@ switch (args[0])
     case "sign": Signatures(); break;
     case "bench": Bench(); break;
     case "ipods": Ipods(); break;
+    case "add": Add(); break;
 }
 using (var stdout = Console.OpenStandardOutput()) stdout.Write(new UTF8Encoding(false).GetBytes(o.ToString()));
+
+// These songs onto a folder like an iPod, never a drive: to see that both write the same about them.
+void Add()
+{
+    if (Path.GetPathRoot(Path.GetFullPath(args[1])) == Path.GetFullPath(args[1])) throw new ArgumentException("a drive");
+    var lib = IpodLibrary.Load(DeviceDetector.Build(args[1])!);
+    foreach (string song in args[2..]) lib.AddFile(song);
+    lib.Save();
+}
 
 // The system's name is not in Mixtape.Core but in the Windows app; run.py knows what it must be.
 void Ipods()

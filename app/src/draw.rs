@@ -209,6 +209,8 @@ pub enum Icon {
     Disc,
     Person,
     Ipod,
+    /// A triangle over a line.
+    Eject,
     Back,
     Minimize,
     Maximize,
@@ -236,6 +238,10 @@ impl Icon {
                 }
                 rect(&mut f, 5.6, 3.6, 4.8, 3.2);
                 l.push_circle(8.0, 10.7, 1.9);
+            }
+            Icon::Eject => {
+                shape(&mut f, &[(8.0, 3.0), (13.4, 9.6), (2.6, 9.6)], true);
+                rect(&mut f, 2.6, 11.4, 10.8, 2.0);
             }
             Icon::Pause => {
                 rect(&mut f, 3.6, 2.6, 3.2, 10.8);

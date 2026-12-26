@@ -4,13 +4,14 @@ use crate::chunk::{header, put_u32, text_mhod};
 use crate::device::{Device, Generation, System};
 use crate::edit::{Database, NewTrack, TrackEdit};
 use crate::play_counts::{self, Entry};
+use crate::put::{self, Adder, Song};
 use crate::read::Library;
 use crate::safe_write::{self, Expected};
 use crate::sign::{self, Scheme};
 use crate::{Error, hash58, mac_time, sysinfo};
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Two songs, a master playlist and "Favourites" with the second song, in both copies.
 fn database() -> Vec<u8> {
@@ -287,4 +288,104 @@ fn property_lists_cut_off_anywhere_do_no_harm() {
             let _ = sysinfo::plist(&bad); // no panic is all
         }
     }
+}
+
+#[test]
+fn songs_are_put_onto_an_ipod() {
+    let folder = Folder::new("put");
+    let guid = "000A270013579BDF";
+    let mut db = database();
+    sign::sign(&mut db, Scheme::Hash58, Some(guid)).unwrap();
+    let info = format!("ModelNumStr: xMB562LL/A\nFirewireGuid: 0x{guid}\n");
+    let root = ipod(&folder, &info, &db);
+    let (list, counts, music) = (root.join("iPod_Control/iTunes/iTunesDB"), root.join("iPod_Control/iTunes/Play Counts"), root.join("iPod_Control/Music"));
+    for (name, files) in [("F00", 2), ("F01", 1), ("Fxx", 0)] {
+        fs::create_dir_all(music.join(name)).unwrap();
+        (0..files).for_each(|i| fs::write(music.join(name).join(format!("{i}.mp3")), "x").unwrap());
+    }
+    let before = Library::read(&db).unwrap();
+    // Every song was played three times on the iPod since.
+    let played: Vec<u8> = [0x7064_686Du32, 0x60, 16, before.tracks.len() as u32].into_iter().chain([0; 20]).chain((0..before.tracks.len()).flat_map(|_| [3, 0, 0, 80])).flat_map(u32::to_le_bytes).collect();
+    fs::write(&counts, &played).unwrap();
+    let (one, two) = (folder.file("One.MP3"), folder.file("two.m4a"));
+    fs::write(&one, vec![7; 600_000]).unwrap();
+    fs::write(&two, "music").unwrap();
+    let files = || walk(&music);
+    let old = files();
+
+    let song = Song { title: "Őszi séta".into(), artist: "A".into(), album: "B".into(), album_artist: "Various".into(), genre: "Pop".into(), composer: "C".into(), year: 1999, track_number: 3, total_tracks: 9, disc_number: 2, total_discs: 2,
+        length_ms: 1234, bitrate: 256, sample_rate: 44100, kind: put::MP3, has_lyrics: true };
+    let open = || Adder::open(Device::find(&root, 0).unwrap());
+    let mut adder = open().unwrap();
+    adder.add(&one, &song, &|| true).unwrap();
+    adder.add(&two, &Song { title: "two".into(), kind: put::AAC, ..Song::default() }, &|| true).unwrap();
+    assert_eq!(fs::read(&list).unwrap(), db, "nothing is listed before it is saved");
+    // One that isn't there, an empty one, and one that is stopped halfway: they leave nothing behind.
+    let there = files().len();
+    fs::write(folder.file("empty.mp3"), "").unwrap();
+    let asked = std::cell::Cell::new(0);
+    let twice = || asked.replace(asked.get() + 1) < 2;
+    assert!(adder.add(&folder.file("none.mp3"), &song, &|| true).is_err() && adder.add(&folder.file("empty.mp3"), &song, &|| true).is_err());
+    assert!(matches!(adder.add(&one, &song, &twice), Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted));
+    assert_eq!((files().len(), there), (old.len() + 2, old.len() + 2));
+    assert_eq!(adder.save().unwrap(), 2);
+
+    let bytes = fs::read(&list).unwrap();
+    assert_eq!(sign::matches(&bytes, guid), Some(true));
+    let after = Library::read(&bytes).unwrap();
+    assert!(after.warnings.is_empty() && after.tracks.len() == before.tracks.len() + 2 && !counts.exists());
+    for (a, b) in after.tracks.iter().zip(&before.tracks) {
+        assert_eq!((a.id, &a.title, a.play_count, a.rating), (b.id, &b.title, b.play_count + 3, 80), "played on the iPod, though songs were added");
+    }
+    let new = &after.tracks[before.tracks.len()];
+    let text = |s: &Option<String>| s.clone().unwrap_or_default();
+    assert_eq!([text(&new.title), text(&new.artist), text(&new.album), text(&new.album_artist), text(&new.genre), text(&new.composer)], ["Őszi séta", "A", "B", "Various", "Pop", "C"]);
+    assert_eq!((new.year, new.track_number, new.disc_number, new.total_discs, new.length_ms, new.file_size, new.sample_rate, new.has_lyrics), (1999, 3, 2, 2, 1234, 600_000, 44100, true));
+    let location = text(&new.location);
+    assert!(location.starts_with(":iPod_Control:Music:F01:ipcm") && location.ends_with(".mp3"), "{location}: the emptiest folder, a small ending");
+    assert_eq!(fs::read(Device::find(&root, 0).unwrap().file(&location).unwrap()).unwrap(), fs::read(&one).unwrap());
+    let master = after.playlists.iter().find(|p| p.is_master).unwrap();
+    assert!(after.tracks[before.tracks.len()..].iter().all(|t| master.tracks.contains(&t.id) && t.dbid != 0));
+    assert_eq!(fs::read(list.with_file_name("iTunesDB.bak")).unwrap(), db);
+
+    // Left over from a time when it was pulled out: only what we made, and only if it isn't listed.
+    fs::write(music.join("F00/ipcm1.mp3"), "left").unwrap();
+    fs::write(music.join("F00/ipcm2.mp3"), "another size").unwrap();
+    let left = |l: &str, n| (format!(":iPod_Control:Music:{l}"), n);
+    let all = [left("F00:ipcm1.mp3", 4), left("F00:ipcm2.mp3", 4), left("F00:none.mp3", 4), (location.clone(), 600_000), (":iPod_Control:iTunes:iTunesDB".into(), bytes.len() as u32), left("..:iTunes:iTunesDB", bytes.len() as u32)];
+    assert_eq!((open().unwrap().clean(&all), files().len()), (1, there + 1));
+    assert!(list.exists() && music.join("F00/ipcm2.mp3").exists());
+
+    // Given up, or the list was changed by somebody else: all is as it was.
+    let old = files();
+    let mut adder = open().unwrap();
+    adder.add(&one, &song, &|| true).unwrap();
+    drop(adder);
+    assert_eq!(files(), old);
+    let mut adder = open().unwrap();
+    adder.add(&one, &song, &|| true).unwrap();
+    fs::write(&list, &db).unwrap();
+    assert!(matches!(adder.save(), Err(Error::Refused(_))) && files() == old && fs::read(&list).unwrap() == db);
+
+    // Those that are never written to.
+    let refused = || matches!(open(), Err(Error::Refused(_)));
+    assert!(!refused());
+    fs::write(root.join(".rockbox/rockbox.ipod"), b"EncoreOS").unwrap();
+    assert!(refused());
+    fs::remove_file(root.join(".rockbox/rockbox.ipod")).unwrap();
+    for (info, db) in [(info.replace("1357", "1358"), db.clone()), (info.replace("B562", "B598"), db.clone()), ("ModelNumStr: xMB562LL/A".into(), database()), (String::new(), database()), ("ModelNumStr: M9807".into(), vec![]), ("ModelNumStr: M9807".into(), db[..db.len() - 40].to_vec())] {
+        fs::write(root.join("iPod_Control/Device/SysInfo"), &info).unwrap();
+        fs::write(&list, &db).unwrap();
+        assert!(open().is_err(), "{info}");
+    }
+    fs::write(&list, database()).unwrap();
+    assert!(!refused(), "a mini, unsigned");
+    fs::remove_file(&list).unwrap();
+    assert!(refused());
+}
+
+fn walk(folder: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<_> = fs::read_dir(folder).unwrap().flatten().flat_map(|f| if f.path().is_dir() { walk(&f.path()) } else { vec![f.path()] }).collect();
+    all.sort();
+    all
 }

@@ -1,6 +1,7 @@
 //! What is in the window: where it is, how it looks, and what a click or a key means. It knows no window and no
 //! player; what they must do is returned as [`Act`]s.
 
+use crate::copy;
 use crate::draw::{Align, Canvas, Color, Icon, Rect, picture, rgb};
 use crate::ipod::Ipod;
 use crate::library::{Track, fold};
@@ -9,7 +10,7 @@ use crate::settings::Sound;
 use crate::text::{Font, Weight};
 use image::RgbaImage;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
@@ -109,6 +110,10 @@ pub enum Act {
     Repeat,
     Folder,
     Rescan,
+    /// These songs onto the iPod there.
+    Copy(PathBuf, Vec<Arc<Track>>),
+    StopCopying,
+    Eject(PathBuf),
     DragWindow,
     Minimize,
     Maximize,
@@ -152,6 +157,15 @@ pub enum Hit {
     Back,
     PlayAll,
     ShuffleAll,
+    /// Copy what is in the list to the iPod; or eject the one that is shown.
+    ToIpod,
+    Eject,
+    /// The question before copying: where there is nothing, only the selected, all, none.
+    Question,
+    CopyOne,
+    CopyAll,
+    Cancel,
+    StopCopying,
     Column(u8),
     Row(usize),
     Scrollbar,
@@ -186,6 +200,55 @@ pub struct Now {
     pub repeat: Repeat,
     pub volume: f32,
     pub muted: bool,
+}
+
+/// Asked before anything is copied.
+struct Question {
+    ipod: Arc<Ipod>,
+    /// What is selected in the list, if that isn't all of it, and what it is.
+    one: Option<(Offer, &'static str)>,
+    all: Offer,
+}
+
+/// Songs that could be copied.
+struct Offer {
+    songs: Vec<Arc<Track>>,
+    /// So many more are there already, or can't be converted.
+    there: usize,
+    cannot: usize,
+    bytes: u64,
+    fits: bool,
+}
+
+impl Offer {
+    fn new(ipod: &Ipod, songs: &[Arc<Track>], can_convert: bool) -> Offer {
+        let missing = ipod.missing(songs);
+        let there = songs.len() - missing.len();
+        let (songs, cannot): (Vec<_>, Vec<_>) = missing.into_iter().partition(|t| can_convert || copy::is_known(&t.path));
+        let bytes = songs.iter().map(|t| copy::size(t)).sum();
+        Offer { songs, there, cannot: cannot.len(), bytes, fits: ipod.space.is_none_or(|(free, _)| free >= bytes + copy::SPARE) }
+    }
+
+    fn is_good(&self) -> bool {
+        !self.songs.is_empty() && self.fits
+    }
+}
+
+/// What is being copied now.
+pub struct Progress {
+    pub to: String,
+    pub root: PathBuf,
+    pub done: usize,
+    pub of: usize,
+    pub title: String,
+    pub stopping: bool,
+}
+
+struct Asked {
+    all: Rect,
+    cancel: Rect,
+    one: Option<Rect>,
+    every: Rect,
 }
 
 struct Panel {
@@ -224,6 +287,11 @@ struct Places {
     tabs: Vec<Rect>,
     play_all: Rect,
     shuffle_all: Rect,
+    /// "To iPod" or "eject", if one of them is there.
+    third: Option<(Hit, Rect)>,
+    /// How far the copying is, under the list.
+    copying: Option<Rect>,
+    stop: Rect,
     captions: Rect,
     list: Rect,
     columns: [Rect; 4],
@@ -237,8 +305,14 @@ pub struct Ui {
     pub sound: Sound,
     /// The panel for it is open.
     pub sounding: bool,
+    question: Option<Question>,
+    pub copying: Option<Progress>,
+    /// Songs that an iPod doesn't know can be converted.
+    pub can_convert: bool,
     here: Shelf,
     ipods: Vec<(Arc<Ipod>, Shelf)>,
+    /// The iPod that was looked at last.
+    chosen: PathBuf,
     /// Which of the iPods is shown; None is this computer.
     on: Option<usize>,
     view: View,
@@ -311,7 +385,7 @@ impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
         let logo = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8();
         Ui {
-            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), sounding: false, here: Shelf::default(), ipods: vec![], on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), sounding: false, question: None, copying: None, can_convert: false, here: Shelf::default(), ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
             query: String::new(), typing: false, selected: None, scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, logo, logo_picture: None, scanning: None, has_folder: false, message: None,
         }
@@ -328,6 +402,10 @@ impl Ui {
 
     /// The iPods that are connected now.
     pub fn set_ipods(&mut self, ipods: Vec<Arc<Ipod>>) {
+        // What was asked was about how it was then.
+        if self.question.as_ref().is_some_and(|q| !ipods.iter().any(|i| Arc::ptr_eq(i, &q.ipod))) {
+            self.question = None;
+        }
         let shown = self.on.map(|i| self.ipods[i].0.clone());
         let mut before = std::mem::take(&mut self.ipods);
         let shelf = |ipod: Arc<Ipod>| match before.iter().position(|(b, _)| Arc::ptr_eq(b, &ipod)) {
@@ -404,6 +482,7 @@ impl Ui {
         if i < self.ipods.len() {
             self.on = Some(i);
             let ipod = &self.ipods[i].0;
+            self.chosen = ipod.root.clone();
             self.turn(if ipod.songs.is_empty() && !ipod.files.is_empty() { View::Files } else { View::Songs });
         }
     }
@@ -527,12 +606,18 @@ impl Ui {
         let card = Rect::new(rail.right() + m, rail.y, w - rail.right() - 2.0 * m, rail.h);
         let art = Rect::new(card.x + s(20.0), card.y + s(10.0), s(42.0), s(42.0));
         let button = |n: f32| Rect::new(card.right() - s(20.0) - n * s(96.0) - (n - 1.0) * s(10.0), card.y + s(15.0), s(96.0), s(32.0));
+        let third = match self.on {
+            Some(_) => Some((Hit::Eject, Rect::new(button(2.0).x - s(46.0), card.y + s(15.0), s(36.0), s(32.0)))),
+            None => (!self.ipods.is_empty() && self.rows.len() > 0).then(|| (Hit::ToIpod, if matches!(self.rows, Rows::Songs(_)) { button(3.0) } else { button(1.0) })),
+        };
         let tabs = self.tabs().len() as f32;
         let line = Rect::new(card.x + s(16.0), card.y + s(62.0), card.w - s(32.0), if tabs > 0.0 { s(36.0) } else { 0.0 });
         let wide = (line.w / tabs.max(1.0)).min(s(122.0)).floor();
         let tabs = (0..tabs as usize).map(|i| Rect::new(line.x + i as f32 * wide, line.y, wide - s(4.0), s(30.0))).collect();
         let captions = Rect::new(line.x, line.bottom(), line.w, s(34.0));
-        let list = Rect::new(captions.x, captions.bottom(), captions.w, card.bottom() - s(10.0) - captions.bottom());
+        let list = Rect::new(captions.x, captions.bottom(), captions.w, card.bottom() - s(if self.copying.is_some() { 62.0 } else { 10.0 }) - captions.bottom());
+        let copying = self.copying.as_ref().map(|_| Rect::new(card.x + s(16.0), card.bottom() - s(54.0), card.w - s(32.0), s(44.0)));
+        let stop = Rect::new(card.right() - s(96.0), card.bottom() - s(47.0), s(74.0), s(30.0));
         let room = captions.w - s(34.0) - s(16.0) - s(64.0);
         let mut x = captions.x + s(34.0);
         let columns = [0.38, 0.27, 0.35, 0.0].map(|part| {
@@ -540,7 +625,7 @@ impl Ui {
             x += r.w;
             r
         });
-        Places { strip, logo, buttons, deck, seek, sound, mute, volume, window, rail, search, nav, ipods, cover, rescan, folder, card, art, tabs, play_all: button(2.0), shuffle_all: button(1.0), captions, list, columns }
+        Places { strip, logo, buttons, deck, seek, sound, mute, volume, window, rail, search, nav, ipods, cover, rescan, folder, card, art, tabs, play_all: button(2.0), shuffle_all: button(1.0), third, copying, stop, captions, list, columns }
     }
 
     fn panel(&self) -> Panel {
@@ -562,6 +647,15 @@ impl Ui {
         Panel { all, eq: switch(16.0), presets, bands, top: all.y + s(102.0), bottom: all.y + s(222.0), fade: switch(277.0), seconds, even: switch(315.0) }
     }
 
+    fn asked(&self, q: &Question) -> Asked {
+        let s = |v: f32| (v * self.scale).round();
+        let all = Rect::new(((self.size.0 - s(470.0)) / 2.0).round(), ((self.size.1 - s(196.0)) / 2.0).round(), s(470.0), s(196.0));
+        let y = all.bottom() - s(50.0);
+        let every = Rect::new(all.right() - s(20.0) - s(130.0), y, s(130.0), s(32.0));
+        let one = q.one.as_ref().map(|_| Rect::new(every.x - s(10.0) - s(130.0), y, s(130.0), s(32.0)));
+        Asked { all, cancel: Rect::new(all.x + s(20.0), y, s(96.0), s(32.0)), one, every }
+    }
+
     fn row_height(&self) -> f32 {
         (ROW * self.scale).round()
     }
@@ -581,6 +675,16 @@ impl Ui {
     fn hit(&self, p: (f32, f32)) -> Hit {
         let l = self.places();
         let s = self.scale;
+        if let Some(q) = &self.question {
+            let a = self.asked(q);
+            return match () {
+                () if a.cancel.has(p) => Hit::Cancel,
+                () if a.every.has(p) => Hit::CopyAll,
+                () if a.one.is_some_and(|r| r.has(p)) => Hit::CopyOne,
+                () if a.all.has(p) => Hit::Question,
+                () => Hit::None,
+            };
+        }
         if self.sounding {
             let panel = self.panel();
             if panel.all.has(p) {
@@ -627,6 +731,12 @@ impl Ui {
         }
         if let Some(i) = l.tabs.iter().position(|r| r.has(p)) {
             return Hit::Tab(i as u8);
+        }
+        if let Some((hit, _)) = l.third.filter(|(_, r)| r.has(p)) {
+            return hit;
+        }
+        if l.copying.is_some_and(|r| r.has(p)) {
+            return if l.stop.has(p) { Hit::StopCopying } else { Hit::None };
         }
         let songs = matches!(&self.rows, Rows::Songs(s) if s.iter().any(|t| !t.gone));
         if l.play_all.has(p) && songs {
@@ -717,6 +827,16 @@ impl Ui {
     pub fn mouse_down(&mut self, p: (f32, f32), double: bool, acts: &mut Vec<Act>) {
         let hit = self.hit(p);
         self.hover = hit;
+        if self.question.is_some() {
+            match hit {
+                Hit::CopyAll => self.answer(false, acts),
+                Hit::CopyOne => self.answer(true, acts),
+                Hit::Question => {}
+                _ => self.question = None,
+            }
+            self.hover = self.hit(p);
+            return;
+        }
         // Beside the open panel: a click closes it and does nothing else, except on the strip.
         let on_panel = matches!(hit, Hit::Panel | Hit::EqOn | Hit::Preset(_) | Hit::Band(_) | Hit::FadeOn | Hit::FadeSeconds | Hit::EvenOn);
         if self.sounding && !on_panel && p.1 >= STRIP * self.scale {
@@ -783,6 +903,19 @@ impl Ui {
             Hit::Folder => acts.push(Act::Folder),
             Hit::PlayAll => acts.push(Act::Play(self.there(), 0)),
             Hit::ShuffleAll => acts.push(Act::PlayShuffled(self.there())),
+            Hit::ToIpod => self.ask(),
+            Hit::Eject => match (&self.copying, self.ipod()) {
+                (Some(copying), Some(ipod)) if copying.root == ipod.root => self.say("Songs are still being copied to it".into()),
+                (_, Some(ipod)) => acts.push(Act::Eject(ipod.root.clone())),
+                _ => {}
+            },
+            Hit::StopCopying => {
+                if let Some(copying) = &mut self.copying {
+                    copying.stopping = true;
+                    acts.push(Act::StopCopying);
+                }
+            }
+            Hit::Question | Hit::CopyOne | Hit::CopyAll | Hit::Cancel => {}
             Hit::Column(i) => {
                 self.sort = (i, self.sort.0 == i && !self.sort.1);
                 self.refill(true);
@@ -827,7 +960,46 @@ impl Ui {
 
     // ---- the keyboard ----
 
+    /// What is to be copied to the iPod? With several, to the one that was looked at last, if it takes songs.
+    pub fn ask(&mut self) {
+        if self.copying.is_some() {
+            return self.say("Songs are being copied already".into());
+        }
+        let ipods = || self.ipods.iter().map(|i| &i.0);
+        let takes = |i: &&Arc<Ipod>| i.refuses.is_none();
+        let Some(ipod) = ipods().filter(takes).find(|i| i.root == self.chosen).or(ipods().find(takes)).or(ipods().next()).cloned() else { return };
+        if let Some(why) = &ipod.refuses {
+            return self.say(why.clone());
+        }
+        let offer = |songs: &[Arc<Track>]| Offer::new(&ipod, songs, self.can_convert);
+        let of_group = |g: &Group| {
+            let album = self.view == View::Albums;
+            self.here.tracks.iter().filter(|t| if album { album_key(t) } else { fold(&t.album_artist) } == g.key).cloned().collect::<Vec<_>>()
+        };
+        let one = self.selected.filter(|_| self.rows.len() > 1);
+        let (one, all) = match &self.rows {
+            Rows::Songs(songs) => (one.and_then(|i| songs.get(i)).map(|t| (offer(std::slice::from_ref(t)), "Only this song")), offer(songs)),
+            Rows::Groups(groups) => {
+                let name = if self.view == View::Albums { "Only this album" } else { "Only this artist" };
+                (one.and_then(|i| groups.get(i)).map(|g| (offer(&of_group(g)), name)), offer(&groups.iter().flat_map(of_group).collect::<Vec<_>>()))
+            }
+        };
+        self.question = Some(Question { ipod, one: one.filter(|o| !o.0.songs.is_empty()), all });
+    }
+
+    fn answer(&mut self, one: bool, acts: &mut Vec<Act>) {
+        let Some(q) = self.question.take() else { return };
+        let offer = if one { q.one.as_ref().map(|o| &o.0) } else { Some(&q.all) };
+        match offer.filter(|o| o.is_good()) {
+            Some(offer) => acts.push(Act::Copy(q.ipod.root.clone(), offer.songs.clone())),
+            None => self.question = Some(q),
+        }
+    }
+
     pub fn typed(&mut self, text: &str) {
+        if self.question.is_some() {
+            return;
+        }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
         if !text.is_empty() {
             self.typing = true;
@@ -838,6 +1010,14 @@ impl Ui {
 
     pub fn key(&mut self, key: Key, acts: &mut Vec<Act>) {
         let page = (self.places().list.h / self.row_height()) as isize - 1;
+        if self.question.is_some() {
+            match key {
+                Key::Enter => self.answer(false, acts),
+                Key::Escape | Key::Backspace => self.question = None,
+                _ => {}
+            }
+            return;
+        }
         match key {
             Key::Up => self.select(-1),
             Key::Down => self.select(1),
@@ -980,8 +1160,11 @@ impl Ui {
         self.paint_head(c, &l);
         self.paint_rail(c, &l);
         self.paint_strip(c);
+        self.paint_copying(c, &l);
         self.paint_message(c, &l);
-        if self.sounding {
+        if self.question.is_some() {
+            self.paint_question(c);
+        } else if self.sounding {
             self.paint_panel(c);
         }
     }
@@ -1038,6 +1221,63 @@ impl Ui {
         self.switch(c, l.fade, sound.fade, Hit::FadeOn);
         c.text(plain, "Play all songs equally loud", beside(l.even, 280.0), TEXT, Align::Left);
         self.switch(c, l.even, sound.even, Hit::EvenOn);
+    }
+
+    fn paint_question(&self, c: &mut Canvas) {
+        let Some(q) = &self.question else { return };
+        let (s, a) = (self.scale, self.asked(q));
+        c.fill(c.whole(), rgb(5, 8, 16).alpha(0.55));
+        c.round(a.all, 12.0 * s, PANEL);
+        c.outline(a.all, 12.0 * s, rgb(70, 82, 120));
+        let line = |n: f32| Rect::new(a.all.x + 20.0 * s, a.all.y + n * s, a.all.w - 40.0 * s, 22.0 * s);
+        c.text(self.font(17.0, Weight::Semibold), &format!("Copy to “{}”{}", q.ipod.name, if self.ipods.len() > 1 { format!("  ({})", q.ipod.root.display()) } else { String::new() }), line(16.0), TEXT, Align::Left);
+        let plain = self.font(14.0, Weight::Regular);
+        let new = &q.all;
+        let first = match (new.songs.len(), new.there) {
+            (0, 0) => "None of these can be copied".into(),
+            (0, _) => "All of these are on it already".into(),
+            (n, 0) => format!("{}, about {}", count(n, "song"), bytes(new.bytes)),
+            (n, there) => format!("{}, about {}  ·  {there} more {} on it already", count(n, "song"), bytes(new.bytes), if there == 1 { "is" } else { "are" }),
+        };
+        c.text(plain, &first, line(50.0), TEXT, Align::Left);
+        let converted = new.songs.iter().filter(|t| !copy::is_known(&t.path)).count();
+        let second = match () {
+            () if !new.fits => format!("There isn't enough room: {} free", bytes(q.ipod.space.map_or(0, |s| s.0))),
+            () if new.cannot > 0 => format!("{} can't be: ffmpeg.exe is needed to convert them", count(new.cannot, "other")),
+            () if converted == 0 => String::new(),
+            () if converted == new.songs.len() => "Converted to AAC on the way; your files stay as they are".into(),
+            () => format!("{converted} of them converted to AAC on the way; your files stay as they are"),
+        };
+        c.text(plain, &second, line(74.0), if new.fits && new.cannot == 0 { SUBTLE } else { rgb(240, 160, 90) }, Align::Left);
+        if let Some(((offer, _), Rows::Songs(songs))) = q.one.as_ref().zip(Some(&self.rows)) && let (Some(song), true) = (self.selected.and_then(|i| songs.get(i)), offer.is_good()) {
+            c.text(plain, &format!("Selected: “{}”", song.title), line(98.0), SUBTLE, Align::Left);
+        }
+        self.button(c, a.cancel, None, "Cancel", Hit::Cancel, false, false);
+        if let (Some(r), Some((offer, name))) = (a.one, &q.one) {
+            self.button(c, r, None, name, Hit::CopyOne, false, !offer.is_good());
+        }
+        let all = match new.songs.len() {
+            0 => "Copy".into(),
+            1 => "Copy it".to_string(),
+            n => format!("Copy all {n}"),
+        };
+        self.button(c, a.every, None, &all, Hit::CopyAll, true, !new.is_good());
+    }
+
+    fn paint_copying(&self, c: &mut Canvas, l: &Places) {
+        let (Some(r), Some(p)) = (l.copying, &self.copying) else { return };
+        let s = self.scale;
+        c.round(r, 9.0 * s, PANEL);
+        c.outline(r, 9.0 * s, BORDER);
+        let room = Rect::new(r.x + 14.0 * s, r.y + 6.0 * s, l.stop.x - r.x - 28.0 * s, 20.0 * s);
+        let what = match () {
+            () if p.stopping => "Stopping…".to_string(),
+            () if p.done >= p.of => format!("Writing the song list of “{}”…", p.to),
+            () => format!("Copying to “{}”, {} of {}{}{}", p.to, p.done + 1, p.of, if p.title.is_empty() { "" } else { "  ·  " }, p.title),
+        };
+        c.text(self.font(13.5, Weight::Regular), &what, room, TEXT, Align::Left);
+        self.slider(c, Rect::new(room.x, r.y + 27.0 * s, room.w, 10.0 * s), p.done as f32 / p.of.max(1) as f32, 0.0);
+        self.button(c, l.stop, None, "Stop", Hit::StopCopying, false, p.stopping);
     }
 
     fn switch(&self, c: &mut Canvas, r: Rect, on: bool, hit: Hit) {
@@ -1134,7 +1374,8 @@ impl Ui {
         c.round(l.art, 6.0 * s, if self.hover == Hit::Back { BORDER } else { PANEL });
         c.icon(icon, l.art, 20.0 * s, if inside { TEXT } else { BRIGHT });
         let x = l.art.right() + 14.0 * s;
-        let room = l.play_all.x - 16.0 * s - x;
+        let buttons = if matches!(self.rows, Rows::Songs(_)) { l.play_all.x } else { l.captions.right() };
+        let room = l.third.map_or(buttons, |(_, r)| r.x.min(buttons)) - 16.0 * s - x;
         c.text(self.font(20.0, Weight::Semibold), &title, Rect::new(x, l.card.y + 6.0 * s, room, 28.0 * s), TEXT, Align::Left);
         let (n, seconds) = match &self.rows {
             Rows::Songs(songs) => (count(songs.len(), "song"), songs.iter().map(|t| t.seconds).sum::<f64>()),
@@ -1152,6 +1393,15 @@ impl Ui {
             let off = songs.iter().all(|t| t.gone);
             self.button(c, l.play_all, Some(Icon::Play), "Play", Hit::PlayAll, !off, off);
             self.button(c, l.shuffle_all, Some(Icon::Shuffle), "Shuffle", Hit::ShuffleAll, false, off);
+        }
+        match l.third {
+            Some((Hit::Eject, r)) => {
+                c.round(r, 7.0 * s, if self.hover == Hit::Eject { BORDER } else { PANEL });
+                c.outline(r, 7.0 * s, rgb(52, 62, 94));
+                c.icon(Icon::Eject, r, 15.0 * s, if self.copying.is_some() { FAINT } else { TEXT });
+            }
+            Some((hit, r)) => self.button(c, r, Some(Icon::Ipod), "To iPod", hit, false, self.copying.is_some()),
+            None => {}
         }
         self.paint_tabs(c, l);
         c.fill(Rect::new(l.card.x, l.captions.y - 1.0, l.card.w, 1.0), LINE);
@@ -1410,7 +1660,7 @@ impl Ui {
         let s = self.scale;
         let font = self.font(13.5, Weight::Regular);
         let wide = (c.text.width(font, message) as f32 + 32.0 * s).min(l.card.w - 40.0 * s);
-        let r = Rect::new((l.card.x + (l.card.w - wide) / 2.0).round(), l.card.bottom() - 54.0 * s, wide, 36.0 * s);
+        let r = Rect::new((l.card.x + (l.card.w - wide) / 2.0).round(), l.card.bottom() - if l.copying.is_some() { 106.0 } else { 54.0 } * s, wide, 36.0 * s);
         c.round(r, 9.0 * s, PANEL);
         c.outline(r, 9.0 * s, rgb(70, 82, 120));
         c.text(font, message, r.inset(15.0 * s, 0.0), TEXT, Align::Centre);
@@ -1600,7 +1850,7 @@ mod tests {
         for (w, h, scale) in [(860.0, 480.0, 1.0), (1180.0, 720.0, 1.0), (1936.0, 1048.0, 1.0), (1290.0, 720.0, 1.5), (1720.0, 960.0, 2.0)] {
             for ipods in 0..=4 {
                 let mut ui = ui();
-                (ui.size, ui.scale) = ((w, h), scale);
+                (ui.size, ui.scale, ui.can_convert) = ((w, h), scale, true);
                 ui.set_ipods((0..ipods).map(|i| Arc::new(sample(Path::new(&format!("{i}:/")), 3))).collect());
                 ui.show_ipod(0);
                 assert_eq!(ui.places().ipods.len().min(3), ipods.min(3));
@@ -1614,6 +1864,20 @@ mod tests {
                 assert!(rail.windows(2).all(|p| p[0].bottom() < p[1].y) && l.rescan.right() < l.folder.x, "{w} {h} {scale}: {rail:?}");
                 assert!(l.card.right() < w && l.card.bottom() < h && l.list.h > 100.0 * scale && l.columns[3].right() <= l.list.right() + 0.5);
                 assert!(l.art.right() + 80.0 * scale < l.play_all.x);
+                assert_eq!(l.third.map(|t| t.0), (ipods > 0).then_some(Hit::Eject));
+                ui.show(View::Songs);
+                ui.copying = Some(Progress { to: "X".into(), root: PathBuf::new(), done: 1, of: 2, title: "Y".into(), stopping: false });
+                let c = ui.places();
+                let under = c.copying.unwrap();
+                assert!(c.list.bottom() < under.y && under.bottom() < c.card.bottom() && c.stop.y > under.y && c.stop.bottom() < under.bottom() && c.stop.right() < under.right() && c.list.h > 60.0 * scale);
+                if ipods > 0 {
+                    assert!(c.art.right() + 80.0 * scale < c.third.unwrap().1.x && c.third.unwrap().1.right() < c.play_all.x);
+                    ui.copying = None;
+                    ui.selected = Some(1);
+                    ui.ask();
+                    let a = ui.asked(ui.question.as_ref().unwrap());
+                    assert!(a.all.x > 0.0 && a.all.y > 0.0 && a.all.right() < w && a.all.bottom() < h && a.cancel.right() < a.one.unwrap().x && a.one.unwrap().right() < a.every.x);
+                }
                 let p = ui.panel();
                 assert!(p.all.x > 0.0 && p.all.right() < w && p.all.bottom() < h && p.all.y >= l.strip.bottom());
                 assert!(p.bands[9].right() <= p.all.right() - 17.0 * scale && p.bands[0].bottom() < p.fade.y && p.even.bottom() < p.all.bottom() - 10.0 * scale);
@@ -1671,6 +1935,89 @@ mod tests {
         assert_eq!(&ui.view, &View::Albums);
         assert!(acts.is_empty());
         assert_eq!([bytes(0), bytes(999_000_000), bytes(3_999_000_000), bytes(159_800_000_000)], ["0 MB", "999 MB", "4.0 GB", "160 GB"]);
+    }
+
+    #[test]
+    fn copying_is_asked_about_first() {
+        let mut ui = ui();
+        let click = |ui: &mut Ui, r: Rect| {
+            let mut acts = vec![];
+            ui.mouse_down(middle(r), false, &mut acts);
+            ui.mouse_up(middle(r), &mut acts);
+            acts
+        };
+        assert!(ui.places().third.is_none(), "without an iPod there is no such button");
+        ui.can_convert = true;
+        let mut ipod = sample(Path::new("X:/"), 6);
+        // One of ours is there already, under another spelling of the artist.
+        let known = ui.here.tracks[0].clone();
+        let mut same = Track::clone(&known);
+        (same.artist, same.album, same.seconds) = (format!("{}; Somebody", known.artist), "Another".into(), known.seconds + 1.0);
+        ipod.songs.push(Arc::new(same));
+        ui.set_ipods(vec![Arc::new(ipod.clone())]);
+        let button = |ui: &Ui| ui.places().third.unwrap().1;
+        let (to, all) = (button(&ui), ui.rows.len());
+        assert!(click(&mut ui, to).is_empty());
+        let q = ui.question.as_ref().unwrap();
+        assert_eq!((q.all.songs.len(), q.all.there, q.one.is_none()), (all - 1, 1, true));
+        // Beside it: it is gone, and nothing under it was pressed.
+        let play = ui.places().play_all;
+        assert!(click(&mut ui, play).is_empty() && ui.question.is_none());
+
+        let i = (0..all).find(|i| titles(&ui)[*i] != known.title).unwrap();
+        ui.selected = Some(i);
+        let chosen = titles(&ui)[i].to_string();
+        click(&mut ui, to);
+        let a = ui.asked(ui.question.as_ref().unwrap());
+        assert!(matches!(&click(&mut ui, a.one.unwrap())[..], [Act::Copy(root, songs)] if root == Path::new("X:/") && songs.len() == 1 && songs[0].title == chosen));
+        click(&mut ui, to);
+        let mut acts = vec![];
+        ui.typed("x");
+        ui.key(Key::Enter, &mut acts);
+        assert!(matches!(&acts[..], [Act::Copy(_, songs)] if songs.len() == all - 1) && ui.query.is_empty() && ui.question.is_none());
+
+        // An album; what can't be converted; no room; an iPod that takes nothing; one that went away meanwhile.
+        ui.show(View::Albums);
+        ui.selected = Some(0);
+        ui.ask();
+        assert!(ui.question.as_ref().unwrap().one.as_ref().is_none_or(|o| o.1 == "Only this album" && o.0.songs.len() < all));
+        ipod.space = Some((1000, 4 << 30));
+        ui.set_ipods(vec![Arc::new(ipod.clone())]);
+        assert!(ui.question.is_none());
+        ui.ask();
+        ui.key(Key::Enter, &mut acts);
+        assert!(acts.len() == 1 && ui.question.is_some(), "no room");
+        ui.key(Key::Escape, &mut acts);
+        ui.can_convert = false;
+        ui.ask();
+        assert!(ui.question.as_ref().is_some_and(|q| q.all.cannot == all - 1 && !q.all.is_good()));
+        ipod.refuses = Some("Not this one".into());
+        ui.set_ipods(vec![Arc::new(ipod)]);
+        ui.ask();
+        assert!(ui.question.is_none() && ui.message.as_ref().unwrap().0 == "Not this one");
+
+        // Of two, the one that was looked at.
+        let mut other = sample(Path::new("Y:/"), 6);
+        ui.set_ipods(vec![Arc::new(sample(Path::new("X:/"), 6)), Arc::new(other.clone())]);
+        for (look, asked) in [(1, "Y:/"), (0, "X:/"), (1, "Y:/")] {
+            ui.show_ipod(look);
+            ui.show(View::Songs);
+            ui.ask();
+            assert_eq!(ui.question.take().unwrap().ipod.root, Path::new(asked));
+        }
+        other.refuses = Some("Not this one".into());
+        ui.set_ipods(vec![Arc::new(sample(Path::new("X:/"), 6)), Arc::new(other)]);
+        ui.ask();
+        assert_eq!(ui.question.take().unwrap().ipod.root, Path::new("X:/"));
+
+        // While it copies: no second time, and no ejecting.
+        ui.show_ipod(0);
+        ui.copying = Some(Progress { to: "X".into(), root: "X:/".into(), done: 0, of: 2, title: String::new(), stopping: false });
+        let (eject, stop) = (button(&ui), ui.places().stop);
+        assert!(click(&mut ui, eject).is_empty());
+        assert!(matches!(&click(&mut ui, stop)[..], [Act::StopCopying]));
+        ui.copying = None;
+        assert!(matches!(&click(&mut ui, eject)[..], [Act::Eject(_)]));
     }
 
     #[test]

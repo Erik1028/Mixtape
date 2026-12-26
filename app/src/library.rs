@@ -80,6 +80,11 @@ impl Track {
         self
     }
 
+    /// Of its file, in bytes.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
     #[cfg(test)]
     pub fn named(title: &str, artist: &str, album: &str) -> Track {
         let path = format!("{artist}/{album}/{title}.flac").into();

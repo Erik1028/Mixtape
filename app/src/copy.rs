@@ -1,0 +1,404 @@
+//! Copying songs from this computer to an iPod, on threads of its own: what an iPod can't play becomes AAC on the way,
+//! by ffmpeg.
+
+use crate::ipod;
+use crate::library::Track;
+use lofty::config::ParseOptions;
+use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::mp4::{Mp4Codec, Mp4File};
+use lofty::probe::Probe;
+use lofty::tag::{Accessor, ItemKey};
+use mixtape_core::Error;
+use mixtape_core::device::Device;
+use mixtape_core::put::{self, Adder, Copied, Song};
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::mpsc::sync_channel;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// An iPod's songs are made with so many bits a second.
+const KBPS: u64 = 256;
+/// So much stays free on the iPod, for its list and what it writes itself.
+pub const SPARE: u64 = 20_000_000;
+
+pub enum Told {
+    /// This one is on its way; so many are done.
+    At(usize, String),
+    Done(Outcome),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Outcome {
+    pub copied: usize,
+    /// Those that couldn't be copied, and why.
+    pub failed: Vec<(String, String)>,
+    pub stopped: bool,
+    /// Why it ended before its time, or why nothing was kept.
+    pub trouble: Option<String>,
+}
+
+/// One that is running.
+pub struct Copying {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Copying {
+    /// `data` is where it is remembered what was copied, until the iPod's list is written.
+    pub fn start(root: PathBuf, songs: Vec<Arc<Track>>, ffmpeg: Option<PathBuf>, data: PathBuf, tell: impl Fn(Told) + Send + 'static) -> Copying {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let run = move || {
+            let outcome = copy(&root, &songs, ffmpeg.as_deref(), &data, &stopped, &tell);
+            tell(Told::Done(outcome));
+        };
+        Copying { stop, thread: Some(std::thread::Builder::new().name("copying".into()).spawn(run).expect("a thread")) }
+    }
+
+    /// No more songs; those that are there by now are kept.
+    pub fn stop(&self) {
+        self.stop.store(true, Relaxed);
+    }
+}
+
+impl Drop for Copying {
+    /// The iPod's list is written at the end: never leave before that.
+    fn drop(&mut self) {
+        self.stop();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Can an iPod play a file of this kind? Of an .m4a the inside decides, see [`fits`].
+pub fn is_known(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["mp3", "m4a", "m4b", "wav", "aif", "aiff"].iter().any(|k| e.eq_ignore_ascii_case(k)))
+}
+
+/// About so many bytes will it be there.
+pub fn size(track: &Track) -> u64 {
+    if is_known(&track.path) { track.size() } else { (track.seconds * (KBPS * 1000 / 8) as f64 * 1.03) as u64 + 50_000 }
+}
+
+/// Where ffmpeg is: beside this program, on the PATH, or where winget puts it.
+pub fn ffmpeg() -> Option<PathBuf> {
+    let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf()));
+    let path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
+    let winget = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Microsoft/WinGet/Links"));
+    beside.into_iter().chain(path).chain(winget).filter(|f| f.is_absolute()).map(|f| f.join("ffmpeg.exe")).find(|f| f.is_file())
+}
+
+/// Deleted when it is not needed any more.
+struct Temp(PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn copy(root: &Path, songs: &[Arc<Track>], ffmpeg: Option<&Path>, data: &Path, stop: &AtomicBool, tell: &dyn Fn(Told)) -> Outcome {
+    let mut outcome = Outcome::default();
+    let mut adder = match open(root) {
+        Ok(adder) => adder,
+        Err(why) => return Outcome { trouble: Some(why), ..outcome },
+    };
+    let unfinished = data.join("unfinished.json");
+    let left: Vec<Copied> = std::fs::read(&unfinished).ok().and_then(|f| serde_json::from_slice(&f).ok()).unwrap_or_default();
+    let cleaned = adder.clean(&left);
+    // Those that are on another iPod wait for that one.
+    let mut copied = if cleaned > 0 { vec![] } else { left };
+    let before = copied.len();
+    let temp = std::env::temp_dir().join(format!("mixtape-rust-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&temp);
+    let go_on = || !stop.load(Relaxed);
+    let next = AtomicUsize::new(0);
+    // Three are made ready at the same time, and only a few wait: the iPod is the slow one.
+    let (ready, come) = sync_channel(1);
+    std::thread::scope(|s| {
+        for _ in 0..3.min(songs.len()) {
+            let (ready, next, temp) = (ready.clone(), &next, &temp);
+            s.spawn(move || {
+                while go_on() {
+                    let i = next.fetch_add(1, Relaxed);
+                    let Some(track) = songs.get(i) else { break };
+                    let made = prepare(track, ffmpeg, &temp.join(format!("{i}.m4a")), &go_on);
+                    if ready.send((track, made)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(ready);
+        let come = come; // gone at the end of this block, or a thread would wait for ever to hand over its song
+        while let Ok((track, made)) = come.recv() {
+            if !go_on() {
+                break;
+            }
+            tell(Told::At(outcome.copied + outcome.failed.len(), track.title.clone()));
+            let added = made.and_then(|(file, song, _temp)| {
+                let size = std::fs::metadata(&file).map_or(0, |m| m.len());
+                if ipod::space(root).is_some_and(|(free, _)| free < size + SPARE) {
+                    outcome.trouble = Some("The iPod is full".into());
+                    return Err(String::new());
+                }
+                adder.add(&file, &song, &go_on).map_err(|e| {
+                    if !root.join("iPod_Control").is_dir() {
+                        outcome.trouble = Some("The iPod was disconnected".into());
+                    } else if matches!(&e, Error::Io(e) if e.kind() == ErrorKind::StorageFull) {
+                        outcome.trouble = Some("The iPod is full".into());
+                    }
+                    e.to_string()
+                })
+            });
+            let added = added.map(|new| {
+                copied.push(new);
+                crate::settings::write(&unfinished, &serde_json::to_vec(&copied).unwrap_or_default());
+            });
+            match added {
+                Ok(()) => outcome.copied += 1,
+                Err(_) if !go_on() || outcome.trouble.is_some() => break,
+                Err(why) => outcome.failed.push((track.title.clone(), why)),
+            }
+        }
+        outcome.stopped = !go_on();
+        stop.store(true, Relaxed);
+    });
+    let _ = std::fs::remove_dir(&temp);
+    if outcome.copied > 0 {
+        tell(Told::At(outcome.copied + outcome.failed.len(), String::new()));
+        if let Err(why) = adder.save() {
+            outcome.copied = 0;
+            let why = if root.join("iPod_Control").is_dir() { why.to_string() } else { "The iPod was disconnected before its song list was written".into() };
+            outcome.trouble = Some(why);
+        }
+    }
+    // Listed now, or taken back; but not if the iPod is gone.
+    if root.join("iPod_Control").is_dir() {
+        copied.truncate(before);
+        if copied.is_empty() {
+            let _ = std::fs::remove_file(&unfinished);
+        } else {
+            crate::settings::write(&unfinished, &serde_json::to_vec(&copied).unwrap_or_default());
+        }
+    }
+    outcome
+}
+
+fn open(root: &Path) -> Result<Adder, String> {
+    if !ipod::may_write(root) {
+        return Err("This is a test: a real iPod is only read".into());
+    }
+    let device = Device::find(root, ipod::space(root).map_or(0, |s| s.1)).ok_or("The iPod isn't there")?;
+    Adder::open(device).map_err(|e| e.to_string())
+}
+
+/// The file that is to be copied, what the iPod is told of it, and the file to delete afterwards.
+type Ready = (PathBuf, Song, Option<Temp>);
+
+fn prepare(track: &Track, ffmpeg: Option<&Path>, temp: &Path, go_on: &dyn Fn() -> bool) -> Result<Ready, String> {
+    let mut song = Song { title: track.title.clone(), artist: track.artist.clone(), album: track.album.clone(), album_artist: track.album_artist.clone(), length_ms: (track.seconds * 1000.0) as u32, ..Song::default() };
+    if !track.path.is_file() {
+        return Err("the file is not there".into());
+    }
+    tags(&track.path, &mut song);
+    if is_known(&track.path) && fits(&track.path, &mut song) {
+        return Ok((track.path.clone(), song, None));
+    }
+    let ffmpeg = ffmpeg.ok_or("it has to be converted, and ffmpeg isn't there")?;
+    let made = Temp(temp.to_path_buf());
+    // With its picture, a small one; or without, if that is what doesn't work.
+    convert(ffmpeg, &track.path, temp, true, go_on).or_else(|why| if go_on() { convert(ffmpeg, &track.path, temp, false, go_on) } else { Err(why) })?;
+    let asked = song.length_ms;
+    if !fits(temp, &mut song) || song.length_ms == 0 {
+        return Err("there is no sound in it that could be converted".into());
+    }
+    // It can end early without a word: a damaged file does that.
+    if asked > 0 && song.length_ms.abs_diff(asked) > 3000 {
+        return Err(format!("only {} of {} seconds could be converted", song.length_ms / 1000, asked / 1000));
+    }
+    Ok((temp.to_path_buf(), song, Some(made)))
+}
+
+/// What the list of songs in the window doesn't know, but the iPod wants to.
+fn tags(path: &Path, song: &mut Song) {
+    let options = ParseOptions::new().read_cover_art(false);
+    let Ok(file) = Probe::open(path).map(|p| p.options(options)).and_then(|p| p.read()) else { return };
+    let Some(tag) = file.primary_tag().or(file.first_tag()) else { return };
+    song.genre = tag.genre().unwrap_or_default().trim().into();
+    song.composer = tag.get_string(ItemKey::Composer).unwrap_or_default().trim().into();
+    song.year = tag.date().map_or(0, |d| d.year as u32);
+    (song.track_number, song.total_tracks) = (tag.track().unwrap_or(0), tag.track_total().unwrap_or(0));
+    (song.disc_number, song.total_discs) = (tag.disk().unwrap_or(0), tag.disk_total().unwrap_or(0));
+}
+
+/// Can an iPod play this very file? If so, what kind it is, how long, and the like.
+fn fits(path: &Path, song: &mut Song) -> bool {
+    let options = || ParseOptions::new().read_cover_art(false);
+    let Ok(file) = Probe::open(path).and_then(|p| Ok(p.guess_file_type()?)).map(|p| p.options(options())).and_then(|p| p.read()) else { return false };
+    let p = file.properties();
+    song.kind = match file.file_type() {
+        FileType::Mpeg => put::MP3,
+        FileType::Wav => put::WAV,
+        FileType::Aiff => put::AIFF,
+        FileType::Mp4 => {
+            let inside = std::fs::File::open(path).ok().and_then(|mut f| Mp4File::read_from(&mut f, options()).ok());
+            match inside.filter(|f| !f.properties().is_drm_protected()).and_then(|f| f.properties().codec()) {
+                Some(Mp4Codec::AAC) => put::AAC,
+                Some(Mp4Codec::ALAC) => put::LOSSLESS,
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    song.length_ms = p.duration().as_millis() as u32;
+    song.sample_rate = p.sample_rate().unwrap_or(0);
+    song.bitrate = p.audio_bitrate().or(p.overall_bitrate()).unwrap_or(0);
+    song.has_lyrics = file.primary_tag().or(file.first_tag()).is_some_and(|t| [ItemKey::Lyrics, ItemKey::UnsyncLyrics].into_iter().any(|k| t.get_string(k).is_some_and(|l| !l.trim().is_empty())));
+    // More than a CD has is too much for them: they stay silent, or stop.
+    let plain = song.kind == put::MP3 || song.kind == put::AAC || p.bit_depth().unwrap_or(16) == 16;
+    (1..=48_000).contains(&song.sample_rate) && p.channels().unwrap_or(2) <= 2 && plain
+}
+
+fn convert(ffmpeg: &Path, from: &Path, to: &Path, picture: bool, go_on: &dyn Fn() -> bool) -> Result<(), String> {
+    let mut command = Command::new(ffmpeg);
+    command.args(["-nostdin", "-v", "error", "-y", "-i"]).arg(from).args(["-map", "0:a:0"]);
+    if picture {
+        command.args(["-map", "0:v:0?", "-c:v", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj420p", "-vf", "scale=w='min(600,iw)':h=-2", "-disposition:v:0", "attached_pic"]);
+    }
+    command.args(["-c:a", "aac", "-profile:a", "aac_low", "-b:a"]).arg(format!("{KBPS}k")).args(["-ar", "44100", "-ac", "2", "-movflags", "+faststart", "-f", "ipod"]).arg(to);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000 | 0x4000); // no console, and the rest goes first
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("ffmpeg can't be started: {e}"))?;
+    let said = Arc::new(Mutex::new(String::new()));
+    let (mut from_it, to_us) = (child.stderr.take().expect("asked for"), said.clone());
+    let listen = std::thread::spawn(move || {
+        let mut all = vec![];
+        let _ = from_it.read_to_end(&mut all);
+        *to_us.lock().unwrap() = String::from_utf8_lossy(&all).into_owned();
+    });
+    let status = loop {
+        if !go_on() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("stopped".into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let _ = listen.join();
+    let said = said.lock().unwrap();
+    match () {
+        () if status.success() => Ok(()),
+        () if said.contains("No space left") => Err("there is no room on this computer to convert it".into()),
+        () => Err("it can't be converted, the file may be damaged".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mixtape_core::read::Library;
+
+    /// An iPod's database without a song.
+    fn empty_list() -> Vec<u8> {
+        let chunk = |tag: &[u8; 4], header: usize, set: &[(usize, u8)], inside: &[u8], whole: bool| {
+            let mut b = vec![0u8; header];
+            b[..4].copy_from_slice(tag);
+            b[4] = header as u8;
+            set.iter().for_each(|(at, v)| b[*at] = *v);
+            b.extend(inside);
+            if whole {
+                let len = b.len() as u32;
+                b[8..12].copy_from_slice(&len.to_le_bytes());
+            }
+            b
+        };
+        let set = |kind: u8, inside: Vec<u8>| chunk(b"mhsd", 0x60, &[(0x0C, kind)], &inside, true);
+        let songs = set(1, chunk(b"mhlt", 0x5C, &[], &[], false));
+        let master = chunk(b"mhyp", 0x6C, &[(0x14, 1), (0x1C, 9)], &[], true);
+        let lists = |kind| set(kind, chunk(b"mhlp", 0x5C, &[(8, 1)], &master, false));
+        chunk(b"mhbd", 0xBC, &[(0x10, 0x13), (0x14, 3)], &[songs, lists(2), lists(3)].concat(), true)
+    }
+
+    /// A second of a tone, as a .wav.
+    fn wav(path: &Path, rate: u32, channels: u16) {
+        let frames = (0..rate).flat_map(|i| std::iter::repeat_n(((i as f32 * 0.06).sin() * 9000.0) as i16, channels as usize)).flat_map(i16::to_le_bytes);
+        let sound: Vec<u8> = frames.collect();
+        let mut b = b"RIFF".to_vec();
+        b.extend((sound.len() as u32 + 36).to_le_bytes());
+        b.extend(b"WAVEfmt \x10\0\0\0\x01\0");
+        b.extend(channels.to_le_bytes());
+        b.extend(rate.to_le_bytes());
+        b.extend((rate * channels as u32 * 2).to_le_bytes());
+        b.extend((channels * 2).to_le_bytes());
+        b.extend(b"\x10\0data");
+        b.extend((sound.len() as u32).to_le_bytes());
+        b.extend(sound);
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn copies_what_it_can_and_says_what_it_cannot() {
+        let folder = std::env::temp_dir().join(format!("mixtape-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let root = folder.join("ipod");
+        for f in ["Device", "iTunes", "Music/F00"] {
+            std::fs::create_dir_all(root.join("iPod_Control").join(f)).unwrap();
+        }
+        std::fs::write(root.join("iPod_Control/Device/SysInfo"), "ModelNumStr: M9807\n").unwrap();
+        let list = root.join("iPod_Control/iTunes/iTunesDB");
+        let song = |name: &str| {
+            let mut t = Track::named(name, "Artist", "Album");
+            (t.path, t.seconds) = (folder.join(name), 1.0);
+            Arc::new(t)
+        };
+        wav(&folder.join("cd.wav"), 44100, 2);
+        wav(&folder.join("studio.wav"), 96000, 2);
+        std::fs::write(folder.join("bad.wav"), "no sound").unwrap();
+        let songs = [song("cd.wav"), song("bad.wav"), song("none.flac"), song("studio.wav")];
+        let go = |songs: &[Arc<Track>], ffmpeg: Option<&Path>, stop: bool| copy(&root, songs, ffmpeg, &folder, &AtomicBool::new(stop), &|_| {});
+        // Without a list there is nothing to add to.
+        assert!(go(&songs, None, false).trouble.is_some());
+        std::fs::write(&list, empty_list()).unwrap();
+        let before = std::fs::read(&list).unwrap();
+        assert_eq!(go(&songs, None, true), Outcome { stopped: true, ..Outcome::default() });
+        assert_eq!(std::fs::read(&list).unwrap(), before);
+
+        let without = go(&songs, None, false);
+        assert_eq!((without.copied, without.failed.len(), without.trouble), (1, 3, None));
+        let read = || Library::read(&std::fs::read(&list).unwrap()).unwrap();
+        assert_eq!(read().tracks.len(), 1);
+        if let Some(ffmpeg) = ffmpeg() {
+            let with = go(&songs, Some(&ffmpeg), false);
+            assert_eq!((with.copied, with.failed.len()), (2, 2), "{:?}", with.failed);
+            let now = read();
+            let made = now.tracks.iter().find(|t| t.title.as_deref() == Some("studio.wav")).unwrap();
+            assert_eq!((made.sample_rate, made.file_type.as_deref()), (44100, Some(put::AAC)));
+            assert!(made.length_ms.abs_diff(1000) < 80 && made.location.as_deref().unwrap().ends_with(".m4a"));
+        }
+        // What was left from a time it was pulled out goes, and so does the note about it.
+        let (left, note) = (root.join("iPod_Control/Music/F00/ipcmleft.mp3"), folder.join("unfinished.json"));
+        assert!(!note.exists());
+        std::fs::write(&left, "abc").unwrap();
+        std::fs::write(&note, r#"[[":iPod_Control:Music:F00:ipcmleft.mp3",3]]"#).unwrap();
+        go(&songs[..1], None, false);
+        assert!(!left.exists() && !note.exists());
+        assert!(!std::env::temp_dir().join(format!("mixtape-rust-{}", std::process::id())).exists());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_real_ipod_is_never_written_by_a_test() {
+        assert!(!ipod::may_write(Path::new("C:\\")) && ipod::may_write(&std::env::temp_dir()));
+        assert!(open(Path::new("C:\\")).is_err_and(|e| e.contains("test")));
+    }
+}

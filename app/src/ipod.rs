@@ -1,19 +1,25 @@
-//! The iPods that are connected, and what is on them. They are only read: no file on them is ever opened for writing.
+//! The iPods that are connected, and what is on them. Here they are only read; see [`crate::copy`] for the rest.
 //! A thread of its own looks when it starts, when Windows says that a drive came or went, and when asked.
 #![allow(unsafe_code)]
 
 use crate::library::{self, Found, Track};
 use mixtape_core::device::{Device, System};
+use mixtape_core::put;
 use mixtape_core::read::Library;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, SystemTime};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
+use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FlushFileBuffers, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, OPEN_EXISTING, QueryDosDeviceW,
+};
 use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetErrorMode};
+use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::Ioctl::{FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME, IOCTL_STORAGE_EJECT_MEDIA, IOCTL_STORAGE_MEDIA_REMOVAL};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::WM_DEVICECHANGE;
 use windows::core::HSTRING;
@@ -41,20 +47,70 @@ pub struct Ipod {
     pub damaged: usize,
     /// The songs couldn't be read; why.
     pub trouble: Option<String>,
+    /// Why nothing can be copied to it, if so.
+    pub refuses: Option<String>,
     /// Sizes and times of its databases. The same again: nothing has changed.
     stamp: Vec<Option<(u64, SystemTime)>>,
+}
+
+impl Ipod {
+    /// Those of the songs that aren't on it yet.
+    pub fn missing(&self, songs: &[Arc<Track>]) -> Vec<Arc<Track>> {
+        let mut by_title: HashMap<String, Vec<&Track>> = HashMap::new();
+        self.songs.iter().for_each(|t| by_title.entry(library::fold(&t.title)).or_default().push(t));
+        let there = |t: &Track| by_title.get(&library::fold(&t.title)).is_some_and(|all| all.iter().any(|o| same_song(t, o)));
+        songs.iter().filter(|t| !there(t)).cloned().collect()
+    }
+}
+
+/// Two of the same title. Programs don't agree on how several artists are written, nor on an album's name; so one of
+/// the two may be different, if the length is the same.
+fn same_song(a: &Track, b: &Track) -> bool {
+    let artist = |t: &Track| library::fold(t.artist.split([';', ',', '/', '&']).next().unwrap_or_default()).trim().to_string();
+    let (album, artist) = (library::fold(&a.album) == library::fold(&b.album), artist(a) == artist(b));
+    album && artist || (album || artist) && (a.seconds - b.seconds).abs() < 3.0
+}
+
+static PRETENDING: AtomicBool = AtomicBool::new(cfg!(test));
+
+/// For tests: from now on no real iPod is looked for, and none is written to, whatever else goes wrong.
+pub fn only_pretend() {
+    PRETENDING.store(true, Relaxed);
+}
+
+/// A drive, and not a folder that was given a letter.
+fn is_real(root: &Path) -> bool {
+    let mut to = [0u16; 512];
+    let letter: String = root.to_string_lossy().chars().take(2).collect();
+    // SAFETY: the array outlives the call.
+    let n = unsafe { QueryDosDeviceW(&HSTRING::from(letter), Some(&mut to)) } as usize;
+    root.parent().is_none() && !String::from_utf16_lossy(&to[..n.min(512)]).starts_with(r"\??\")
+}
+
+pub fn may_write(root: &Path) -> bool {
+    !PRETENDING.load(Relaxed) || !is_real(root)
+}
+
+pub enum News {
+    /// All that are there, whenever that changed.
+    All(Vec<Arc<Ipod>>),
+    Say(String),
 }
 
 pub enum Ask {
     /// Something came or went, maybe.
     Look,
+    /// Look for all, those that were ejected too.
+    LookAgain,
+    /// Make it ready to be unplugged.
+    Eject(PathBuf),
     /// The songs in the "Music" folder of the iPod there; if they are only the first ones, of how many.
     Files(PathBuf, Vec<Arc<Track>>, Option<usize>),
 }
 
-/// Look for iPods from now on. `tell` gets all that are there whenever that changed. `more` are folders that are taken
+/// Look for iPods from now on. `more` are folders that are taken
 /// for iPods, for tests; `data` is where the tags read from an iPod's files are kept.
-pub fn watch(more: Vec<PathBuf>, data: PathBuf, tell: impl Fn(Vec<Arc<Ipod>>) + Send + 'static) -> Sender<Ask> {
+pub fn watch(more: Vec<PathBuf>, data: PathBuf, tell: impl Fn(News) + Send + 'static) -> Sender<Ask> {
     // SAFETY: a plain setting: no box "There is no disk in the drive", which an empty card reader would bring up.
     unsafe { SetErrorMode(SEM_FAILCRITICALERRORS) };
     let (ask, asked) = channel();
@@ -63,21 +119,26 @@ pub fn watch(more: Vec<PathBuf>, data: PathBuf, tell: impl Fn(Vec<Arc<Ipod>>) + 
     ask
 }
 
-fn run(asked: &Receiver<Ask>, to_self: &Sender<Ask>, more: &[PathBuf], data: &Path, tell: &dyn Fn(Vec<Arc<Ipod>>)) {
+fn run(asked: &Receiver<Ask>, to_self: &Sender<Ask>, more: &[PathBuf], data: &Path, tell: &dyn Fn(News)) {
     let mut known: Vec<Arc<Ipod>> = vec![];
+    // These still have a letter; to look there would take them back.
+    let mut ejected: Vec<PathBuf> = vec![];
     // The drive may come a little after the message that says so: look again a few times.
     let mut again: &[u64] = &[];
     let mut look = true;
     loop {
         if look {
-            let now = find(more, &known);
+            let letters = drives();
+            ejected.retain(|r| letters.contains(r) || more.contains(r));
+            let roots = letters.into_iter().chain(more.iter().cloned()).filter(|r| !ejected.contains(r));
+            let now = find(roots, &known);
             let same = now.len() == known.len() && now.iter().zip(&known).all(|(a, b)| Arc::ptr_eq(a, b));
             for ipod in now.iter().filter(|i| !known.iter().any(|k| Arc::ptr_eq(k, i))) {
                 read_files(ipod, data.to_path_buf(), to_self.clone());
             }
             if !same {
                 known = now;
-                tell(known.clone());
+                tell(News::All(known.clone()));
             }
         }
         let next = match again {
@@ -87,6 +148,7 @@ fn run(asked: &Receiver<Ask>, to_self: &Sender<Ask>, more: &[PathBuf], data: &Pa
         look = true;
         match next {
             Ok(Ask::Look) => again = &[300, 1000, 2500],
+            Ok(Ask::LookAgain) => ejected.clear(),
             Ok(Ask::Files(root, files, reading)) => {
                 look = false;
                 let Some(ipod) = known.iter_mut().find(|i| i.root == root) else { continue };
@@ -95,7 +157,20 @@ fn run(asked: &Receiver<Ask>, to_self: &Sender<Ask>, more: &[PathBuf], data: &Pa
                 if new || ipod.reading != reading {
                     let files = if new { files } else { ipod.files.clone() };
                     *ipod = Arc::new(Ipod { files, reading, ..Ipod::clone(ipod) });
-                    tell(known.clone());
+                    tell(News::All(known.clone()));
+                }
+            }
+            Ok(Ask::Eject(root)) => {
+                look = false;
+                let Some(i) = known.iter().position(|i| i.root == root) else { continue };
+                match eject(&root) {
+                    Ok(()) => {
+                        let gone = known.remove(i);
+                        ejected.push(root);
+                        tell(News::All(known.clone()));
+                        tell(News::Say(format!("“{}” can be unplugged now", gone.name)));
+                    }
+                    Err(why) => tell(News::Say(format!("“{}” can't be ejected: {why}", known[i].name))),
                 }
             }
             Err(RecvTimeoutError::Timeout) => again = &again[1..],
@@ -113,18 +188,53 @@ fn drives() -> Vec<PathBuf> {
     let there = unsafe { GetLogicalDrives() };
     let letters = (0..26u8).filter(|i| there >> i & 1 == 1).map(|i| format!("{}:\\", (b'A' + i) as char));
     // An iPod may be a "removable" (2) or a "fixed" (3) drive, whatever is in it.
-    letters.filter(|d| matches!(unsafe { GetDriveTypeW(&HSTRING::from(d)) }, 2 | 3)).map(PathBuf::from).collect()
+    letters.filter(|d| matches!(unsafe { GetDriveTypeW(&HSTRING::from(d)) }, 2 | 3)).map(PathBuf::from).filter(|r| may_write(r)).collect()
 }
 
-fn space(root: &Path) -> Option<(u64, u64)> {
+/// Write what is still waiting, and let go of the drive, as "Safely remove" does.
+fn eject(root: &Path) -> Result<(), String> {
+    if !is_real(root) {
+        return Ok(()); // a folder: there is nothing to let go of
+    }
+    if !may_write(root) {
+        return Err("this is a test".into());
+    }
+    let letter: String = root.to_string_lossy().chars().take(2).collect();
+    // SAFETY: the handle is closed at the end, and the one byte that is passed outlives its call.
+    unsafe {
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+        let drive = CreateFileW(&HSTRING::from(format!(r"\\.\{letter}")), (GENERIC_READ | GENERIC_WRITE).0, share, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None);
+        let drive: HANDLE = drive.map_err(|e| e.message())?;
+        let does = |what: u32| DeviceIoControl(drive, what, None, 0, None, 0, None, None);
+        let _ = FlushFileBuffers(drive);
+        // Something may hold it for a moment: the player, or a virus scanner.
+        let locked = (0..20).any(|i| {
+            std::thread::sleep(Duration::from_millis(if i == 0 { 0 } else { 150 }));
+            does(FSCTL_LOCK_VOLUME).is_ok()
+        });
+        let done = if !locked {
+            Err("a program is still using it".to_string())
+        } else {
+            let done = does(FSCTL_DISMOUNT_VOLUME).map_err(|e| e.message());
+            let allow = [0u8];
+            let _ = DeviceIoControl(drive, IOCTL_STORAGE_MEDIA_REMOVAL, Some(allow.as_ptr().cast()), 1, None, 0, None, None);
+            let _ = does(IOCTL_STORAGE_EJECT_MEDIA);
+            done
+        };
+        let _ = CloseHandle(drive);
+        done
+    }
+}
+
+pub fn space(root: &Path) -> Option<(u64, u64)> {
     let (mut free, mut all) = (0, 0);
     // SAFETY: both numbers outlive the call.
     unsafe { GetDiskFreeSpaceExW(&HSTRING::from(root), None, Some(&mut all), Some(&mut free)) }.ok()?;
     Some((free, all))
 }
 
-fn find(more: &[PathBuf], known: &[Arc<Ipod>]) -> Vec<Arc<Ipod>> {
-    let roots = drives().into_iter().chain(more.iter().cloned()).filter(|r| r.join("iPod_Control").is_dir());
+fn find(roots: impl Iterator<Item = PathBuf>, known: &[Arc<Ipod>]) -> Vec<Arc<Ipod>> {
+    let roots = roots.filter(|r| r.join("iPod_Control").is_dir());
     let read = |root: PathBuf| {
         let stamp = stamp(&root);
         let before = known.iter().find(|k| k.root == root);
@@ -150,7 +260,14 @@ fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
     let space = space(root);
     let device = Device::find(root, space.map_or(0, |s| s.1))?;
     let model = device.model.or(device.model_number.as_deref()).unwrap_or("iPod").to_string();
-    let mut ipod = Ipod { root: root.into(), name: model.clone(), model, system: System::find(root).name(), space, stamp, ..Ipod::default() };
+    let system = System::find(root);
+    let mut refuses = put::refusal(&device, &system);
+    if !may_write(root) {
+        refuses = Some("This is a test: a real iPod is only read".into());
+    } else if !device.database().is_file() {
+        refuses = refuses.or(Some("This iPod has no song list yet: it has to be set up in iTunes first".into()));
+    }
+    let mut ipod = Ipod { root: root.into(), name: model.clone(), model, system: system.name(), space, refuses, stamp, ..Ipod::default() };
     let library = match std::fs::read(device.database()) {
         Ok(bytes) => Library::read(&bytes).map_err(|e| e.to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Library::default()),
@@ -160,6 +277,7 @@ fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
         Ok(library) => fill(&mut ipod, &device, library),
         Err(why) => {
             ipod.trouble = Some(why);
+            ipod.refuses = ipod.refuses.or(Some("This iPod's song list can't be read, so nothing is written to it".into()));
             ipod.stamp.clear(); // try again the next time
         }
     }
@@ -168,6 +286,9 @@ fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
 
 fn fill(ipod: &mut Ipod, device: &Device, library: Library) {
     ipod.damaged = library.warnings.len();
+    if ipod.damaged > 0 && ipod.refuses.is_none() {
+        ipod.refuses = Some("Part of this iPod's song list is damaged, so nothing is written to it".into());
+    }
     // Which files there are: some fifty folders to read, instead of asking for each song.
     let folders = std::fs::read_dir(device.root.join("iPod_Control").join("Music")).into_iter().flatten().flatten();
     let names = |f: std::fs::DirEntry| {
@@ -292,8 +413,9 @@ pub mod tests {
         std::fs::write(root.join("iPod_Control/iTunes/iTunesDB"), "not one").unwrap();
         std::fs::write(root.join("Music/Sub/Séta.flac"), "x").unwrap();
         let (tell, told) = channel();
-        let ask = watch(vec![root.clone()], data.clone(), move |all| drop(tell.send(all.into_iter().filter(|i| i.root.starts_with(std::env::temp_dir())).collect::<Vec<_>>())));
-        let next = || told.recv_timeout(Duration::from_secs(20)).expect("an answer");
+        let ask = watch(vec![root.clone()], data.clone(), move |news| drop(tell.send(news)));
+        let news = || told.recv_timeout(Duration::from_secs(20)).expect("an answer");
+        let next = || if let News::All(all) = news() { all.into_iter().filter(|i| i.root.starts_with(std::env::temp_dir())).collect::<Vec<_>>() } else { panic!("not a word") };
         let first = next();
         assert_eq!((first[0].name.as_str(), first[0].songs.len(), first[0].trouble.is_some()), ("iPod mini (2nd gen)", 0, true));
         let with_files = next();
@@ -314,6 +436,13 @@ pub mod tests {
         ask.send(Ask::Look).unwrap();
         let second = next();
         assert!(second[0].trouble.is_none() && second[0].files.len() == 1);
+        // Ejected: it isn't looked at again until it is asked for, or was unplugged.
+        ask.send(Ask::Eject(root.clone())).unwrap();
+        assert!(next().is_empty() && matches!(news(), News::Say(s) if s.contains("can be unplugged")));
+        ask.send(Ask::Look).unwrap();
+        ask.send(Ask::LookAgain).unwrap();
+        assert_eq!(next().len(), 1);
+        assert_eq!(next()[0].files.len(), 1);
         // Pulled out.
         std::fs::rename(root.join("iPod_Control"), root.join("gone")).unwrap();
         ask.send(Ask::Look).unwrap();
