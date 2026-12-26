@@ -95,12 +95,12 @@ fn while_it_is_open_nothing_else_is_pressed() {
     // Nothing under the mouse, nothing to choose from; and not over a question or the panel for the sound.
     ui.mouse_right((ui.places().rail.x + 3.0, ui.places().rescan.y - 20.0));
     assert!(ui.menu.is_none());
-    ui.sounding = true;
-    let panel = ui.panel().all;
+    ui.flyout = Some(Flyout::Sound);
+    let panel = ui.panel(Flyout::Sound);
     ui.mouse_right((panel.x + 5.0, panel.y + 5.0));
-    assert!(ui.menu.is_none() && ui.sounding);
+    assert!(ui.menu.is_none() && ui.flyout.is_some());
     ui.mouse_right(row(&ui, 15));
-    assert!(ui.menu.is_some() != ui.sounding);
+    assert!(ui.menu.is_some() && ui.flyout.is_none());
     ui.close_menu();
     ui.set_ipods(vec![Arc::new(sample(Path::new("X:/"), 0))]);
     ui.ask();
@@ -153,7 +153,7 @@ fn for_albums_artists_and_the_song_that_plays() {
     choose(&mut ui, "Open");
     assert!(ui.rows.len() == 3 && ui.is_inside());
 
-    let deck = ui.places().deck;
+    let deck = ui.strip().deck;
     ui.mouse_right((deck.x + 60.0, deck.y + 20.0));
     assert!(ui.menu.is_none(), "nothing plays");
     ui.now.track = Some(ui.here.tracks[10].clone());
@@ -279,7 +279,7 @@ fn into_a_playlist() {
     let p = row(&ui, 0);
     assert!(matches!(&add(&mut ui, p, "L1")[..], [Act::Change(None, Change::Add(_, songs))] if songs.len() == 2));
     ui.now.track = Some(ui.here.tracks[3].clone());
-    let deck = ui.places().deck;
+    let deck = ui.strip().deck;
     assert!(matches!(&add(&mut ui, (deck.x + 60.0, deck.y + 20.0), "L1")[..], [Act::Change(None, Change::Add(_, songs))] if songs[0].title == "Alone"));
 
     // By the keys, with more playlists than fit: always the chosen one is seen.

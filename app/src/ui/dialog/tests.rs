@@ -271,11 +271,14 @@ fn with_the_mouse_and_the_clipboard() {
     let mut acts = vec![];
     let middle = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
     ui.now.track = Some(ui.here.tracks[0].clone());
-    ui.mouse_down(middle(l.buttons[2].1), false, &mut acts);
-    ui.mouse_down(middle(l.sound), false, &mut acts);
+    let strip = ui.strip();
+    ui.mouse_down(middle(strip.buttons[2].1), false, &mut acts);
+    for hit in [Hit::Sound, Hit::Wand, Hit::Queue, Hit::Lyrics, Hit::Settings] {
+        ui.mouse_down(middle(strip.tool(hit)), false, &mut acts);
+    }
     ui.mouse_down(middle(l.nav[1]), false, &mut acts);
     ui.mouse_right(middle(l.list));
-    assert!(matches!(&acts[..], [Act::Toggle]) && !ui.sounding && ui.view == View::Songs && ui.menu.is_none() && ui.dialog.is_some());
+    assert!(matches!(&acts[..], [Act::Toggle]) && ui.flyout.is_none() && ui.stage.is_none() && ui.view == View::Songs && ui.menu.is_none() && ui.dialog.is_some());
 }
 
 #[test]

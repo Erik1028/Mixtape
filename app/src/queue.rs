@@ -188,6 +188,80 @@ impl Queue {
         vec![self.prepare()]
     }
 
+    /// Which places in the order wait because they were wished for.
+    fn wished(&self) -> std::ops::Range<usize> {
+        let after = (self.at + 1).min(self.order.len());
+        after..self.until.clamp(after, self.order.len())
+    }
+
+    fn songs(&self, places: impl Iterator<Item = usize>) -> Vec<Arc<Track>> {
+        places.map(|p| self.list[self.order[p]].clone()).collect()
+    }
+
+    /// The songs that were wished for and still wait.
+    pub fn waiting(&self) -> Vec<Arc<Track>> {
+        self.songs(self.wished())
+    }
+
+    /// What comes after those, so many at most.
+    pub fn coming(&self, most: usize) -> Vec<Arc<Track>> {
+        let (end, n) = (self.wished().end, self.order.len());
+        if self.repeat == Repeat::One || n == 0 {
+            return vec![];
+        }
+        let around = if self.repeat == Repeat::All { self.at } else { 0 };
+        self.songs((end..n).chain(0..around).filter(|p| !self.bad.contains(&self.order[*p])).take(most))
+    }
+
+    /// One of those that wait, or all, don't have to be played any more.
+    pub fn drop_waiting(&mut self, which: Option<usize>) -> Vec<Do> {
+        let wished = self.wished();
+        match which {
+            Some(n) if n < wished.len() => drop(self.order.remove(wished.start + n)),
+            None if !wished.is_empty() => drop(self.order.drain(wished.clone())),
+            _ => return vec![],
+        }
+        self.until = wished.start + which.map_or(0, |_| wished.len() - 1);
+        vec![self.prepare()]
+    }
+
+    pub fn move_waiting(&mut self, from: usize, to: usize) -> Vec<Do> {
+        let wished = self.wished();
+        if from >= wished.len() || to >= wished.len() || from == to {
+            return vec![];
+        }
+        let song = self.order.remove(wished.start + from);
+        self.order.insert(wished.start + to, song);
+        vec![self.prepare()]
+    }
+
+    /// Hear one of those that wait now, or of what comes after them. Those that were wished for before it are gone;
+    /// if it wasn't wished for itself, all of them still wait.
+    pub fn play_waiting(&mut self, which: usize, is_wished: bool) -> Vec<Do> {
+        let wished = self.wished();
+        if is_wished {
+            if which >= wished.len() {
+                return vec![];
+            }
+            self.order.drain(wished.start..wished.start + which);
+            self.until = wished.end - which;
+            self.failed_in_a_row = 0;
+            self.go(wished.start, true);
+        } else {
+            let n = self.order.len();
+            let around = if self.repeat == Repeat::All { self.at } else { 0 };
+            let Some(place) = (wished.end..n).chain(0..around).filter(|p| !self.bad.contains(&self.order[*p])).nth(which) else { return vec![] };
+            // They come with it.
+            let song = self.order[place];
+            let waiting: Vec<usize> = self.order.drain(wished).collect();
+            self.at = self.order.iter().position(|i| *i == song).unwrap_or(0);
+            self.until = self.at + 1 + waiting.len();
+            self.order.splice(self.at + 1..self.at + 1, waiting);
+            self.failed_in_a_row = 0;
+        }
+        self.start(0.0, true)
+    }
+
     /// These can't be played any more.
     pub fn without(&mut self, gone: impl Fn(&Track) -> bool) -> Vec<Do> {
         let there: Vec<usize> = (0..self.list.len()).filter(|i| gone(&self.list[*i])).collect();
@@ -559,5 +633,52 @@ mod tests {
         let mut f = Fake::new(false, Repeat::One, &["0"]);
         f.play(1, 0);
         assert_eq!((f.heard().as_str(), f.failed), ("-", 1));
+    }
+
+    #[test]
+    fn those_that_wait_can_be_moved_and_dropped() {
+        let names = |songs: Vec<Arc<Track>>| songs.iter().map(|t| t.title.clone()).collect::<Vec<_>>().join("");
+        let mut f = Fake::new(false, Repeat::Off, &["y"]);
+        f.play(5, 1);
+        let wish = |f: &mut Fake, name: &str| {
+            let all = f.queue.add(vec![Arc::new(Track::named(name, "a", "b"))], false);
+            f.does(all);
+        };
+        assert_eq!((names(f.queue.waiting()), names(f.queue.coming(9)), names(f.queue.coming(2))), ("".into(), "234".into(), "23".into()));
+        "wxyz".chars().for_each(|c| wish(&mut f, &c.to_string()));
+        let does = |f: &mut Fake, all: Vec<Do>| {
+            f.does(all);
+            (names(f.queue.waiting()), names(f.queue.coming(9)))
+        };
+        let all = f.queue.move_waiting(0, 3);
+        assert_eq!(does(&mut f, all), ("xyzw".into(), "234".into()));
+        let all = f.queue.drop_waiting(Some(2));
+        assert_eq!(does(&mut f, all), ("xyw".into(), "234".into()));
+        assert!(f.queue.drop_waiting(Some(3)).is_empty() && f.queue.move_waiting(0, 3).is_empty() && f.queue.play_waiting(3, true).is_empty() && f.queue.play_waiting(3, false).is_empty());
+        // One that comes later, now: those that wait still do.
+        let all = f.queue.play_waiting(1, false);
+        assert_eq!(does(&mut f, all), ("xyw".into(), "4".into()));
+        assert_eq!(f.heard(), "3");
+        f.over();
+        assert_eq!((f.heard(), names(f.queue.waiting())), ("x".into(), "yw".into()));
+        // One of those that wait, now: the one before it is gone.
+        let all = f.queue.play_waiting(1, true);
+        assert_eq!(does(&mut f, all), ("".into(), "4".into()));
+        assert_eq!(f.heard(), "w");
+        wish(&mut f, "v");
+        let all = f.queue.drop_waiting(None);
+        assert_eq!(does(&mut f, all), ("".into(), "4".into()));
+        f.over();
+        assert_eq!((f.heard(), f.queue.drop_waiting(None).len()), ("4".into(), 0));
+        f.over();
+        assert_eq!(f.heard(), "-");
+        // Around the end, if it goes around.
+        let mut f = Fake::new(false, Repeat::All, &[]);
+        f.play(4, 2);
+        assert_eq!(names(f.queue.coming(9)), "301");
+        let all = f.queue.play_waiting(1, false);
+        f.does(all);
+        assert_eq!((f.heard(), names(f.queue.coming(9))), ("0".into(), "123".into()));
+        assert!(Queue::new(false, Repeat::All, 1).coming(3).is_empty() && Queue::new(false, Repeat::Off, 1).waiting().is_empty());
     }
 }

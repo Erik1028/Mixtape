@@ -1,0 +1,349 @@
+//! The strip at the top: the buttons, the song, and what opens everything else.
+
+use super::*;
+
+/// The bars over the picture of a song that plays: how fast each sways, and from where.
+const SWAY: [(f32, f32); 4] = [(1.0, 0.0), (1.35, 1.7), (0.85, 3.3), (1.15, 5.0)];
+
+/// The green around the cassette becomes the color that everything has here; the cassette stays as it is.
+pub(super) fn in_our_color(mut logo: RgbaImage) -> RgbaImage {
+    /// The green, in degrees.
+    const GREEN: f32 = 141.0;
+    let ours = hue(ACCENT.0, ACCENT.1, ACCENT.2);
+    for p in logo.pixels_mut() {
+        let [r, g, b, _] = p.0;
+        let (most, least) = (r.max(g).max(b) as f32, r.min(g).min(b) as f32);
+        let hue = hue(r, g, b);
+        if most - least > 0.3 * most && (70.0..=185.0).contains(&hue) {
+            // A little of its own shading stays.
+            let hue = (ours + (hue - GREEN) * 0.6).rem_euclid(360.0) / 60.0;
+            let middle = least + (most - least) * (1.0 - (hue % 2.0 - 1.0).abs());
+            let (r, g, b) = match hue as u8 {
+                0 => (most, middle, least),
+                1 => (middle, most, least),
+                2 => (least, most, middle),
+                3 => (least, middle, most),
+                4 => (middle, least, most),
+                _ => (most, least, middle),
+            };
+            [p.0[0], p.0[1], p.0[2]] = [r as u8, g as u8, b as u8];
+        }
+    }
+    logo
+}
+
+/// In degrees.
+fn hue(r: u8, g: u8, b: u8) -> f32 {
+    let (r, g, b) = (r as f32, g as f32, b as f32);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let d = (most - least).max(0.001);
+    let sixths = if most == r { (g - b) / d } else if most == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+    (sixths * 60.0).rem_euclid(360.0)
+}
+
+/// Where things are on it.
+pub(super) struct Strip {
+    pub all: Rect,
+    pub logo: Rect,
+    /// There is room for the name.
+    pub word: bool,
+    pub buttons: [(Hit, Rect); 5],
+    pub deck: Rect,
+    pub art: Rect,
+    pub seek: Rect,
+    /// Lyrics, queue, wand, equalizer, loudspeaker, settings, small window.
+    pub tools: [(Hit, Rect); 7],
+    pub volume: Option<Rect>,
+    pub window: [(Hit, Rect); 3],
+}
+
+impl Strip {
+    pub fn tool(&self, hit: Hit) -> Rect {
+        self.tools.iter().find(|t| t.0 == hit).map(|t| t.1).unwrap_or_default()
+    }
+}
+
+impl Ui {
+    pub(super) fn strip(&self) -> Strip {
+        let s = |v: f32| (v * self.scale).round();
+        let all = Rect::new(0.0, 0.0, self.size.0, s(STRIP));
+        let middle = all.h / 2.0;
+        let square = |x: f32, d: f32| Rect::new(x, (middle - s(d) / 2.0).round(), s(d), s(d));
+        let close = all.w - s(14.0) - s(38.0);
+        let window = [(Hit::Minimize, 2.0), (Hit::Maximize, 1.0), (Hit::Close, 0.0)].map(|(hit, n)| (hit, Rect::new(close - n * s(38.0), middle - s(17.0), s(38.0), s(34.0))));
+        // The song needs its room most; then the volume, then the name.
+        let (word, volume) = match () {
+            () if all.w >= s(1060.0) => (true, true),
+            () if all.w >= s(980.0) => (false, true),
+            () => (false, false),
+        };
+        let logo = Rect::new(s(24.0), 0.0, s(if word { 116.0 } else { 22.0 }), all.h);
+        let mut x = logo.right() + s(12.0);
+        let buttons = [(Hit::Shuffle, 32.0), (Hit::Previous, 34.0), (Hit::Play, 40.0), (Hit::Next, 34.0), (Hit::Repeat, 32.0)].map(|(hit, d)| {
+            let r = square(x, d);
+            x += r.w + s(3.0);
+            (hit, r)
+        });
+        let mut right = window[0].1.x - s(4.0);
+        let mut slider = None;
+        let mut tools = [Hit::Mini, Hit::Settings, Hit::Mute, Hit::Sound, Hit::Wand, Hit::Queue, Hit::Lyrics].map(|hit| {
+            if hit == Hit::Mute {
+                right -= s(8.0);
+                if volume {
+                    slider = Some(Rect::new(right - s(84.0), middle - s(12.0), s(84.0), s(24.0)));
+                    right -= s(90.0);
+                }
+            }
+            right -= s(32.0);
+            let r = square(right, 32.0);
+            right -= s(1.0);
+            (hit, r)
+        });
+        tools.reverse();
+        let (left, right) = (x + s(13.0), right - s(13.0));
+        let wide = (right - left).min(s(620.0));
+        let deck = Rect::new(((left + right - wide) / 2.0).round(), s(11.0), wide, all.h - s(22.0));
+        let art = Rect::new(deck.x + s(6.0), deck.y + s(6.0), s(44.0), s(44.0));
+        let seek = Rect::new(deck.x + s(62.0), deck.bottom() - s(15.0), deck.w - s(76.0), s(14.0));
+        Strip { all, logo, word, buttons, deck, art, seek, tools, volume: slider, window }
+    }
+
+    pub(super) fn strip_hit(&self, p: (f32, f32)) -> Hit {
+        let (l, s) = (self.strip(), self.scale);
+        if let Some((hit, _)) = l.buttons.iter().chain(&l.window).chain(&l.tools).find(|(_, r)| r.has(p)) {
+            return *hit;
+        }
+        match () {
+            () if l.seek.inset(-4.0 * s, -3.0 * s).has(p) && self.now.track.is_some() => Hit::Seek,
+            () if l.volume.is_some_and(|r| r.inset(-5.0 * s, 0.0).has(p)) => Hit::Volume,
+            () if l.art.has(p) && self.now.track.is_some() => Hit::Art,
+            () => Hit::Strip,
+        }
+    }
+
+    /// What a button is for, if its picture alone doesn't say it.
+    pub(super) fn tip_text(&self) -> Option<&'static str> {
+        if self.held != Hit::None || self.menu.is_some() {
+            return None;
+        }
+        Some(match self.hover {
+            Hit::Shuffle => if self.now.shuffle { "Shuffle is on" } else { "Shuffle" },
+            Hit::Previous => "Previous song",
+            Hit::Play => if self.now.playing { "Pause" } else { "Play" },
+            Hit::Next => "Next song",
+            Hit::Repeat => match self.now.repeat { Repeat::Off => "Repeat", Repeat::All => "Repeats the list", Repeat::One => "Repeats this song" },
+            Hit::Lyrics => "Lyrics",
+            Hit::Art => if self.has_stage() { "Close the lyrics" } else { "Lyrics" },
+            Hit::Queue => "Up next",
+            Hit::Wand => "Crossfade, mono, sleep timer",
+            Hit::Sound => "Equalizer",
+            Hit::Mute => if self.now.muted { "Sound on" } else { "Mute" },
+            Hit::Settings => "Settings",
+            Hit::Mini => "Mini player",
+            Hit::Eject => "Eject",
+            Hit::Shift(0) => "The words come sooner",
+            Hit::Shift(1) => "As they were",
+            Hit::Shift(_) => "The words come later",
+            Hit::StageMore => "More",
+            Hit::ToHere if self.places().to_here.is_some_and(|r| r.w < 50.0 * self.scale) => "Copy to this computer",
+            _ => return None,
+        })
+    }
+
+    pub(super) fn paint_tip(&self, c: &mut Canvas) {
+        let Some(text) = self.tip_text().filter(|_| self.is_tipped()) else { return };
+        let (s, l, strip) = (self.scale, self.places(), self.strip());
+        let button = match self.hover {
+            Hit::Art => strip.art,
+            Hit::Shift(_) | Hit::StageMore => self.stage_spot(self.hover),
+            Hit::Eject => l.third.map(|t| t.1).unwrap_or_default(),
+            Hit::ToHere => l.to_here.unwrap_or_default(),
+            hit => strip.buttons.iter().chain(&strip.tools).find(|b| b.0 == hit).map(|b| b.1).unwrap_or_default(),
+        };
+        let font = self.font(12.5, Weight::Regular);
+        let wide = c.text.width(font, text) as f32 + 20.0 * s;
+        let x = (button.x + (button.w - wide) / 2.0).clamp(6.0 * s, (self.size.0 - wide - 6.0 * s).max(6.0 * s));
+        let r = Rect::new(x.round(), (button.bottom() + 7.0 * s).round(), wide.round(), (27.0 * s).round());
+        let k = self.motion.at(Thing::Tip, 1.0);
+        c.veiled(r, k, 0.0, |c| {
+            c.round(r, 6.0 * s, rgb(44, 53, 82));
+            c.outline(r, 6.0 * s, rgb(70, 82, 120));
+            c.text(font, text, r, TEXT, Align::Centre);
+        });
+    }
+
+    /// A button that is only a picture.
+    fn tool(&self, c: &mut Canvas, hit: Hit, r: Rect, (icon, size, color, open): (Icon, f32, Color, bool)) {
+        let (s, warm, pressed) = (self.scale, self.warm(hit), self.pressed(hit));
+        let chip = r.inset(pressed * s, pressed * s);
+        if open {
+            c.round(chip, 8.0 * s, ACCENT.alpha(0.18 + 0.08 * warm));
+        } else if warm > 0.0 {
+            c.round(chip, 8.0 * s, HOVER.alpha(warm));
+        }
+        let color = if open { BRIGHT } else if color == SUBTLE { mix(SUBTLE, TEXT, warm) } else { color };
+        c.icon(icon, r, size * (1.0 - 0.1 * pressed) * s, color);
+    }
+
+    /// It is painted alone when only the time has moved.
+    pub fn paint_strip(&mut self, c: &mut Canvas) {
+        let l = self.strip();
+        let s = self.scale;
+        c.shade(l.all, TOP, BOTTOM);
+        if self.logo_picture.is_none() {
+            self.logo_picture = picture(&self.logo, (20.0 * s).round() as u32, 0.0);
+        }
+        if let Some(logo) = &self.logo_picture {
+            c.image(logo, l.logo.x, (l.all.h - logo.height() as f32) / 2.0, 1.0);
+        }
+        if l.word {
+            c.text(self.font(20.0, Weight::Semibold), "Mixtape", Rect::new(l.logo.x + 28.0 * s, 0.0, l.logo.w - 28.0 * s, l.all.h), TEXT, Align::Left);
+        }
+        for (hit, r) in l.buttons {
+            let (icon, on) = match hit {
+                Hit::Shuffle => (Icon::Shuffle, Some(self.now.shuffle)),
+                Hit::Previous => (Icon::Previous, None),
+                Hit::Play => {
+                    self.paint_play(c, hit, r);
+                    continue;
+                }
+                Hit::Next => (Icon::Next, None),
+                _ => (if self.now.repeat == Repeat::One { Icon::RepeatOne } else { Icon::Repeat }, Some(self.now.repeat != Repeat::Off)),
+            };
+            self.tool(c, hit, r, (icon, 15.0, on.map_or(SUBTLE, |on| if on { BRIGHT } else { FAINT }), false));
+        }
+        self.paint_deck(c, &l);
+        let quiet = self.now.muted || self.now.volume == 0.0;
+        for (hit, r) in l.tools {
+            let lit = |on: bool| if on { BRIGHT } else { SUBTLE };
+            let look = match hit {
+                Hit::Lyrics => (Icon::Lyrics, 17.0, SUBTLE, self.has_stage()),
+                Hit::Queue => (Icon::Queue, 16.0, lit(!self.waiting.is_empty()), self.flyout == Some(Flyout::Queue) || self.has_side()),
+                Hit::Wand => (Icon::Wand, 16.0, lit(self.sound.fade || self.sound.even || self.sound.mono || self.sleeps.is_some()), self.flyout == Some(Flyout::Wand)),
+                Hit::Sound => (Icon::Sound, 16.0, lit(self.sound.eq), self.flyout == Some(Flyout::Sound)),
+                Hit::Mute => (if quiet { Icon::Muted } else { Icon::Speaker }, 17.0, if quiet { FAINT } else { SUBTLE }, false),
+                Hit::Settings => (Icon::Gear, 16.0, SUBTLE, false),
+                _ => (Icon::Mini, 16.0, SUBTLE, false),
+            };
+            self.tool(c, hit, r, look);
+        }
+        if let Some(r) = l.volume {
+            self.slider(c, r, if self.now.muted { 0.0 } else { self.now.volume }, 5.0 + self.warm(Hit::Volume) * 1.5);
+        }
+        for (hit, r) in l.window {
+            let warm = self.warm(hit);
+            if warm > 0.0 {
+                c.round(r, 7.0 * s, if hit == Hit::Close { rgb(196, 43, 48) } else { HOVER }.alpha(warm));
+            }
+            let icon = match hit {
+                Hit::Minimize => Icon::Minimize,
+                Hit::Maximize if self.maximized => Icon::Restore,
+                Hit::Maximize => Icon::Maximize,
+                _ => Icon::Close,
+            };
+            c.icon(icon, r, 14.0 * s, mix(SUBTLE, TEXT, warm));
+        }
+    }
+
+    /// The big round button: one picture goes while the other comes.
+    pub(super) fn paint_play(&self, c: &mut Canvas, hit: Hit, r: Rect) {
+        let (s, warm, pressed) = (self.scale, self.warm(hit), self.pressed(hit));
+        c.circle(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0 - pressed * 1.5 * s, mix(rgb(50, 57, 80), rgb(72, 80, 106), warm));
+        let k = self.motion.at(Thing::Plays, self.now.playing as u8 as f32);
+        // A triangle's middle is not the middle of its box.
+        for (icon, k, r) in [(Icon::Play, 1.0 - k, Rect::new(r.x + 0.8 * s, r.y, r.w, r.h)), (Icon::Pause, k, r)] {
+            if k > 0.0 {
+                c.icon(icon, r, 16.0 * (0.7 + 0.3 * k) * (1.0 - 0.1 * pressed) * s, TEXT.alpha(k));
+            }
+        }
+    }
+
+    fn paint_deck(&mut self, c: &mut Canvas, l: &Strip) {
+        let (s, d) = (self.scale, l.deck);
+        c.round(d, 9.0 * s, DECK);
+        c.outline(d, 9.0 * s, BORDER);
+        self.paint_art(c);
+        let (title, second) = match &self.now.track {
+            Some(t) => (t.title.as_str(), [t.artist.as_str(), t.album.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  ·  ")),
+            None => ("Nothing playing", "Pick a song to start".into()),
+        };
+        let at = self.seeking.unwrap_or(self.now.at);
+        let small = self.font(12.5, Weight::Regular);
+        let mut wide = 0.0;
+        if self.now.track.is_some() {
+            // In a narrow window the title needs the room more than the song's length does.
+            let time = if d.w < 250.0 * s { clock(at) } else { format!("{} / {}", clock(at), clock(self.now.seconds)) };
+            wide = c.text(small, &time, Rect::new(d.right() - 124.0 * s, d.y + 5.0 * s, 110.0 * s, 20.0 * s), SUBTLE, Align::Right) + 14.0 * s;
+        }
+        let x = l.seek.x;
+        let k = self.motion.at(Thing::Title, 1.0);
+        let rise = 7.0 * (1.0 - k) * s;
+        c.text(self.font(14.0, Weight::Semibold), title, Rect::new(x, d.y + 5.0 * s + rise, l.seek.w - wide, 20.0 * s), TEXT.alpha(k), Align::Left);
+        c.text(small, &second, Rect::new(x, d.y + 23.0 * s + rise, l.seek.w, 18.0 * s), SUBTLE.alpha(k), Align::Left);
+        let part = if self.now.seconds > 0.0 { (at / self.now.seconds).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        self.slider(c, l.seek, part, 5.0 * self.warm(Hit::Seek));
+    }
+
+    /// The song's picture, with bars that move with the music. Painted alone when only they have moved. Where it is.
+    pub fn paint_art(&mut self, c: &mut Canvas) -> Rect {
+        self.make_pictures();
+        let (s, r) = (self.scale, self.strip().art);
+        c.fill(r, DECK);
+        let k = self.motion.at(Thing::Cover, 1.0);
+        for (pictures, k) in [(&self.old_pictures, 1.0 - k), (&self.pictures, k)] {
+            match pictures {
+                _ if k <= 0.0 => {}
+                Some((small, _)) => c.image(small, r.x, r.y, k),
+                None => {
+                    c.round(r, 5.0 * s, PANEL.alpha(k));
+                    c.icon(Icon::Note, r, 22.0 * s, FAINT.alpha(k));
+                }
+            }
+        }
+        let shows = self.motion.at(Thing::Plays, self.now.playing as u8 as f32);
+        if shows > 0.0 && !self.motion.calm && self.now.track.is_some() {
+            self.paint_bars(c, r, 5.0, shows);
+        }
+        r
+    }
+
+    fn paint_bars(&self, c: &mut Canvas, r: Rect, radius: f32, k: f32) {
+        let s = self.scale;
+        // It gets darker towards the lower edge, or white bars on a white picture wouldn't be seen.
+        let (dark, radius) = ((24.0 * s).round(), radius * s);
+        for i in 0..dark as usize {
+            let up = dark - 1.0 - i as f32;
+            let round = if up < radius { radius - (radius * radius - (radius - up).powi(2)).max(0.0).sqrt() } else { 0.0 };
+            c.fill(Rect::new(r.x + round, r.bottom() - dark + i as f32, r.w - 2.0 * round, 1.0), rgb(0, 0, 0).alpha(0.5 * k * i as f32 / dark));
+        }
+        let (wide, gap) = ((3.0 * s).round(), (2.0 * s).round());
+        let (left, low) = (r.right() - (6.0 * s).round() - 4.0 * wide - 3.0 * gap, r.bottom() - (6.0 * s).round());
+        for (i, ((speed, from), bar)) in SWAY.iter().zip(self.bars).enumerate() {
+            let sways = 0.18 + 0.14 * (0.5 + 0.5 * (self.phase * speed + from).sin());
+            let high = (16.0 * s * sways.max(bar).clamp(0.12, 1.0)).max(1.0);
+            c.round(Rect::new(left + i as f32 * (wide + gap), low - high, wide, high), 1.0 * s, mix(BRIGHT, rgb(255, 255, 255), 0.15).alpha(k));
+        }
+    }
+
+    /// The music as it is now, from low to high, and the time since the last time.
+    pub fn hear(&mut self, bars: [f32; 4], passed: Duration) {
+        let steps = (passed.as_secs_f32() / 0.03).clamp(0.2, 4.0);
+        self.phase = (self.phase + 0.22 * steps) % (1000.0 * std::f32::consts::TAU);
+        for (at, to) in self.bars.iter_mut().zip(bars) {
+            // Quickly up, slowly down.
+            let part: f32 = if to > *at { 0.5 } else { 0.16 };
+            *at += (to - *at) * (1.0 - (1.0 - part).powf(steps));
+        }
+    }
+
+    pub(super) fn slider(&self, c: &mut Canvas, r: Rect, part: f32, knob: f32) {
+        let s = self.scale;
+        let h = (3.0 * s).round();
+        let line = Rect::new(r.x, (r.y + (r.h - h) / 2.0).round(), r.w, h);
+        c.round(line, h / 2.0, rgb(62, 71, 100));
+        c.round(Rect::new(line.x, line.y, r.w * part, h), h / 2.0, ACCENT);
+        if knob > 0.3 {
+            c.circle(line.x + r.w * part, line.y + h / 2.0, knob * s, rgb(255, 255, 255));
+        }
+    }
+}

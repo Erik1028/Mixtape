@@ -12,8 +12,10 @@ use crate::media::{Media, Wish};
 use crate::queue::{Do, Queue, Repeat};
 use crate::settings::Settings;
 use crate::text::Text;
-use crate::ui::{Act, Hit, Key, Place, Progress, STRIP, Ui, View};
+use crate::ui::{Act, Dirty, Flyout, Hit, Key, Place, Progress, STRIP, Ui, View};
 use crate::{cover, once};
+use crate::cover::Loader;
+use crate::lyrics::{self, Answer, Kept, Other};
 use image::RgbaImage;
 use mixtape_player::output::Speakers;
 use mixtape_player::{Event, Player};
@@ -22,6 +24,8 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -38,6 +42,11 @@ enum Msg {
     Wish(Wish),
     Found(Found),
     Cover(PathBuf, Option<RgbaImage>),
+    /// The words of a song: for the how manyth question; and others that it could have.
+    Words(u64, Answer),
+    Others(u64, Option<Vec<Other>>),
+    /// A small one.
+    Thumb((String, u32), Option<tiny_skia::Pixmap>),
     /// All that are connected.
     Ipods(News),
     Copy(Told),
@@ -47,13 +56,8 @@ enum Msg {
     Folder(Option<PathBuf>),
 }
 
-/// What must be painted again.
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
-enum Dirty {
-    No,
-    Strip,
-    All,
-}
+/// The bars move so often.
+const BARS: Duration = Duration::from_millis(33);
 
 type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
 
@@ -84,7 +88,18 @@ struct App {
     closing: bool,
     window: Option<(Rc<Window>, Surface)>,
     dirty: Dirty,
-    stepped: Instant,
+    /// When the line under the song was painted last.
+    drawn: Instant,
+    /// When the bars were moved last.
+    heard: Instant,
+    loader: Loader,
+    /// Where the words of songs are kept, and the how manyth time some are looked for.
+    kept: Kept,
+    words: Arc<AtomicU64>,
+    /// The songs that were heard, the last one first.
+    past: Vec<Arc<Track>>,
+    /// It gets quieter, and pauses then.
+    ebbs: Option<Instant>,
     mouse: (f32, f32),
     clicked: (Instant, (f32, f32)),
     /// The same of a click that chose from a menu, or brought up a question or answered it.
@@ -100,14 +115,14 @@ struct App {
 }
 
 /// `ipods` are folders to take for iPods, besides the drives that are some.
-pub fn run(settings: Settings, lists: Lists, data: PathBuf, ipods: Vec<PathBuf>, away: bool, media: bool) {
+pub fn run(settings: Settings, lists: Lists, data: PathBuf, kept: Kept, ipods: Vec<PathBuf>, away: bool, media: bool) {
     let events = EventLoop::<Msg>::with_user_event().build().expect("an event loop");
     let proxy = events.create_proxy();
     let tell = proxy.clone();
     let player = Player::new(Speakers::default(), Some(data.join("levels.txt")), move |e| drop(tell.send_event(Msg::Player(e))));
     let tell = proxy.clone();
     let ask = ipod::watch(ipods, data.clone(), move |news| drop(tell.send_event(Msg::Ipods(news))));
-    let mut app = App::new(settings, lists, data, proxy, player, ask);
+    let mut app = App::new(settings, lists, data, kept, proxy, player, ask);
     (app.away, app.with_media) = (away, media);
     let _ = events.run_app(&mut app);
 }
@@ -120,6 +135,8 @@ fn ui(settings: &Settings, library: &[Arc<Track>], lists: &Lists, size: (f32, f3
     ui.now.muted = settings.muted;
     ui.now.shuffle = settings.shuffle;
     ui.sound = settings.sound.clone().unwrap_or_default();
+    ui.side = settings.side;
+    ui.online = settings.online.unwrap_or(true);
     ui.set_tracks(library.to_vec());
     ui.set_lists(lists.show(library));
     ui
@@ -130,15 +147,17 @@ fn repeat(n: u8) -> Repeat {
 }
 
 impl App {
-    fn new(settings: Settings, lists: Lists, data: PathBuf, proxy: EventLoopProxy<Msg>, player: Player, ask: Sender<Ask>) -> App {
+    fn new(settings: Settings, lists: Lists, data: PathBuf, kept: Kept, proxy: EventLoopProxy<Msg>, player: Player, ask: Sender<Ask>) -> App {
         let library = library::load(&data.join("library.json"));
         let mut ui = ui(&settings, &library, &lists, (0.0, 0.0), 1.0);
         ui.now.repeat = repeat(settings.repeat);
         let random = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
         let now = Instant::now();
+        let tell = proxy.clone();
+        let loader = Loader::new(move |key, picture| drop(tell.send_event(Msg::Thumb(key, picture))));
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
-            proxy, data, settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, window: None, dirty: Dirty::All, stepped: now,
+            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, window: None, dirty: Dirty::All, drawn: now, heard: now, loader, past: vec![], ebbs: None,
             mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: false,
         };
         app.set_volume();
@@ -166,6 +185,12 @@ impl App {
                 Do::Next(song) => self.player.set_next(song),
             }
         }
+        self.show_queue();
+    }
+
+    fn show_queue(&mut self) {
+        (self.ui.waiting, self.ui.coming) = (self.queue.waiting(), self.queue.coming(30));
+        self.ui.heard.clone_from(&self.past);
     }
 
     fn play(&mut self, songs: Vec<Arc<Track>>, index: usize) {
@@ -196,8 +221,14 @@ impl App {
         self.dirty = Dirty::All;
         self.ui.now.at = 0.0;
         self.ui.now.seconds = track.seconds;
-        if self.ui.now.track.as_ref().is_some_and(|t| t.path == track.path) {
+        let before = self.ui.now.track.clone();
+        if before.as_ref().is_some_and(|t| t.path == track.path) {
             return;
+        }
+        if let Some(before) = before {
+            self.past.retain(|t| t.path != before.path);
+            self.past.insert(0, before);
+            self.past.truncate(100);
         }
         // An iPod's song isn't there the next time, most likely.
         if self.ipod_with(&track).is_none() {
@@ -215,6 +246,33 @@ impl App {
             let cover = cover::find(&track);
             let _ = proxy.send_event(Msg::Cover(track.path.clone(), cover));
         });
+        self.show_queue();
+        if self.ui.no_words() {
+            self.find_words();
+        }
+    }
+
+    /// The words of the song that plays.
+    fn find_words(&self) {
+        let Some(track) = self.ui.now.track.clone() else { return };
+        let (proxy, kept, online, count) = (self.proxy.clone(), self.kept.clone(), self.ui.online, self.words.clone());
+        let mine = count.fetch_add(1, Relaxed) + 1;
+        std::thread::spawn(move || {
+            let answer = lyrics::find(&track, &kept, online, &|| count.load(Relaxed) == mine);
+            let _ = proxy.send_event(Msg::Words(mine, answer));
+        });
+    }
+
+    fn find_other_words(&self) {
+        let Some(track) = self.ui.now.track.clone() else { return };
+        let (proxy, mine) = (self.proxy.clone(), self.words.load(Relaxed));
+        std::thread::spawn(move || drop(proxy.send_event(Msg::Others(mine, lyrics::others(&track)))));
+    }
+
+    /// By how much the words of the song that plays come later.
+    fn shift(&self) -> f64 {
+        let key = self.ui.now.track.as_ref().map(|t| lyrics::song_key(t));
+        key.and_then(|k| self.settings.shifts.get(&k)).map_or(0.0, |ms| *ms as f64 / 1000.0)
     }
 
     fn player_says(&mut self, event: Event) {
@@ -266,6 +324,48 @@ impl App {
         self.player.set_eq(sound.eq.then_some(sound.bands));
         self.player.set_fade(if sound.fade { sound.fade_seconds as f64 } else { 0.0 });
         self.player.set_even(sound.even);
+        self.player.set_mono(sound.mono);
+    }
+
+    /// The timer: near its end it gets quieter, and then it pauses.
+    fn sleep(&mut self, now: Instant) -> Option<Duration> {
+        let long = Duration::from_secs_f32(mixtape_player::EBB);
+        if let Some(until) = self.ebbs {
+            // Paused, or another song begun: somebody is awake.
+            if now < until && self.ui.now.playing {
+                return Some(until - now);
+            }
+            self.ebbs = None;
+            if self.ui.now.playing {
+                self.ui.now.playing = false;
+                self.player.set_playing(false);
+                self.save();
+            }
+            // Only once nothing is heard any more.
+            std::thread::sleep(Duration::from_millis(30));
+            self.player.set_ebb(false);
+            self.dirty = Dirty::All;
+            return None;
+        }
+        let (_, until) = self.ui.sleeps?;
+        if now + long < until {
+            return Some(until - long - now);
+        }
+        self.ui.sleeps = None;
+        self.dirty = Dirty::All;
+        if !self.ui.now.playing {
+            return None;
+        }
+        self.player.set_ebb(true);
+        self.ebbs = Some(now + long);
+        Some(long)
+    }
+
+    /// Whoever does something with the music is awake.
+    fn wake(&mut self) {
+        if self.ebbs.take().is_some() {
+            self.player.set_ebb(false);
+        }
     }
 
     // ---- the files ----
@@ -531,16 +631,75 @@ impl App {
 
     fn act(&mut self, act: Act, events: &ActiveEventLoop) {
         self.dirty = Dirty::All;
+        if matches!(act, Act::Play(..) | Act::PlayShuffled(_) | Act::Toggle | Act::Step(_) | Act::Seek(_) | Act::Volume(_) | Act::QueuePlay(..) | Act::Sleep(_)) {
+            self.wake();
+        }
         match act {
             Act::Play(songs, i) => self.play(songs, i),
             Act::PlayShuffled(songs) => {
                 if !self.queue.shuffle() {
                     self.act(Act::Shuffle, events);
                 }
-                let any = (self.stepped.elapsed().as_nanos() as usize ^ self.clicked.0.elapsed().as_nanos() as usize) % songs.len().max(1);
+                let any = (self.heard.elapsed().as_nanos() as usize ^ self.clicked.0.elapsed().as_nanos() as usize) % songs.len().max(1);
                 self.play(songs, any);
             }
             Act::Queue(songs, first) => self.add_to_queue(songs, first),
+            Act::QueueClear => {
+                let all = self.queue.drop_waiting(None);
+                self.does(all);
+            }
+            Act::QueueDrop(i) => {
+                let all = self.queue.drop_waiting(Some(i));
+                self.does(all);
+            }
+            Act::QueueMove(from, to) => {
+                let all = self.queue.move_waiting(from, to);
+                self.does(all);
+            }
+            Act::QueuePlay(i, is_wished) => {
+                let all = self.queue.play_waiting(i, is_wished);
+                if !all.is_empty() {
+                    self.does(all);
+                    self.new_song();
+                    self.ui.now.playing = true;
+                }
+            }
+            Act::Side => {
+                self.settings.side = self.ui.side;
+                self.unsaved = true;
+            }
+            Act::Sleep(minutes) => self.ui.sleeps = (minutes > 0).then(|| (minutes, Instant::now() + Duration::from_secs(minutes as u64 * 60))),
+            Act::Words => {
+                if self.ui.now.track.is_some() {
+                    self.find_words();
+                }
+            }
+            Act::WordsOthers => {
+                self.ui.say("Looking for other lyrics…".into());
+                self.find_other_words();
+            }
+            Act::WordsChoose(text) => {
+                if let Some(track) = &self.ui.now.track {
+                    lyrics::choose(track, &self.kept, &text);
+                    self.ui.no_words();
+                    self.find_words();
+                }
+            }
+            Act::WordsShift(shift) => {
+                if let Some(track) = &self.ui.now.track {
+                    let (key, ms) = (lyrics::song_key(track), (shift * 1000.0).round() as i32);
+                    if ms == 0 { self.settings.shifts.remove(&key) } else { self.settings.shifts.insert(key, ms) };
+                    self.unsaved = true;
+                }
+            }
+            Act::Online => {
+                self.settings.online = Some(self.ui.online);
+                self.unsaved = true;
+                if self.ui.online && self.ui.no_words() {
+                    self.find_words();
+                }
+            }
+            Act::Mini => {}
             Act::Reveal(path) => {
                 if !path.is_file() {
                     self.ui.say(format!("“{}” isn't there any more", path.display()));
@@ -699,6 +858,7 @@ impl App {
                 media.show_song(track, None);
             }
         }
+        self.ui.set_motion(crate::system::has_motion());
         self.paint(Dirty::All);
         if self.settings.maximized {
             window.set_maximized(true);
@@ -715,15 +875,22 @@ impl App {
             return;
         }
         let Ok(mut buffer) = surface.buffer_mut() else { return };
-        let only_strip = what == Dirty::Strip && buffer.age() == 1 && !self.ui.is_covered();
+        let what = if buffer.age() == 1 && (what == Dirty::Art || !self.ui.is_covered()) { what } else { Dirty::All };
+        let strip = (STRIP * self.ui.scale).round();
+        let mut part = crate::draw::Rect::new(0.0, 0.0, size.width as f32, if what == Dirty::Strip { strip } else { size.height as f32 });
         if let Some(mut canvas) = Canvas::new(bytemuck::cast_slice_mut(&mut buffer), size.width, size.height, &mut self.text) {
-            if only_strip { self.ui.paint_strip(&mut canvas) } else { self.ui.paint(&mut canvas) }
+            match what {
+                Dirty::Art => part = self.ui.paint_art(&mut canvas),
+                Dirty::Strip => self.ui.paint_strip(&mut canvas),
+                _ => self.ui.paint(&mut canvas),
+            }
         }
-        let strip = NonZeroU32::new((STRIP * self.ui.scale).round() as u32).unwrap_or(h).min(h);
-        let height = if only_strip { strip } else { h };
-        let _ = buffer.present_with_damage(&[softbuffer::Rect { x: 0, y: 0, width: w, height }]);
-        if !only_strip {
+        let (x, y) = (part.x as u32, part.y as u32);
+        let long = |n: f32, most: NonZeroU32, from: u32| NonZeroU32::new((n.ceil() as u32).min(most.get().saturating_sub(from))).unwrap_or(NonZeroU32::MIN);
+        let _ = buffer.present_with_damage(&[softbuffer::Rect { x, y, width: long(part.w, w, x), height: long(part.h, h, y) }]);
+        if what == Dirty::All {
             self.text.frame_done();
+            self.loader.want(self.ui.missing());
         }
         self.dirty = Dirty::No;
     }
@@ -860,6 +1027,26 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
             Msg::Found(found) => self.found(found),
+            Msg::Words(which, answer) => {
+                // Those of the song before may come late.
+                if which == self.words.load(Relaxed) {
+                    self.ui.set_words(answer, self.shift());
+                    self.dirty = Dirty::All;
+                }
+            }
+            Msg::Others(which, others) => {
+                if which == self.words.load(Relaxed) {
+                    match others {
+                        Some(others) => self.ui.set_others(others),
+                        None => self.ui.say("Other lyrics couldn't be looked up. Is there internet?".into()),
+                    }
+                    self.dirty = Dirty::All;
+                }
+            }
+            Msg::Thumb(key, picture) => {
+                self.ui.set_thumb(key, picture);
+                self.dirty = Dirty::All;
+            }
             Msg::Cover(path, cover) => {
                 if self.ui.now.track.as_ref().is_some_and(|t| t.path == path) {
                     if let (Some(media), Some(track), Some(_)) = (&self.media, &self.ui.now.track, &cover) {
@@ -977,7 +1164,6 @@ impl ApplicationHandler<Msg> for App {
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / (84.0 * self.ui.scale),
                 };
                 self.ui.wheel(steps, &mut acts);
-                self.stepped = Instant::now();
                 self.dirty = Dirty::All;
             }
             _ => {}
@@ -987,10 +1173,16 @@ impl ApplicationHandler<Msg> for App {
 
     /// All that came is dealt with: move on, paint, and say when to look again.
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
-        let scrolled = self.ui.is_scrolling();
-        let moving = self.ui.step(self.stepped.elapsed());
-        self.stepped = Instant::now();
-        if scrolled {
+        let now = Instant::now();
+        let mut sleeps = self.sleep(now);
+        let ticked = self.look_at_player();
+        let (moved, mut moving) = self.ui.step(now);
+        if moved > self.dirty {
+            self.dirty = moved;
+        }
+        // The minutes that are left can be read.
+        if self.ui.flyout == Some(Flyout::Wand) && self.ui.sleeps.is_some() {
+            sleeps = sleeps.map(|s| s.min(Duration::from_secs(1)));
             self.dirty = Dirty::All;
         }
         let seen = self.window.as_ref().is_some_and(|(w, _)| !w.is_minimized().unwrap_or(false));
@@ -999,15 +1191,33 @@ impl ApplicationHandler<Msg> for App {
         {
             media.show_playing(self.ui.now.playing);
         }
-        if self.look_at_player() && self.dirty == Dirty::No {
-            self.dirty = Dirty::Strip;
+        if ticked && self.dirty < Dirty::Strip {
+            // The line under the song moves a few times a second; the bars much more often.
+            if now.duration_since(self.drawn) >= Duration::from_millis(240) || !self.ui.has_motion() {
+                self.dirty = Dirty::Strip;
+            }
+        }
+        let bars = seen && self.ui.now.playing && self.ui.has_motion() && !self.ui.is_dimmed();
+        if bars {
+            let passed = now.duration_since(self.heard);
+            if passed >= BARS {
+                self.ui.hear(self.player.bars(), passed);
+                self.heard = now;
+                if self.dirty == Dirty::No {
+                    self.dirty = Dirty::Art;
+                }
+            }
+            let left = BARS.saturating_sub(now.duration_since(self.heard));
+            moving = Some(moving.map_or(left, |m| m.min(left)));
+        }
+        if self.dirty >= Dirty::Strip {
+            self.drawn = now;
         }
         if seen && self.dirty != Dirty::No {
             self.paint(self.dirty);
         }
-        // The line under the song moves a few times a second, only while it can be seen.
         let ticks = (seen && self.ui.now.playing).then_some(Duration::from_millis(250));
-        let wait = moving.filter(|_| seen).into_iter().chain(ticks).min();
+        let wait = moving.filter(|_| seen).into_iter().chain(ticks).chain(sleeps).min();
         events.set_control_flow(wait.map_or(ControlFlow::Wait, ControlFlow::wait_duration));
     }
 
@@ -1108,7 +1318,24 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
         }
         "search" => ui.typed("ar"),
         "nothing" => ui.typed("qqq"),
-        "sound" => (ui.sounding, ui.sound.eq, ui.sound.fade, ui.sound.bands) = (true, true, true, [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        "words" | "words-plain" | "words-none" | "words-off" => {
+            ui.set_motion(false);
+            let lines = ["The kettle hums a minor key", "", "And every window on the street goes amber one by one", "I count them out", "I count them in again", "The last tram takes the corner slow", "And no one waves, and no one goes", "Until the morning"];
+            let text: String = lines.iter().enumerate().map(|(i, l)| if page == "words" { format!("[00:{:02}.00]{l}\n", 4 + i * 4) } else { format!("{l}\n") }).collect();
+            let answer = match page {
+                "words-none" => Answer::Nothing,
+                "words-off" => Answer::NotAsked,
+                _ => lyrics::parse(&text, 0.0).map_or(Answer::Nothing, Answer::Found),
+            };
+            ui.online = page != "words-off";
+            ui.show_words(answer);
+        }
+        "wand" => (ui.flyout, ui.sound.fade, ui.sound.mono, ui.sleeps) = (Some(Flyout::Wand), true, true, Some((30, Instant::now() + Duration::from_secs(1700)))),
+        "queue" | "side" => {
+            (ui.waiting, ui.coming) = (songs.iter().skip(8).take(4).cloned().collect(), songs.iter().skip(4).take(20).cloned().collect());
+            if page == "side" { ui.side = true } else { ui.flyout = Some(Flyout::Queue) }
+        }
+        "sound" => (ui.flyout, ui.sound.eq, ui.sound.fade, ui.sound.bands) = (Some(Flyout::Sound), true, true, [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
         "ask" | "copying" | "albums-ask" => {
             ui.show(if page == "albums-ask" { View::Albums } else { View::Songs });
             ui.key(Key::Down, &mut acts);
@@ -1175,7 +1402,14 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
     let mut text = Text::new();
     let start = Instant::now();
     let mut times = [Duration::ZERO; 3];
-    for time in &mut times {
+    for (i, time) in times.iter_mut().enumerate() {
+        if i == 1 {
+            // The small pictures, as they come to the real window a moment later.
+            for wish in ui.missing() {
+                let made = cover::find(&wish.song).and_then(|c| crate::draw::picture(&c, wish.key.1, wish.radius));
+                ui.set_thumb(wish.key, made);
+            }
+        }
         ui.paint(&mut Canvas::new(&mut pixels, size.0 as u32, size.1 as u32, &mut text).expect("a size"));
         *time = start.elapsed();
     }

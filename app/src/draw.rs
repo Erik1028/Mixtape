@@ -64,6 +64,14 @@ pub struct Canvas<'a> {
     pub text: &'a mut Text,
     /// Rows and their text stay inside this.
     pub clip: Rect,
+    /// All is painted so many pixels lower: for what is still on its way.
+    pub lower: f32,
+}
+
+/// Between two colors.
+pub fn mix(a: Color, b: Color, k: f32) -> Color {
+    let part = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * k).round().clamp(0.0, 255.0) as u8;
+    Color(part(a.0, b.0), part(a.1, b.1), part(a.2, b.2), a.3 + (b.3 - a.3) * k)
 }
 
 fn paint(c: Color) -> Paint<'static> {
@@ -95,7 +103,7 @@ fn rounded(r: Rect, radius: f32) -> Option<Path> {
 impl<'a> Canvas<'a> {
     pub fn new(bytes: &'a mut [u8], width: u32, height: u32, text: &'a mut Text) -> Option<Canvas<'a>> {
         let pixels = PixmapMut::from_bytes(bytes, width, height)?;
-        Some(Canvas { pixels, text, clip: Rect::new(0.0, 0.0, width as f32, height as f32) })
+        Some(Canvas { pixels, text, clip: Rect::new(0.0, 0.0, width as f32, height as f32), lower: 0.0 })
     }
 
     pub fn whole(&self) -> Rect {
@@ -105,7 +113,7 @@ impl<'a> Canvas<'a> {
     /// A plain rectangle, inside the clip.
     pub fn fill(&mut self, r: Rect, c: Color) {
         let r = r.common(&self.clip);
-        if r.w > 0.0 && r.h > 0.0 && let Some(r) = tiny_skia::Rect::from_xywh(r.x, r.y, r.w, r.h) {
+        if r.w > 0.0 && r.h > 0.0 && let Some(r) = tiny_skia::Rect::from_xywh(r.x, r.y + self.lower, r.w, r.h) {
             self.pixels.fill_rect(r, &paint(c), Transform::identity(), None);
         }
     }
@@ -125,34 +133,140 @@ impl<'a> Canvas<'a> {
     pub fn round(&mut self, r: Rect, radius: f32, c: Color) {
         let r = r.common(&self.clip);
         if r.w > 0.0 && r.h > 0.0 && let Some(path) = rounded(r, radius) {
-            self.pixels.fill_path(&path, &paint(c), FillRule::Winding, Transform::identity(), None);
+            self.pixels.fill_path(&path, &paint(c), FillRule::Winding, Transform::from_translate(0.0, self.lower), None);
         }
     }
 
     /// The line around a rounded rectangle, one pixel wide, inside it.
     pub fn outline(&mut self, r: Rect, radius: f32, c: Color) {
         if let Some(path) = rounded(r.inset(0.5, 0.5), radius - 0.5) {
-            self.pixels.stroke_path(&path, &paint(c), &Stroke::default(), Transform::identity(), None);
+            self.pixels.stroke_path(&path, &paint(c), &Stroke::default(), Transform::from_translate(0.0, self.lower), None);
         }
     }
 
     pub fn circle(&mut self, x: f32, y: f32, radius: f32, c: Color) {
         if let Some(path) = PathBuilder::from_circle(x, y, radius) {
-            self.pixels.fill_path(&path, &paint(c), FillRule::Winding, Transform::identity(), None);
+            self.pixels.fill_path(&path, &paint(c), FillRule::Winding, Transform::from_translate(0.0, self.lower), None);
         }
     }
 
-    pub fn image(&mut self, image: &Pixmap, x: f32, y: f32) {
-        self.pixels.draw_pixmap(x.round() as i32, y.round() as i32, image.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    pub fn image(&mut self, image: &Pixmap, x: f32, y: f32, opacity: f32) {
+        let how = PixmapPaint { opacity, ..PixmapPaint::default() };
+        self.pixels.draw_pixmap(x.round() as i32, (y + self.lower).round() as i32, image.as_ref(), &how, Transform::identity(), None);
+    }
+
+    /// The same, but only what is inside the clip.
+    pub fn image_inside(&mut self, image: &Pixmap, x: f32, y: f32, opacity: f32) {
+        let r = Rect::new(x.round(), y.round(), image.width() as f32, image.height() as f32);
+        let seen = r.common(&self.clip);
+        if seen == r {
+            return self.image(image, x, y, opacity);
+        }
+        if seen.w > 0.0 && seen.h > 0.0 && let Some(to) = tiny_skia::Rect::from_xywh(seen.x, seen.y + self.lower, seen.w, seen.h) {
+            let place = Transform::from_translate(r.x, r.y + self.lower.round());
+            let shader = tiny_skia::Pattern::new(image.as_ref(), tiny_skia::SpreadMode::Pad, tiny_skia::FilterQuality::Nearest, opacity, place);
+            self.pixels.fill_rect(to, &Paint { shader, anti_alias: false, ..Paint::default() }, Transform::identity(), None);
+        }
+    }
+
+    /// A part of the window as it is now, as a picture.
+    pub fn copy(&self, r: Rect) -> Option<Pixmap> {
+        let r = r.common(&self.whole());
+        let (x, y, w, h) = (r.x as usize, r.y as usize, r.w as usize, r.h as usize);
+        let mut to = Pixmap::new(w as u32, h as u32)?;
+        let across = self.pixels.width() as usize * 4;
+        let from = self.pixels.as_ref().data().chunks_exact(across).skip(y);
+        to.data_mut().chunks_exact_mut(w * 4).zip(from).for_each(|(to, from)| to.copy_from_slice(&from[x * 4..][..w * 4]));
+        Some(to)
+    }
+
+    /// Such a picture somewhere else, inside the clip. Nothing shines through it.
+    pub fn put(&mut self, picture: &Pixmap, x: f32, y: f32) {
+        let (x, y) = (x.round(), y.round());
+        let r = Rect::new(x, y, picture.width() as f32, picture.height() as f32).common(&self.clip).common(&self.whole());
+        if r.w < 1.0 || r.h < 1.0 {
+            return;
+        }
+        let (left, top, w) = (r.x.ceil() as usize, r.y.ceil() as usize, (r.right().floor() - r.x.ceil()).max(0.0) as usize * 4);
+        let (across, wide) = (self.pixels.width() as usize * 4, picture.width() as usize * 4);
+        let from = picture.data().chunks_exact(wide).skip((top as f32 - y) as usize);
+        let to = self.pixels.data_mut().chunks_exact_mut(across).take(r.bottom().floor() as usize).skip(top);
+        let skipped = (left as f32 - x) as usize * 4;
+        to.zip(from).for_each(|(to, from)| to[left * 4..][..w].copy_from_slice(&from[skipped..][..w]));
+    }
+
+    /// Paint something that is only partly there, `k` from 0 to 1: what is under it shines through. It is all inside `r`.
+    pub fn veiled(&mut self, r: Rect, k: f32, lower: f32, draw: impl FnOnce(&mut Canvas)) {
+        if k >= 1.0 && lower == 0.0 {
+            return draw(self);
+        }
+        let r = Rect::new((r.x - 1.0).floor(), (r.y + lower.min(0.0) - 1.0).floor(), r.w.ceil() + 3.0, (r.h + lower.abs()).ceil() + 3.0);
+        let r = r.common(&self.whole());
+        let Some(before) = self.copy(r) else { return };
+        let was = std::mem::replace(&mut self.lower, lower.round());
+        draw(self);
+        self.lower = was;
+        let k = (k.clamp(0.0, 1.0) * 256.0) as u32;
+        if k >= 256 {
+            return;
+        }
+        let across = self.pixels.width() as usize * 4;
+        let (x, w) = (r.x as usize * 4, before.width() as usize * 4);
+        let rows = self.pixels.data_mut().chunks_exact_mut(across).skip(r.y as usize);
+        for (row, old) in rows.zip(before.data().chunks_exact(w)) {
+            row[x..][..w].iter_mut().zip(old).for_each(|(new, old)| *new = ((*new as u32 * k + *old as u32 * (256 - k)) >> 8) as u8);
+        }
+    }
+
+    /// Paint rows that begin above `r` or end below it, by `over` at most: what is there stays as it is.
+    pub fn inside(&mut self, r: Rect, over: f32, draw: impl FnOnce(&mut Canvas)) {
+        let bands = [Rect::new(r.x, r.y + self.lower - over, r.w, over), Rect::new(r.x, r.bottom() + self.lower, r.w, over)];
+        let bands = bands.map(|b| b.common(&self.whole())).map(|b| (self.copy(b), b));
+        let clip = std::mem::replace(&mut self.clip, r);
+        draw(self);
+        self.clip = self.whole();
+        for (kept, b) in &bands {
+            if let Some(kept) = kept {
+                self.put(kept, b.x, b.y);
+            }
+        }
+        self.clip = clip;
+    }
+
+    /// The window's background again outside the round corners of something.
+    pub fn corners(&mut self, r: Rect, radius: f32, top: Color, bottom: Color) {
+        let (across, height) = (self.pixels.width() as usize, self.pixels.height() as f32);
+        let n = radius.ceil() as usize;
+        let (left, right, low) = (r.x as usize, r.right() as usize, r.bottom() as usize);
+        for i in 0..n {
+            for j in 0..n {
+                // How far the pixel is outside the circle.
+                let out = ((radius - i as f32 - 0.5).hypot(radius - j as f32 - 0.5) - radius + 0.5).clamp(0.0, 1.0);
+                let y = low - 1 - j;
+                if out == 0.0 || y >= height as usize || right > across {
+                    continue;
+                }
+                let back = mix(top, bottom, y as f32 / height);
+                for x in [left + i, right - 1 - i] {
+                    let pixel = &mut self.pixels.data_mut()[(y * across + x) * 4..][..3];
+                    let part = |to: &mut u8, c: u8| *to = (*to as f32 + (c as f32 - *to as f32) * out).round() as u8;
+                    part(&mut pixel[0], back.2);
+                    part(&mut pixel[1], back.1);
+                    part(&mut pixel[2], back.0);
+                }
+            }
+        }
     }
 
     /// Text in the middle of the height of `r`. Its width, as drawn.
     pub fn text(&mut self, font: Font, s: &str, r: Rect, c: Color, align: Align) -> f32 {
+        let mut clip = self.clip;
+        clip.y += self.lower;
+        let clip = clip.common(&self.whole());
         let mask = self.text.mask(font, s, r.w as i32);
         let free = r.w - mask.width as f32;
         let x = r.x + if align == Align::Left { 0.0 } else if align == Align::Centre { free / 2.0 } else { free };
-        let (x, y) = (x.round() as i32, (r.y + (r.h - mask.height as f32) / 2.0).round() as i32);
-        let clip = self.clip.common(&Rect::new(0.0, 0.0, self.pixels.width() as f32, self.pixels.height() as f32));
+        let (x, y) = (x.round() as i32, (r.y + self.lower + (r.h - mask.height as f32) / 2.0).round() as i32);
         let (left, right) = ((clip.x.ceil() as i32 - x).max(0), (clip.right().floor() as i32 - x).min(mask.width as i32));
         let (top, bottom) = ((clip.y.ceil() as i32 - y).max(0), (clip.bottom().floor() as i32 - y).min(mask.height as i32));
         let color = [c.2 as u32, c.1 as u32, c.0 as u32];
@@ -178,7 +292,7 @@ impl<'a> Canvas<'a> {
     /// An icon in the middle of `r`, `size` pixels big.
     pub fn icon(&mut self, icon: Icon, r: Rect, size: f32, c: Color) {
         let k = size / 16.0;
-        let at = Transform::from_row(k, 0.0, 0.0, k, r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0);
+        let at = Transform::from_row(k, 0.0, 0.0, k, r.x + (r.w - size) / 2.0, r.y + self.lower + (r.h - size) / 2.0);
         let (filled, lines) = icon.paths();
         if let Some(path) = filled.finish() {
             self.pixels.fill_path(&path, &paint(c), FillRule::EvenOdd, at, None);
@@ -203,6 +317,15 @@ pub enum Icon {
     Muted,
     /// Three sliders.
     Sound,
+    /// What somebody says.
+    Lyrics,
+    Queue,
+    /// A wand with its sparks.
+    Wand,
+    Gear,
+    /// A small window inside a big one.
+    Mini,
+    Dots,
     Search,
     Clear,
     Note,
@@ -303,6 +426,45 @@ impl Icon {
                     shape(&mut l, &[(x, 2.0), (x, y - 2.4)], false);
                     shape(&mut l, &[(x, y + 2.4), (x, 14.0)], false);
                     f.push_circle(x, y, 1.9);
+                }
+            }
+            Icon::Lyrics => {
+                if let Some(bubble) = rounded(Rect::new(1.4, 2.0, 13.2, 9.6), 3.0) {
+                    l.push_path(&bubble);
+                }
+                shape(&mut f, &[(4.4, 11.4), (3.8, 14.8), (8.2, 11.4)], true);
+                shape(&mut l, &[(4.4, 5.3), (9.6, 5.3)], false);
+                shape(&mut l, &[(4.4, 8.3), (11.6, 8.3)], false);
+            }
+            Icon::Queue => {
+                shape(&mut l, &[(2.4, 4.0), (13.6, 4.0)], false);
+                shape(&mut l, &[(2.4, 8.0), (13.6, 8.0)], false);
+                shape(&mut l, &[(2.4, 12.0), (8.0, 12.0)], false);
+            }
+            Icon::Wand => {
+                let spark = |p: &mut PathBuilder, x: f32, y: f32, o: f32, i: f32| shape(p, &[(x, y - o), (x + i, y - i), (x + o, y), (x + i, y + i), (x, y + o), (x - i, y + i), (x - o, y), (x - i, y - i)], true);
+                shape(&mut l, &[(2.2, 13.8), (8.8, 7.2)], false);
+                shape(&mut l, &[(2.6, 13.4), (8.8, 7.2)], false);
+                spark(&mut f, 11.2, 4.8, 4.4, 1.3);
+                spark(&mut f, 4.2, 4.0, 2.4, 0.7);
+            }
+            Icon::Gear => {
+                // Eight teeth around a ring.
+                let points: Vec<_> = (0..32).map(|i| {
+                    let (angle, far) = ((i as f32 - 1.5) * std::f32::consts::PI / 16.0, if i % 4 < 2 { 7.2 } else { 5.4 });
+                    let angle = angle + if i % 4 == 0 { 0.05 } else if i % 4 == 1 { -0.05 } else { 0.0 };
+                    (8.0 + far * angle.sin(), 8.0 - far * angle.cos())
+                }).collect();
+                shape(&mut f, &points, true);
+                f.push_circle(8.0, 8.0, 2.5);
+            }
+            Icon::Dots => [3.0, 8.0, 13.0].into_iter().for_each(|x| f.push_circle(x, 8.0, 1.5)),
+            Icon::Mini => {
+                if let Some(big) = rounded(Rect::new(1.4, 2.8, 13.2, 10.4), 2.4) {
+                    l.push_path(&big);
+                }
+                if let Some(small) = rounded(Rect::new(7.4, 7.2, 5.4, 4.2), 1.0) {
+                    f.push_path(&small);
                 }
             }
             Icon::Search => {

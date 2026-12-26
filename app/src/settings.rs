@@ -2,6 +2,7 @@
 //! volume come from the other Mixtape's settings, which are only ever read.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -22,6 +23,12 @@ pub struct Settings {
     pub last: Option<(PathBuf, f64)>,
     /// None until it is taken over from the other Mixtape.
     pub sound: Option<Sound>,
+    /// The queue stands at the right.
+    pub side: bool,
+    /// Lyrics may be looked for on the internet.
+    pub online: Option<bool>,
+    /// Songs whose words come later than they say, by so many milliseconds.
+    pub shifts: BTreeMap<String, i32>,
 }
 
 /// What is done to the sound.
@@ -35,17 +42,19 @@ pub struct Sound {
     pub fade_seconds: f32,
     /// All songs equally loud.
     pub even: bool,
+    /// Both channels the same.
+    pub mono: bool,
 }
 
 impl Default for Sound {
     fn default() -> Sound {
-        Sound { eq: false, bands: [0.0; 10], fade: false, fade_seconds: 6.0, even: false }
+        Sound { eq: false, bands: [0.0; 10], fade: false, fade_seconds: 6.0, even: false, mono: false }
     }
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None, sound: None }
+        Settings { folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None, sound: None, side: false, online: None, shifts: BTreeMap::new() }
     }
 }
 
@@ -61,6 +70,9 @@ struct Other {
     crossfade_enabled: bool,
     crossfade_seconds: Option<f32>,
     normalize_volume: bool,
+    mono_output: bool,
+    online_lyrics: Option<bool>,
+    lyric_sync: BTreeMap<String, i32>,
 }
 
 impl Other {
@@ -72,7 +84,7 @@ impl Other {
         let mut bands = [0.0; 10];
         bands.iter_mut().zip(&self.eq_gains).for_each(|(to, db)| *to = db.clamp(-12.0, 12.0));
         let fade_seconds = self.crossfade_seconds.unwrap_or(6.0).clamp(1.0, 12.0);
-        Sound { eq: self.eq_enabled, bands, fade: self.crossfade_enabled, fade_seconds, even: self.normalize_volume }
+        Sound { eq: self.eq_enabled, bands, fade: self.crossfade_enabled, fade_seconds, even: self.normalize_volume, mono: self.mono_output }
     }
 }
 
@@ -88,11 +100,15 @@ impl Settings {
             let mut settings: Settings = serde_json::from_slice(&bytes).unwrap_or_default();
             // Settings from before there was any of this.
             settings.sound.get_or_insert_with(|| Other::load(other).sound());
+            if settings.online.is_none() {
+                let other = Other::load(other);
+                (settings.online, settings.shifts) = (Some(other.online_lyrics.unwrap_or(true)), other.lyric_sync);
+            }
             return settings;
         }
         let other = Other::load(other);
         let sound = Some(other.sound());
-        Settings { sound, folders: other.local_music_folders, volume: other.volume.unwrap_or(0.5).clamp(0.0, 1.0), shuffle: other.shuffle, ..Settings::default() }
+        Settings { sound, online: Some(other.online_lyrics.unwrap_or(true)), shifts: other.lyric_sync, folders: other.local_music_folders, volume: other.volume.unwrap_or(0.5).clamp(0.0, 1.0), shuffle: other.shuffle, ..Settings::default() }
     }
 
     pub fn save(&self, folder: &Path) {
@@ -118,20 +134,22 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("mixtape-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let other = folder.join("other.json");
-        let fresh = Settings { sound: Some(Sound::default()), ..Settings::default() };
+        let fresh = Settings { sound: Some(Sound::default()), online: Some(true), ..Settings::default() };
         assert_eq!(Settings::load(&folder, &other), fresh);
-        write(&other, br#"{"LocalMusicFolders":["E:\\Music"],"Volume":0.31,"Shuffle":true,"PhoneKey":"x","EqEnabled":true,"EqGains":[6,5.5,-40],"CrossfadeEnabled":true,"CrossfadeSeconds":4,"NormalizeVolume":true,"Sort":{"a":[1]}}"#);
+        write(&other, br#"{"LocalMusicFolders":["E:\\Music"],"Volume":0.31,"Shuffle":true,"PhoneKey":"x","EqEnabled":true,"EqGains":[6,5.5,-40],"CrossfadeEnabled":true,"CrossfadeSeconds":4,"NormalizeVolume":true,"MonoOutput":true,"OnlineLyrics":false,"LyricSync":{"ab12":-400},"Sort":{"a":[1]}}"#);
         let mut s = Settings::load(&folder, &other);
         assert_eq!((s.folders.len(), s.volume, s.shuffle, s.repeat), (1, 0.31, true, 0));
-        let sound = Sound { eq: true, bands: [6.0, 5.5, -12.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], fade: true, fade_seconds: 4.0, even: true };
+        let sound = Sound { eq: true, bands: [6.0, 5.5, -12.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], fade: true, fade_seconds: 4.0, even: true, mono: true };
         assert_eq!(s.sound, Some(sound.clone()));
+        let shifts = BTreeMap::from([("ab12".to_string(), -400)]);
+        assert_eq!((s.online, &s.shifts), (Some(false), &shifts));
         s.last = Some(("a.flac".into(), 12.5));
         s.volume = 0.7;
         s.save(&folder);
         assert_eq!(Settings::load(&folder, &other), s);
         // One from the first version: the sound is taken over now, all else stays.
         std::fs::write(folder.join("settings.json"), r#"{"volume":0.2}"#).unwrap();
-        assert_eq!(Settings::load(&folder, &other), Settings { volume: 0.2, sound: Some(sound), ..Settings::default() });
+        assert_eq!(Settings::load(&folder, &other), Settings { volume: 0.2, sound: Some(sound), online: Some(false), shifts, ..Settings::default() });
         std::fs::remove_file(&other).unwrap();
         std::fs::write(folder.join("settings.json"), "{ damaged").unwrap();
         assert_eq!(Settings::load(&folder, &other), fresh);

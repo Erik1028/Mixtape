@@ -433,7 +433,14 @@ impl Ui {
     pub(super) fn paint_dialog(&mut self, c: &mut Canvas) {
         let Some(mut d) = self.dialog.take() else { return };
         let (s, at) = (self.scale, self.spots(&d));
-        c.fill(c.whole(), rgb(5, 8, 16).alpha(0.55));
+        let k = self.motion.at(Thing::Dialog, 1.0);
+        c.fill(c.whole(), rgb(5, 8, 16).alpha(0.55 * k));
+        c.veiled(at.all, k, 10.0 * (1.0 - k) * s, |c| self.paint_spots(c, &mut d, &at));
+        self.dialog = Some(d);
+    }
+
+    fn paint_spots(&self, c: &mut Canvas, d: &mut Dialog, at: &Spots) {
+        let s = self.scale;
         c.round(at.all, 12.0 * s, PANEL);
         c.outline(at.all, 12.0 * s, rgb(70, 82, 120));
         let line = |y: f32| Rect::new(at.all.x + 20.0 * s, at.all.y + y * s, at.all.w - 40.0 * s, 24.0 * s);
@@ -464,7 +471,6 @@ impl Ui {
         if let Some(r) = at.other {
             self.button(c, r, Some(Icon::Down), if d.only_there.len() == 1 { "Copy it first…" } else { "Copy them first…" }, Hit::Other, false, false);
         }
-        self.dialog = Some(d);
     }
 
     fn paint_field(&self, c: &mut Canvas, line: &mut Line, r: Rect, on: bool) {

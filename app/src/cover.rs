@@ -1,10 +1,14 @@
 //! The picture of a song: from its file, or beside it in the folder.
 
+use crate::draw::picture;
 use crate::library::Track;
+use crate::ui::Wish;
 use image::RgbaImage;
 use lofty::file::TaggedFileExt;
 use lofty::picture::PictureType;
 use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex};
+use tiny_skia::Pixmap;
 
 /// No bigger than this is ever shown.
 const MOST: u32 = 512;
@@ -41,4 +45,68 @@ fn decode(bytes: &[u8]) -> Option<RgbaImage> {
     let image = image::load_from_memory(bytes).ok()?;
     let image = if image.width().max(image.height()) > MOST { image.resize(MOST, MOST, image::imageops::FilterType::Triangle) } else { image };
     Some(image.to_rgba8())
+}
+
+/// Known by a word and a size in pixels.
+type Key = (String, u32);
+type Tell = dyn Fn(Key, Option<Pixmap>) + Send + Sync;
+
+/// Finds pictures and makes them small, on two threads of its own.
+pub struct Loader(Arc<(Mutex<Work>, Condvar)>);
+
+#[derive(Default)]
+struct Work {
+    /// The last one first.
+    wanted: Vec<Wish>,
+    doing: Vec<Key>,
+    over: bool,
+}
+
+impl Loader {
+    pub fn new(tell: impl Fn(Key, Option<Pixmap>) + Send + Sync + 'static) -> Loader {
+        let shared: Arc<(Mutex<Work>, Condvar)> = Arc::default();
+        let tell: Arc<Tell> = Arc::new(tell);
+        for _ in 0..2 {
+            let (shared, tell) = (shared.clone(), tell.clone());
+            std::thread::spawn(move || {
+                let (work, bell) = &*shared;
+                loop {
+                    let mut now = work.lock().unwrap_or_else(|e| e.into_inner());
+                    while now.wanted.is_empty() && !now.over {
+                        now = bell.wait(now).unwrap_or_else(|e| e.into_inner());
+                    }
+                    if now.over {
+                        return;
+                    }
+                    let Some(wish) = now.wanted.pop() else { continue };
+                    now.doing.push(wish.key.clone());
+                    drop(now);
+                    // A damaged picture must not end the thread.
+                    let made = std::panic::catch_unwind(|| find(&wish.song).and_then(|c| picture(&c, wish.key.1, wish.radius))).unwrap_or(None);
+                    tell(wish.key.clone(), made);
+                    work.lock().unwrap_or_else(|e| e.into_inner()).doing.retain(|k| *k != wish.key);
+                }
+            });
+        }
+        Loader(shared)
+    }
+
+    /// Only these are wanted now, the first one first: what was wanted before may be out of sight.
+    pub fn want(&self, mut wishes: Vec<Wish>) {
+        let (work, bell) = &*self.0;
+        let mut work = work.lock().unwrap_or_else(|e| e.into_inner());
+        wishes.retain(|w| !work.doing.contains(&w.key));
+        wishes.reverse();
+        work.wanted = wishes;
+        if !work.wanted.is_empty() {
+            bell.notify_all();
+        }
+    }
+}
+
+impl Drop for Loader {
+    fn drop(&mut self) {
+        self.0.0.lock().unwrap_or_else(|e| e.into_inner()).over = true;
+        self.0.1.notify_all();
+    }
 }

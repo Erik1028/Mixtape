@@ -3,13 +3,14 @@
 
 use crate::change::{Change, ListName};
 use crate::copy::{self, Order};
-use crate::draw::{Align, Canvas, Color, Icon, Rect, picture, rgb};
+use crate::draw::{Align, Canvas, Color, Icon, Rect, mix, picture, rgb};
 use crate::ipod::{Ipod, List};
 use crate::library::{Track, fold};
 use crate::queue::Repeat;
 use crate::settings::Sound;
 use crate::text::{Font, Weight};
 use image::RgbaImage;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,17 +19,32 @@ use tiny_skia::Pixmap;
 
 mod dialog;
 mod field;
+mod flyout;
 mod menu;
+mod motion;
 mod question;
+mod queue;
+mod stage;
+mod strip;
+mod thumbs;
 use dialog::Dialog;
+pub use flyout::{Flyout, SLEEPS};
+use flyout::PRESETS;
 use menu::Menu;
+use motion::{Motion, Page, Thing, soft};
 use question::Question;
+use queue::Drag;
+pub use stage::Stage;
+use thumbs::Thumbs;
+pub use thumbs::Wish;
 
 // Mixtape's Midnight, with the blue accent.
 const TOP: Color = rgb(9, 14, 28);
 const BOTTOM: Color = rgb(13, 28, 54);
 const RAIL: Color = rgb(13, 16, 32);
+const WHITE: Color = rgb(255, 255, 255);
 const CARD: Color = rgb(19, 24, 43);
+const DECK: Color = rgb(23, 29, 50);
 const PANEL: Color = rgb(32, 40, 64);
 const HOVER: Color = rgb(28, 35, 58);
 const LINE: Color = rgb(30, 37, 60);
@@ -41,14 +57,6 @@ const FAINT: Color = rgb(138, 143, 152);
 const WARN: Color = rgb(240, 160, 90);
 
 const ROW: f32 = 28.0;
-const PRESETS: [(&str, [f32; 10]); 6] = [
-    ("Flat", [0.0; 10]),
-    ("Bass", [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-    ("Treble", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 4.0, 5.0, 6.0]),
-    ("Vocal", [-2.0, -1.0, 0.0, 2.0, 4.0, 4.0, 3.0, 1.0, 0.0, -1.0]),
-    ("Rock", [4.0, 3.0, 1.0, -1.0, -1.0, 0.0, 2.0, 3.0, 4.0, 4.0]),
-    ("Pop", [-1.0, 0.0, 2.0, 3.0, 3.0, 2.0, 0.0, -1.0, -1.0, -2.0]),
-];
 /// The strip at the top, with the buttons and the song.
 pub const STRIP: f32 = 78.0;
 
@@ -64,6 +72,16 @@ pub enum View {
     Playlist(String),
     /// Only on an iPod: the songs in its "Music" folder.
     Files,
+}
+
+/// What must be painted again.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub enum Dirty {
+    No,
+    /// The bars over the song's picture.
+    Art,
+    Strip,
+    All,
 }
 
 /// Whose playlists or songs: this computer's, or those of the iPod there.
@@ -114,6 +132,26 @@ pub enum Act {
     PlayShuffled(Vec<Arc<Track>>),
     /// Heard after the present song: before those that wait already, or after them.
     Queue(Vec<Arc<Track>>, bool),
+    /// Nothing waits any more; or one of those that wait doesn't; or it comes to another place among them.
+    QueueClear,
+    QueueDrop(usize),
+    QueueMove(usize, usize),
+    /// Hear one now: of those that wait, or of what comes after them.
+    QueuePlay(usize, bool),
+    /// The queue at the side was opened or closed.
+    Side,
+    /// Pause in so many minutes, or never.
+    Sleep(u32),
+    /// The words of the song that plays are to be seen: look for them. Or for others, or these are the ones.
+    Words,
+    WordsOthers,
+    WordsChoose(String),
+    /// They come so many seconds later than they say.
+    WordsShift(f64),
+    /// Whether they may be looked for on the internet has changed.
+    Online,
+    /// The small window instead of this one.
+    Mini,
     /// Show the file in its folder.
     Reveal(PathBuf),
     Toggle,
@@ -143,7 +181,7 @@ pub enum Act {
     Close,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Hit {
     #[default]
     None,
@@ -155,13 +193,20 @@ pub enum Hit {
     Next,
     Repeat,
     Seek,
+    /// The picture of the song that plays.
+    Art,
+    Lyrics,
+    Queue,
+    Wand,
     Sound,
     Mute,
     Volume,
+    Settings,
+    Mini,
     Minimize,
     Maximize,
     Close,
-    /// The panel for the sound: where there is nothing, and what is on it.
+    /// What opens under a button: where there is nothing, and what is on it.
     Panel,
     EqOn,
     Preset(u8),
@@ -169,6 +214,24 @@ pub enum Hit {
     FadeOn,
     FadeSeconds,
     EvenOn,
+    MonoOn,
+    /// Lyrics may be looked for on the internet.
+    WordsOn,
+    /// On the stage: where there is nothing, a line, and its buttons.
+    Stage,
+    StageClose,
+    StageMore,
+    Word(u16),
+    Shift(u8),
+    Sleep(u8),
+    /// The queue: what is next or what was, empty it, and its songs: they were wished for (and the cross to take one
+    /// out), they just come, or they were heard.
+    QueueTab(u8),
+    QueueClear,
+    QueueDrop(u16),
+    Waits(u16),
+    Comes(u16),
+    Heard(u16),
     Search,
     ClearSearch,
     Nav(u8),
@@ -255,29 +318,7 @@ pub struct Progress {
     pub stopping: bool,
 }
 
-struct Panel {
-    all: Rect,
-    eq: Rect,
-    presets: [Rect; 6],
-    /// Each band's whole column, and between which heights its knob moves.
-    bands: [Rect; 10],
-    top: f32,
-    bottom: f32,
-    fade: Rect,
-    seconds: Rect,
-    even: Rect,
-}
-
 struct Places {
-    strip: Rect,
-    logo: Rect,
-    buttons: [(Hit, Rect); 5],
-    deck: Rect,
-    seek: Rect,
-    sound: Rect,
-    mute: Rect,
-    volume: Rect,
-    window: [(Hit, Rect); 3],
     rail: Rect,
     search: Rect,
     nav: [Rect; 4],
@@ -302,6 +343,8 @@ struct Places {
     captions: Rect,
     list: Rect,
     columns: [Rect; 4],
+    /// The queue at the right.
+    side: Option<Rect>,
 }
 
 pub struct Ui {
@@ -310,8 +353,30 @@ pub struct Ui {
     pub maximized: bool,
     pub now: Now,
     pub sound: Sound,
-    /// The panel for it is open.
-    pub sounding: bool,
+    /// What is open under a button of the strip.
+    pub flyout: Option<Flyout>,
+    /// The queue stands at the right, if the window is wide.
+    pub side: bool,
+    /// Songs that were wished for, some that come after them, and those that were heard, the last one first.
+    pub waiting: Vec<Arc<Track>>,
+    pub coming: Vec<Arc<Track>>,
+    pub heard: Vec<Arc<Track>>,
+    /// It shows those that were heard.
+    past: bool,
+    queue_scroll: (f32, f32),
+    drag: Option<Drag>,
+    /// After so many minutes it pauses, and when that is.
+    pub sleeps: Option<(u32, Instant)>,
+    /// The lyrics are open.
+    pub stage: Option<Stage>,
+    /// They may be looked for on the internet.
+    pub online: bool,
+    motion: Motion,
+    leaving: Option<Page>,
+    /// How strong the tones are, and how far the bars have swayed.
+    bars: [f32; 4],
+    phase: f32,
+    thumbs: RefCell<Thumbs>,
     question: Option<Question>,
     dialog: Option<Dialog>,
     menu: Option<Menu>,
@@ -341,12 +406,19 @@ pub struct Ui {
     target: f32,
     pub hover: Hit,
     held: Hit,
+    /// The button under the mouse while its left button is down.
+    pressed: Hit,
+    /// Where the mouse rests, and since when. A button that was clicked says nothing more.
+    tip: (Hit, Option<Instant>),
     mouse: (f32, f32),
     /// Where in the scrollbar's handle it was taken.
     grip: f32,
     seeking: Option<f64>,
     pub cover: Option<RgbaImage>,
     pictures: Option<(Pixmap, Pixmap)>,
+    /// Those of the song before, while they go.
+    old_pictures: Option<(Pixmap, Pixmap)>,
+    covers: u64,
     logo: RgbaImage,
     logo_picture: Option<Pixmap>,
     /// Files read so far, of how many.
@@ -400,11 +472,11 @@ fn bytes(n: u64) -> String {
 
 impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
-        let logo = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8();
+        let logo = strip::in_our_color(image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8());
         Ui {
-            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), sounding: false, question: None, dialog: None, menu: None, shift: false, control: false, copying: None, changing: vec![], can_convert: false, here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
-            query: String::new(), typing: false, selected: None, scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, mouse: (0.0, 0.0), grip: 0.0, seeking: None,
-            cover: None, pictures: None, logo, logo_picture: None, scanning: None, folders: vec![], message: None,
+            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, menu: None, shift: false, control: false, copying: None, changing: vec![], can_convert: false, here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            query: String::new(), typing: false, selected: None, scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
+            cover: None, pictures: None, old_pictures: None, covers: 0, logo, logo_picture: None, scanning: None, folders: vec![], message: None,
         }
     }
 
@@ -412,6 +484,7 @@ impl Ui {
 
     pub fn set_tracks(&mut self, tracks: Vec<Arc<Track>>) {
         self.here = Shelf::new(tracks);
+        self.thumbs.borrow_mut().look_again();
         if self.on.is_none() {
             self.refill(true);
         }
@@ -469,6 +542,7 @@ impl Ui {
             }
         };
         self.ipods = ipods.into_iter().map(shelf).collect();
+        self.leaving = None;
         self.check_dialog();
         self.hover = Hit::None;
         let Some(shown) = shown else { return };
@@ -510,11 +584,13 @@ impl Ui {
     }
 
     pub fn set_cover(&mut self, cover: Option<RgbaImage>) {
-        (self.cover, self.pictures) = (cover, None);
+        self.covers += 1;
+        self.old_pictures = self.pictures.take().filter(|_| !self.motion.calm);
+        self.cover = cover;
     }
 
     pub fn say(&mut self, message: String) {
-        self.message = Some((message, Instant::now()));
+        self.message = Some((message, Instant::now().max(self.motion.clock)));
     }
 
     /// The songs as listed under "All songs".
@@ -524,16 +600,15 @@ impl Ui {
 
     /// One of the lists of this computer.
     pub fn show(&mut self, view: View) {
-        self.on = None;
-        self.turn(view);
+        self.turn_to(None, view, false);
     }
 
     pub fn show_ipod(&mut self, i: usize) {
         if i < self.ipods.len() {
-            self.on = Some(i);
             let ipod = &self.ipods[i].0;
             self.chosen = ipod.root.clone();
-            self.turn(if ipod.songs.is_empty() && !ipod.files.is_empty() { View::Files } else { View::Songs });
+            let view = if ipod.songs.is_empty() && !ipod.files.is_empty() { View::Files } else { View::Songs };
+            self.turn_to(Some(i), view, false);
         }
     }
 
@@ -544,7 +619,13 @@ impl Ui {
     }
 
     fn turn(&mut self, view: View) {
-        self.view = view;
+        self.turn_to(self.on, view, false);
+    }
+
+    fn turn_to(&mut self, on: Option<usize>, view: View, back: bool) {
+        self.close_stage();
+        self.leave(on, &view, back);
+        (self.on, self.view) = (on, view);
         self.refill(false);
     }
 
@@ -631,7 +712,7 @@ impl Ui {
 
     pub fn set_scale(&mut self, scale: f32) {
         self.scale = scale;
-        (self.pictures, self.logo_picture) = (None, None);
+        (self.pictures, self.old_pictures, self.logo_picture) = (None, None, None);
         self.close_menu();
         self.settle();
     }
@@ -640,6 +721,8 @@ impl Ui {
     pub fn settle(&mut self) {
         self.target = self.target.clamp(0.0, self.most_scroll());
         self.scroll = self.target;
+        self.queue_scroll.1 = self.queue_scroll.1.min(self.most_queue_scroll());
+        self.queue_scroll.0 = self.queue_scroll.1;
     }
 
     // ---- where things are ----
@@ -649,25 +732,6 @@ impl Ui {
         let (w, h) = self.size;
         let m = s(14.0);
         let strip = Rect::new(0.0, 0.0, w, s(STRIP));
-        let middle = strip.h / 2.0;
-        let round = |x: f32, d: f32| Rect::new(x, (middle - s(d) / 2.0).round(), s(d), s(d));
-        let logo = Rect::new(s(22.0), 0.0, s(118.0), strip.h);
-        let mut x = s(152.0);
-        let buttons = [(Hit::Shuffle, 32.0), (Hit::Previous, 34.0), (Hit::Play, 40.0), (Hit::Next, 34.0), (Hit::Repeat, 32.0)].map(|(hit, d)| {
-            let r = round(x, d);
-            x += r.w + s(3.0);
-            (hit, r)
-        });
-        let close = w - s(14.0) - s(38.0);
-        let window = [(Hit::Minimize, 2.0), (Hit::Maximize, 1.0), (Hit::Close, 0.0)].map(|(hit, n)| (hit, Rect::new(close - n * s(38.0), middle - s(17.0), s(38.0), s(34.0))));
-        let volume = Rect::new(window[0].1.x - s(20.0) - s(86.0), middle - s(12.0), s(86.0), s(24.0));
-        let mute = Rect::new(volume.x - s(38.0), middle - s(16.0), s(32.0), s(32.0));
-        let sound = Rect::new(mute.x - s(36.0), mute.y, s(32.0), s(32.0));
-        let (left, right) = (x + s(16.0), sound.x - s(14.0));
-        let wide = (right - left).min(s(620.0));
-        let deck = Rect::new(((left + right - wide) / 2.0).round(), s(11.0), wide, strip.h - s(22.0));
-        let seek = Rect::new(deck.x + s(62.0), deck.bottom() - s(15.0), deck.w - s(76.0), s(14.0));
-
         let rail = Rect::new(m, strip.bottom(), s(222.0), h - strip.bottom() - m);
         let inside = rail.inset(s(12.0), s(12.0));
         let search = Rect::new(inside.x, inside.y, inside.w, s(34.0));
@@ -680,7 +744,10 @@ impl Ui {
         let ipods: Vec<Rect> = (0..self.ipods.len()).map(ipod).take_while(|r| r.bottom() < rescan.y).collect();
         let cover = (cover.y > ipods.last().unwrap_or(&nav[3]).bottom() + s(14.0)).then_some(cover);
 
-        let card = Rect::new(rail.right() + m, rail.y, w - rail.right() - 2.0 * m, rail.h);
+        // It comes in from the right, and the list makes room for it.
+        let aside = (s(320.0) + m) * self.motion.at(Thing::Side, self.has_side() as u8 as f32);
+        let side = (aside > 0.0).then(|| Rect::new((w - aside).round(), rail.y, s(320.0), rail.h));
+        let card = Rect::new(rail.right() + m, rail.y, (w - rail.right() - 2.0 * m - aside).round(), rail.h);
         let art = Rect::new(card.x + s(20.0), card.y + s(10.0), s(42.0), s(42.0));
         let button = |n: f32| Rect::new(card.right() - s(20.0) - n * s(96.0) - (n - 1.0) * s(10.0), card.y + s(15.0), s(96.0), s(32.0));
         let new_list = (self.view == View::Playlists).then(|| button(1.0));
@@ -708,26 +775,7 @@ impl Ui {
             x += r.w;
             r
         });
-        Places { strip, logo, buttons, deck, seek, sound, mute, volume, window, rail, search, nav, ipods, cover, rescan, folder, card, art, tabs, play_all: button(2.0), shuffle_all: button(1.0), third, to_here, new_list, copying, stop, captions, list, columns }
-    }
-
-    fn panel(&self) -> Panel {
-        let s = |v: f32| (v * self.scale).round();
-        let sound = self.places().sound;
-        let all = Rect::new((sound.right() + s(60.0)).min(self.size.0 - s(14.0)) - s(404.0), s(STRIP) + s(2.0), s(404.0), s(356.0));
-        let (left, wide) = (all.x + s(18.0), all.w - s(36.0));
-        let switch = |y: f32| Rect::new(all.right() - s(18.0) - s(40.0), all.y + s(y), s(40.0), s(22.0));
-        let part = |i: usize, n: usize| ((wide * i as f32 / n as f32).round(), (wide * (i + 1) as f32 / n as f32).round());
-        let presets = std::array::from_fn(|i| {
-            let (a, b) = part(i, 6);
-            Rect::new(left + a, all.y + s(50.0), b - a, s(28.0))
-        });
-        let bands = std::array::from_fn(|i| {
-            let (a, b) = part(i, 10);
-            Rect::new(left + a, all.y + s(88.0), b - a, s(164.0))
-        });
-        let seconds = Rect::new(all.x + s(128.0), all.y + s(276.0), s(148.0), s(24.0));
-        Panel { all, eq: switch(16.0), presets, bands, top: all.y + s(102.0), bottom: all.y + s(222.0), fade: switch(277.0), seconds, even: switch(315.0) }
+        Places { rail, search, nav, ipods, cover, rescan, folder, card, art, tabs, play_all: button(2.0), shuffle_all: button(1.0), third, to_here, new_list, copying, stop, captions, list, columns, side }
     }
 
     fn row_height(&self) -> f32 {
@@ -753,7 +801,8 @@ impl Ui {
             return self.menu_hit(menu, p).unwrap_or(Hit::None);
         }
         // The strip works all the same, as far as it can be seen.
-        if let Some(d) = &self.dialog && let Some(hit) = self.dialog_hit(d, p).or((!l.strip.has(p)).then_some(Hit::None)) {
+        let on_strip = p.1 < (STRIP * s).round();
+        if let Some(d) = &self.dialog && let Some(hit) = self.dialog_hit(d, p).or((!on_strip).then_some(Hit::None)) {
             return hit;
         }
         if let Some(q) = &self.question {
@@ -766,33 +815,11 @@ impl Ui {
                 () => Hit::None,
             };
         }
-        if self.sounding {
-            let panel = self.panel();
-            if panel.all.has(p) {
-                let near = |r: Rect| r.inset(-8.0 * s, -6.0 * s).has(p);
-                let one_of = |all: &[Rect]| all.iter().position(|r| r.has(p)).map(|i| i as u8);
-                return match () {
-                    () if near(panel.eq) => Hit::EqOn,
-                    () if near(panel.fade) => Hit::FadeOn,
-                    () if near(panel.seconds) => Hit::FadeSeconds,
-                    () if near(panel.even) => Hit::EvenOn,
-                    () => one_of(&panel.presets).map(Hit::Preset).or(one_of(&panel.bands).map(Hit::Band)).unwrap_or(Hit::Panel),
-                };
-            }
+        if let Some(hit) = self.flyout.and_then(|f| self.flyout_hit(f, p)) {
+            return hit;
         }
-        if l.strip.has(p) {
-            for (hit, r) in l.buttons.iter().chain(&l.window) {
-                if r.has(p) {
-                    return *hit;
-                }
-            }
-            return match () {
-                () if l.seek.inset(-4.0 * s, -3.0 * s).has(p) && self.now.track.is_some() => Hit::Seek,
-                () if l.volume.inset(-6.0 * s, 0.0).has(p) => Hit::Volume,
-                () if l.mute.has(p) => Hit::Mute,
-                () if l.sound.has(p) => Hit::Sound,
-                () => Hit::Strip,
-            };
+        if on_strip {
+            return self.strip_hit(p);
         }
         if l.rail.has(p) {
             let clear = Rect::new(l.search.right() - l.search.h, l.search.y, l.search.h, l.search.h);
@@ -807,8 +834,14 @@ impl Ui {
                 }
             };
         }
+        if let Some(side) = l.side.filter(|r| r.has(p)) {
+            return self.queue_hit(side, p);
+        }
         if !l.card.has(p) {
             return Hit::None;
+        }
+        if self.has_stage() && !l.copying.is_some_and(|r| r.has(p)) {
+            return self.stage_hit(p);
         }
         if let Some(i) = l.tabs.iter().position(|r| r.has(p)) {
             return Hit::Tab(i as u8);
@@ -874,8 +907,12 @@ impl Ui {
     fn dragged(&mut self, p: (f32, f32), acts: &mut Vec<Act>) -> bool {
         let l = self.places();
         match self.held {
-            Hit::Seek => self.seeking = Some(((p.0 - l.seek.x) / l.seek.w).clamp(0.0, 1.0) as f64 * self.now.seconds),
-            Hit::Volume => acts.push(Act::Volume(((p.0 - l.volume.x) / l.volume.w).clamp(0.0, 1.0))),
+            Hit::Seek => {
+                let line = self.strip().seek;
+                self.seeking = Some(((p.0 - line.x) / line.w).clamp(0.0, 1.0) as f64 * self.now.seconds);
+            }
+            Hit::Volume => acts.extend(self.strip().volume.map(|line| Act::Volume(((p.0 - line.x) / line.w).clamp(0.0, 1.0)))),
+            Hit::Waits(_) => self.drag_queue(p),
             Hit::Scrollbar => {
                 if let Some(handle) = self.handle(l.list) {
                     let part = (p.1 - self.grip - l.list.y) / (l.list.h - handle.h);
@@ -884,14 +921,14 @@ impl Ui {
                 }
             }
             Hit::Band(i) => {
-                let panel = self.panel();
+                let panel = self.equalizer();
                 let part = 1.0 - ((p.1 - panel.top) / (panel.bottom - panel.top)).clamp(0.0, 1.0);
                 // Half decibels, and flat is easy to find.
                 let db = ((part * 24.0 - 12.0) * 2.0).round() / 2.0;
                 self.set_band(i, if db.abs() < 0.6 { 0.0 } else { db }, acts);
             }
             Hit::FadeSeconds => {
-                let line = self.panel().seconds;
+                let line = self.wand().seconds;
                 self.set_fade(1.0 + (p.0 - line.x) / line.w * 11.0, acts);
             }
             Hit::Field(i) => self.drag_field(i as usize, p),
@@ -918,7 +955,9 @@ impl Ui {
         }
         let hit = self.hit(p);
         self.hover = hit;
-        if self.dialog.is_some() && (matches!(hit, Hit::Sound) || !self.is_on_strip(hit)) {
+        self.pressed = if matches!(hit, Hit::Strip | Hit::Row(_)) { Hit::None } else { hit };
+        self.tip = (hit, None);
+        if self.dialog.is_some() && (!Ui::is_on_strip(hit) || Ui::opens(hit)) {
             return self.click_dialog(p, double, acts);
         }
         if self.question.is_some() {
@@ -931,17 +970,33 @@ impl Ui {
             self.hover = self.hit(p);
             return;
         }
-        // Beside the open panel: a click closes it and does nothing else, except on the strip.
-        let on_panel = matches!(hit, Hit::Panel | Hit::EqOn | Hit::Preset(_) | Hit::Band(_) | Hit::FadeOn | Hit::FadeSeconds | Hit::EvenOn);
-        if self.sounding && !on_panel && p.1 >= STRIP * self.scale {
-            self.sounding = false;
+        // Beside what is open: a click closes it and does nothing else, except on the strip.
+        if self.flyout.is_some_and(|f| self.flyout_hit(f, p).is_none()) && !Ui::is_on_strip(hit) {
+            self.flyout = None;
             self.hover = self.hit(p);
             return;
         }
         self.typing = matches!(hit, Hit::Search | Hit::ClearSearch) || self.typing && matches!(hit, Hit::Strip);
         match hit {
-            Hit::Sound => self.sounding = !self.sounding,
+            Hit::Sound => self.open_flyout(Flyout::Sound),
+            Hit::Wand => self.open_flyout(Flyout::Wand),
+            Hit::Queue if self.is_wide() => {
+                self.flyout = None;
+                self.side = !self.side;
+                (self.queue_scroll, self.past) = ((0.0, 0.0), false);
+                acts.push(Act::Side);
+            }
+            Hit::Queue => self.open_flyout(Flyout::Queue),
+            Hit::Lyrics | Hit::Art => self.open_stage(acts),
+            Hit::Settings | Hit::Mini => {}
             Hit::Panel => {}
+            Hit::Stage | Hit::StageClose | Hit::StageMore | Hit::Word(_) | Hit::Shift(_) | Hit::WordsOn => self.click_stage(hit, acts),
+            Hit::QueueTab(_) | Hit::QueueClear | Hit::QueueDrop(_) | Hit::Waits(_) | Hit::Comes(_) | Hit::Heard(_) => self.click_queue(hit, double, p, acts),
+            Hit::Sleep(i) => acts.push(Act::Sleep(SLEEPS[i as usize])),
+            Hit::MonoOn => {
+                self.sound.mono = !self.sound.mono;
+                acts.push(Act::Sound);
+            }
             Hit::EqOn => {
                 self.sound.eq = !self.sound.eq;
                 acts.push(Act::Sound);
@@ -1022,12 +1077,27 @@ impl Ui {
         }
     }
 
-    fn is_on_strip(&self, hit: Hit) -> bool {
-        matches!(hit, Hit::Strip | Hit::Shuffle | Hit::Previous | Hit::Play | Hit::Next | Hit::Repeat | Hit::Seek | Hit::Sound | Hit::Mute | Hit::Volume | Hit::Minimize | Hit::Maximize | Hit::Close)
+    fn is_on_strip(hit: Hit) -> bool {
+        matches!(hit, Hit::Strip | Hit::Shuffle | Hit::Previous | Hit::Play | Hit::Next | Hit::Repeat | Hit::Seek | Hit::Art | Hit::Volume | Hit::Mute | Hit::Minimize | Hit::Maximize | Hit::Close) || Ui::opens(hit)
+    }
+
+    /// Something else comes to be seen.
+    fn opens(hit: Hit) -> bool {
+        matches!(hit, Hit::Lyrics | Hit::Queue | Hit::Wand | Hit::Sound | Hit::Settings | Hit::Mini)
+    }
+
+    fn open_flyout(&mut self, flyout: Flyout) {
+        self.flyout = Some(flyout).filter(|f| self.flyout != Some(*f));
+        (self.queue_scroll, self.past) = ((0.0, 0.0), false);
     }
 
     /// Something lies over the window that may reach over the strip, too: then that can't be painted alone.
     pub fn is_covered(&self) -> bool {
+        self.is_dimmed() || self.is_tipped() || self.motion.moves(Thing::Tip)
+    }
+
+    /// The song's picture may be under something.
+    pub fn is_dimmed(&self) -> bool {
         self.menu.is_some() || self.question.is_some() || self.dialog.is_some()
     }
 
@@ -1059,6 +1129,8 @@ impl Ui {
 
     pub fn mouse_up(&mut self, p: (f32, f32), acts: &mut Vec<Act>) {
         let held = std::mem::take(&mut self.held);
+        self.pressed = Hit::None;
+        self.drop_queue(acts);
         if let Some(at) = self.seeking.take() {
             self.now.at = at;
             acts.push(Act::Seek(at));
@@ -1084,10 +1156,14 @@ impl Ui {
             self.set_band(i, self.sound.bands[i as usize] + steps * 0.5, acts);
         } else if self.hover == Hit::FadeSeconds {
             self.set_fade(self.sound.fade_seconds + steps.signum(), acts);
-        } else if self.sounding && self.panel().all.has(self.mouse) {
+        } else if matches!(self.flyout, Some(f) if self.panel(f).has(self.mouse)) && self.flyout != Some(Flyout::Queue) {
             // Not the list under it.
+        } else if self.flyout == Some(Flyout::Queue) && self.panel(Flyout::Queue).has(self.mouse) || self.places().side.is_some_and(|r| r.has(self.mouse)) {
+            self.scroll_queue(-steps * 2.0);
         } else if matches!(self.hover, Hit::Volume | Hit::Mute) {
             acts.push(Act::Volume((self.now.volume + steps * 0.04).clamp(0.0, 1.0)));
+        } else if self.has_stage() {
+            self.scroll_words(steps);
         } else {
             self.target = (self.target - steps * 3.0 * self.row_height()).clamp(0.0, self.most_scroll());
         }
@@ -1104,6 +1180,7 @@ impl Ui {
         }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
         if !text.is_empty() {
+            self.close_stage();
             self.typing = true;
             self.query += &text;
             self.refill(false);
@@ -1127,6 +1204,8 @@ impl Ui {
             return;
         }
         match key {
+            Key::Escape if self.flyout.is_some() => self.flyout = None,
+            _ if self.has_stage() => self.stage_key(key, acts),
             Key::Up => self.select(-1),
             Key::Down => self.select(1),
             Key::PageUp => self.select(-page),
@@ -1138,7 +1217,6 @@ impl Ui {
                     self.open(i, acts);
                 }
             }
-            Key::Escape if self.sounding => self.sounding = false,
             Key::Escape if !self.query.is_empty() => {
                 self.query.clear();
                 self.refill(false);
@@ -1224,35 +1302,12 @@ impl Ui {
             View::Playlist(key) => (View::Playlists, key.clone()),
             _ => return,
         };
-        self.turn(view);
+        self.turn_to(self.on, view, true);
         if let Rows::Groups(groups) = &self.rows && let Some(i) = groups.iter().position(|g| g.key == key) {
             self.selected = Some(i);
             self.bring_up(i);
             self.scroll = self.target;
         }
-    }
-
-    // ---- movement ----
-
-    /// Move what moves. When to look again, if there is something.
-    pub fn step(&mut self, passed: Duration) -> Option<Duration> {
-        let away = self.target - self.scroll;
-        if away.abs() < 0.5 {
-            self.scroll = self.target;
-        } else {
-            self.scroll += away * (1.0 - (-passed.as_secs_f32().min(0.05) * 20.0).exp());
-            return Some(Duration::from_millis(8));
-        }
-        let (_, since) = self.message.as_ref()?;
-        let left = Duration::from_secs(6).checked_sub(since.elapsed());
-        if left.is_none() {
-            self.message = None;
-        }
-        Some(left.unwrap_or(Duration::ZERO))
-    }
-
-    pub fn is_scrolling(&self) -> bool {
-        self.scroll != self.target
     }
 
     // ---- the look ----
@@ -1262,22 +1317,30 @@ impl Ui {
     }
 
     pub fn paint(&mut self, c: &mut Canvas) {
+        self.thumbs.borrow_mut().begin();
+        self.picture_page(c);
         let l = self.places();
         c.shade(c.whole(), TOP, BOTTOM);
-        self.paint_list(c, &l);
-        self.paint_head(c, &l);
+        if self.stage.is_none() || self.motion.moves(Thing::Stage) {
+            self.paint_list(c, &l);
+            self.paint_head(c, &l);
+            self.paint_leaving(c, &l);
+        }
+        self.paint_stage(c);
         self.paint_rail(c, &l);
+        self.paint_side(c, &l);
         self.paint_strip(c);
         self.paint_copying(c, &l);
         if self.dialog.is_some() {
             self.paint_dialog(c);
         } else if self.question.is_some() {
             self.paint_question(c);
-        } else if self.sounding {
-            self.paint_panel(c);
+        } else {
+            self.paint_flyout(c);
         }
         self.paint_message(c, &l);
         self.paint_menu(c);
+        self.paint_tip(c);
     }
 
     /// Under a panel with round corners: a few soft edges.
@@ -1286,57 +1349,6 @@ impl Ui {
             let out = 2.0 * i as f32 * self.scale;
             c.round(r.inset(-out, -out), radius * self.scale + out, rgb(0, 0, 0).alpha(0.07));
         }
-    }
-
-    fn paint_panel(&self, c: &mut Canvas) {
-        let (s, l, sound) = (self.scale, self.panel(), &self.sound);
-        self.paint_shadow(c, l.all, 11.0);
-        c.round(l.all, 11.0 * s, rgb(24, 30, 52));
-        c.outline(l.all, 11.0 * s, rgb(52, 62, 94));
-        let (big, plain, small) = (self.font(16.0, Weight::Semibold), self.font(14.0, Weight::Regular), self.font(12.0, Weight::Regular));
-        let left = l.presets[0].x;
-        let beside = |r: Rect, w: f32| Rect::new(left, r.y - 4.0 * s, w * s, r.h + 8.0 * s);
-        c.text(big, "Equalizer", beside(l.eq, 200.0), TEXT, Align::Left);
-        self.switch(c, l.eq, sound.eq, Hit::EqOn);
-
-        let row = Rect::new(left, l.presets[0].y, l.presets[5].right() - left, l.presets[0].h);
-        c.round(row, 7.0 * s, CARD);
-        c.outline(row, 7.0 * s, BORDER);
-        for (i, ((name, bands), r)) in PRESETS.iter().zip(l.presets).enumerate() {
-            let chosen = sound.eq && bands.iter().zip(&sound.bands).all(|(a, b)| (a - b).abs() < 0.3);
-            if chosen || self.hover == Hit::Preset(i as u8) {
-                c.round(r.inset(2.0 * s, 2.0 * s), 5.5 * s, if chosen { ACCENT.alpha(0.55) } else { HOVER });
-            }
-            c.text(self.font(13.0, Weight::Regular), name, r, if chosen { TEXT } else { SUBTLE }, Align::Centre);
-        }
-
-        let middle = ((l.top + l.bottom) / 2.0).round();
-        c.fill(Rect::new(left, middle, row.w, 1.0), rgb(58, 68, 98));
-        for (i, r) in l.bands.iter().enumerate() {
-            let x = (r.x + r.w / 2.0).round();
-            let db = sound.bands[i];
-            let y = l.bottom - (db + 12.0) / 24.0 * (l.bottom - l.top);
-            let on = self.held == Hit::Band(i as u8) || self.held == Hit::None && self.hover == Hit::Band(i as u8);
-            let w = (3.0 * s).round();
-            c.round(Rect::new(x - (w / 2.0).floor(), l.top, w, l.bottom - l.top), w / 2.0, rgb(50, 58, 86));
-            let color = if sound.eq { ACCENT } else { FAINT };
-            c.round(Rect::new(x - (w / 2.0).floor(), y.min(middle), w, (y - middle).abs().max(1.0)), w / 2.0, color);
-            c.circle(x + 0.5, y, if on { 7.0 } else { 6.0 } * s, if sound.eq { rgb(255, 255, 255) } else { SUBTLE });
-            let name = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"][i];
-            let label = if on { format!("{db:+}").replace("+0", "0") } else { name.into() };
-            c.text(small, &label, Rect::new(r.x, l.bottom + 9.0 * s, r.w, 18.0 * s), if on { TEXT } else { SUBTLE }, Align::Centre);
-        }
-
-        c.fill(Rect::new(left, l.fade.y - 15.0 * s, row.w, 1.0), LINE);
-        c.text(plain, "Crossfade", beside(l.fade, 104.0), TEXT, Align::Left);
-        let part = (sound.fade_seconds - 1.0) / 11.0;
-        let on = self.hover == Hit::FadeSeconds || self.held == Hit::FadeSeconds;
-        self.slider(c, l.seconds, part, if on { 6.0 } else { 5.0 });
-        let seconds = Rect::new(l.seconds.right() + 12.0 * s, l.seconds.y, 36.0 * s, l.seconds.h);
-        c.text(self.font(13.0, Weight::Regular), &format!("{} s", sound.fade_seconds), seconds, SUBTLE, Align::Left);
-        self.switch(c, l.fade, sound.fade, Hit::FadeOn);
-        c.text(plain, "Play all songs equally loud", beside(l.even, 280.0), TEXT, Align::Left);
-        self.switch(c, l.even, sound.even, Hit::EvenOn);
     }
 
     fn paint_copying(&self, c: &mut Canvas, l: &Places) {
@@ -1356,13 +1368,6 @@ impl Ui {
         c.text(self.font(13.5, Weight::Regular), &what, room, TEXT, Align::Left);
         self.slider(c, Rect::new(room.x, r.y + 27.0 * s, room.w, 10.0 * s), p.done as f32 / p.of.max(1) as f32, 0.0);
         self.button(c, l.stop, None, "Stop", Hit::StopCopying, false, p.stopping);
-    }
-
-    fn switch(&self, c: &mut Canvas, r: Rect, on: bool, hit: Hit) {
-        let hover = self.hover == hit;
-        c.round(r, r.h / 2.0, if on { if hover { BRIGHT } else { ACCENT } } else if hover { rgb(74, 84, 116) } else { rgb(58, 67, 96) });
-        let x = if on { r.right() - r.h / 2.0 } else { r.x + r.h / 2.0 };
-        c.circle(x, r.y + r.h / 2.0, r.h / 2.0 - 3.0 * self.scale, rgb(255, 255, 255));
     }
 
     fn paint_list(&self, c: &mut Canvas, l: &Places) {
@@ -1454,12 +1459,14 @@ impl Ui {
             View::Artist(key) => (Icon::Back, first(&|t| fold(&t.album_artist) == *key).album_artist.clone()),
             View::Playlist(key) => (Icon::Back, self.list(key).map(|l| l.name.clone()).unwrap_or_default()),
         };
-        c.round(l.art, 6.0 * s, if self.hover == Hit::Back { BORDER } else { PANEL });
+        c.round(l.art, 6.0 * s, mix(PANEL, BORDER, self.warm(Hit::Back)));
         c.icon(icon, l.art, 20.0 * s, if inside { TEXT } else { BRIGHT });
         let x = l.art.right() + 14.0 * s;
         let buttons = if matches!(self.rows, Rows::Songs(_)) { l.play_all.x } else { l.new_list.map_or(l.captions.right(), |r| r.x) };
         let room = l.to_here.or(l.third.map(|t| t.1)).map_or(buttons, |r| r.x.min(buttons)) - 16.0 * s - x;
-        c.text(self.font(20.0, Weight::Semibold), &title, Rect::new(x, l.card.y + 6.0 * s, room, 28.0 * s), TEXT, Align::Left);
+        let k = self.motion.at(Thing::Head, 1.0);
+        let rise = 7.0 * (1.0 - k) * s;
+        c.text(self.font(20.0, Weight::Semibold), &title, Rect::new(x, l.card.y + 6.0 * s + rise, room, 28.0 * s), TEXT.alpha(k), Align::Left);
         let (n, seconds) = match &self.rows {
             Rows::Songs(songs) => (count(songs.len(), "song"), songs.iter().map(|t| t.seconds).sum::<f64>()),
             Rows::Groups(g) => (count(g.len(), match self.view { View::Albums => "album", View::Playlists => "playlist", _ => "artist" }), 0.0),
@@ -1471,7 +1478,7 @@ impl Ui {
         };
         let reading = self.scanning.filter(|_| self.on.is_none()).map(|(n, of)| if of == 0 { "  ·  reading…".into() } else { format!("  ·  reading, {n} of {of}") });
         let second = device.map_or(n + &reading.unwrap_or(long), |d| about(d));
-        c.text(self.font(13.0, Weight::Regular), &second, Rect::new(x, l.card.y + 33.0 * s, room, 20.0 * s), SUBTLE, Align::Left);
+        c.text(self.font(13.0, Weight::Regular), &second, Rect::new(x, l.card.y + 33.0 * s + rise, room, 20.0 * s), SUBTLE.alpha(k), Align::Left);
         if let Rows::Songs(songs) = &self.rows {
             let off = songs.iter().all(|t| t.gone);
             self.button(c, l.play_all, Some(Icon::Play), "Play", Hit::PlayAll, !off, off);
@@ -1485,16 +1492,12 @@ impl Ui {
             if r.w > 50.0 * s {
                 self.button(c, r, Some(Icon::Down), "To PC", Hit::ToHere, false, off);
             } else {
-                c.round(r, 7.0 * s, if self.hover == Hit::ToHere { BORDER } else { PANEL });
-                c.outline(r, 7.0 * s, rgb(52, 62, 94));
-                c.icon(Icon::Down, r, 15.0 * s, if off { FAINT } else { TEXT });
+                self.icon_button(c, r, Icon::Down, Hit::ToHere, off);
             }
         }
         match l.third {
             Some((Hit::Eject, r)) => {
-                c.round(r, 7.0 * s, if self.hover == Hit::Eject { BORDER } else { PANEL });
-                c.outline(r, 7.0 * s, rgb(52, 62, 94));
-                c.icon(Icon::Eject, r, 15.0 * s, if self.copying.is_some() || !self.changing.is_empty() { FAINT } else { TEXT });
+                self.icon_button(c, r, Icon::Eject, Hit::Eject, self.copying.is_some() || !self.changing.is_empty());
             }
             Some((hit, r)) => self.button(c, r, Some(Icon::Ipod), "To iPod", hit, false, self.copying.is_some()),
             None => {}
@@ -1515,7 +1518,7 @@ impl Ui {
             }
             let r = l.columns[i];
             let r = Rect::new(r.x, r.y, r.w - 10.0 * s, r.h);
-            let color = if self.hover == Hit::Column(i as u8) { TEXT } else { FAINT };
+            let color = mix(FAINT, TEXT, self.warm(Hit::Column(i as u8)));
             c.text(self.font(12.0, Weight::Regular), &caption, r, color, if i == 3 { Align::Right } else { Align::Left });
         }
     }
@@ -1525,7 +1528,11 @@ impl Ui {
         let Some(ipod) = self.ipod() else { return };
         let (s, counts, now) = (self.scale, self.shelf().counts, self.tab());
         let font = self.font(13.0, Weight::Regular);
-        for (i, (view, r)) in self.tabs().iter().zip(&l.tabs).enumerate() {
+        let tabs = self.tabs();
+        if let Some(r) = tabs.iter().position(|t| *t == now).and_then(|i| l.tabs.get(i)) {
+            c.round(Rect::new(self.motion.at(Thing::Tab, r.x), r.y, r.w, r.h), 7.0 * s, ACCENT.alpha(0.28));
+        }
+        for (i, (view, r)) in tabs.iter().zip(&l.tabs).enumerate() {
             let (name, n) = match view {
                 View::Songs => ("Songs", counts[0]),
                 View::Albums => ("Albums", counts[1]),
@@ -1533,9 +1540,9 @@ impl Ui {
                 View::Playlists => ("Playlists", ipod.playlists.len()),
                 _ => ("Folder", ipod.files.len()),
             };
-            let on = *view == now;
-            if on || self.hover == Hit::Tab(i as u8) {
-                c.round(*r, 7.0 * s, if on { ACCENT.alpha(0.28) } else { HOVER });
+            let (on, warm) = (*view == now, self.warm(Hit::Tab(i as u8)));
+            if !on && warm > 0.0 {
+                c.round(*r, 7.0 * s, HOVER.alpha(warm));
             }
             let inner = r.inset(10.0 * s, 0.0);
             let wide = c.text(font, name, inner, if on { TEXT } else { SUBTLE }, Align::Left);
@@ -1547,20 +1554,22 @@ impl Ui {
             && l.tabs.last().is_none_or(|t| t.right() + 16.0 * s < gauge.x)
         {
             c.round(gauge, gauge.h / 2.0, rgb(50, 58, 86));
-            let part = 1.0 - (free as f64 / all as f64).min(1.0) as f32;
-            c.round(Rect::new(gauge.x, gauge.y, (gauge.w * part).max(gauge.h), gauge.h), gauge.h / 2.0, if part > 0.95 { rgb(230, 120, 60) } else { ACCENT });
+            let full = 1.0 - (free as f64 / all as f64).min(1.0) as f32;
+            let part = full * self.motion.at(Thing::Gauge, 1.0);
+            c.round(Rect::new(gauge.x, gauge.y, (gauge.w * part).max(gauge.h), gauge.h), gauge.h / 2.0, if full > 0.95 { rgb(230, 120, 60) } else { ACCENT });
         }
     }
 
     #[allow(clippy::too_many_arguments)]
     fn button(&self, c: &mut Canvas, r: Rect, icon: Option<Icon>, text: &str, hit: Hit, strong: bool, off: bool) {
         let s = self.scale;
-        let on = self.hover == hit;
+        let warm = self.warm(hit);
         let (back, line, front) = match (strong, off) {
             (_, true) => (PANEL.alpha(0.4), LINE, FAINT),
-            (true, _) => (ACCENT.alpha(if on { 0.42 } else { 0.28 }), ACCENT.alpha(0.6), rgb(150, 196, 255)),
-            _ => (if on { BORDER } else { PANEL }, rgb(52, 62, 94), TEXT),
+            (true, _) => (ACCENT.alpha(0.28 + 0.14 * warm), ACCENT.alpha(0.6), rgb(150, 196, 255)),
+            _ => (mix(PANEL, BORDER, warm), rgb(52, 62, 94), TEXT),
         };
+        let r = if off { r } else { self.pushed(r, hit) };
         c.round(r, 7.0 * s, back);
         c.outline(r, 7.0 * s, line);
         let font = self.font(13.5, Weight::Semibold);
@@ -1571,6 +1580,30 @@ impl Ui {
             c.icon(icon, Rect::new(x, r.y, 13.0 * s, r.h), 12.0 * s, front);
         }
         c.text(font, text, Rect::new(x + gap, r.y, r.right() - x - gap - 2.0 * s, r.h), front, Align::Left);
+    }
+
+    /// A button gets a little smaller under a click.
+    fn pushed(&self, r: Rect, hit: Hit) -> Rect {
+        let by = 1.5 * self.pressed(hit) * self.scale;
+        r.inset(by, by)
+    }
+
+    fn icon_button(&self, c: &mut Canvas, r: Rect, icon: Icon, hit: Hit, off: bool) {
+        let (s, r) = (self.scale, self.pushed(r, hit));
+        c.round(r, 7.0 * s, mix(PANEL, BORDER, self.warm(hit)));
+        c.outline(r, 7.0 * s, rgb(52, 62, 94));
+        c.icon(icon, r, 15.0 * s, if off { FAINT } else { TEXT });
+    }
+
+    /// Where in the rail what is shown is.
+    fn chosen_nav(&self) -> Hit {
+        match self.view {
+            _ if let Some(i) = self.on => Hit::Ipod(i as u8),
+            View::Albums | View::Album(_) => Hit::Nav(1),
+            View::Artists | View::Artist(_) => Hit::Nav(2),
+            View::Playlists | View::Playlist(_) => Hit::Nav(3),
+            _ => Hit::Nav(0),
+        }
     }
 
     fn paint_rail(&mut self, c: &mut Canvas, l: &Places) {
@@ -1599,16 +1632,10 @@ impl Ui {
         }
         if !self.query.is_empty() {
             let r = Rect::new(l.search.right() - l.search.h, l.search.y, l.search.h, l.search.h);
-            c.icon(Icon::Clear, r, 14.0 * s, if self.hover == Hit::ClearSearch { TEXT } else { SUBTLE });
+            c.icon(Icon::Clear, r, 14.0 * s, mix(SUBTLE, TEXT, self.warm(Hit::ClearSearch)));
         }
         c.text(self.font(12.0, Weight::Regular), "LIBRARY", Rect::new(l.nav[0].x + 8.0 * s, l.nav[0].y - 26.0 * s, 120.0 * s, 20.0 * s), FAINT, Align::Left);
-        let chosen = match self.view {
-            _ if let Some(i) = self.on => Hit::Ipod(i as u8),
-            View::Albums | View::Album(_) => Hit::Nav(1),
-            View::Artists | View::Artist(_) => Hit::Nav(2),
-            View::Playlists | View::Playlist(_) => Hit::Nav(3),
-            _ => Hit::Nav(0),
-        };
+        let chosen = self.chosen_nav();
         if let Some(r) = l.ipods.first() {
             let caption = if self.ipods.len() == 1 { "IPOD" } else { "IPODS" };
             c.text(self.font(12.0, Weight::Regular), caption, Rect::new(r.x + 8.0 * s, r.y - 26.0 * s, 120.0 * s, 20.0 * s), FAINT, Align::Left);
@@ -1618,12 +1645,21 @@ impl Ui {
         let nav = nav.map(|(i, ((icon, name, n), r))| (Hit::Nav(i as u8), r, icon, name, n));
         let ipods = self.ipods.iter().zip(&l.ipods).enumerate();
         let ipods = ipods.map(|(i, ((d, _), r))| (Hit::Ipod(i as u8), *r, Icon::Ipod, d.name.as_str(), if d.songs.is_empty() { d.files.len() } else { d.songs.len() }));
+        let at = match chosen {
+            Hit::Ipod(i) => l.ipods.get(i as usize),
+            Hit::Nav(i) => l.nav.get(i as usize),
+            _ => None,
+        };
+        if let Some(r) = at {
+            // It slides to what is chosen.
+            let r = Rect::new(r.x, self.motion.at(Thing::Rail, r.y), r.w, r.h);
+            c.round(r, 7.0 * s, ACCENT.alpha(0.22));
+            c.round(Rect::new(r.x, r.y + 6.0 * s, 3.0 * s, r.h - 12.0 * s), 1.5 * s, BRIGHT);
+        }
         for (hit, r, icon, name, songs) in nav.chain(ipods) {
-            if chosen == hit {
-                c.round(r, 7.0 * s, ACCENT.alpha(0.22));
-                c.round(Rect::new(r.x, r.y + 6.0 * s, 3.0 * s, r.h - 12.0 * s), 1.5 * s, BRIGHT);
-            } else if self.hover == hit {
-                c.round(r, 7.0 * s, HOVER);
+            let warm = self.warm(hit);
+            if chosen != hit && warm > 0.0 {
+                c.round(r, 7.0 * s, HOVER.alpha(warm));
             }
             let tile = Rect::new(r.x + 9.0 * s, (r.y + (r.h - 19.0 * s) / 2.0).round(), 19.0 * s, 19.0 * s);
             c.round(tile, 5.0 * s, ACCENT);
@@ -1632,8 +1668,13 @@ impl Ui {
             c.text(self.font(12.5, Weight::Regular), &songs.to_string(), Rect::new(r.right() - 60.0 * s, r.y, 50.0 * s, r.h), FAINT, Align::Right);
         }
         self.make_pictures();
-        if let (Some(r), Some((_, big))) = (l.cover, &self.pictures) {
-            c.image(big, r.x, r.y);
+        if let Some(r) = l.cover {
+            let k = self.motion.at(Thing::Cover, 1.0);
+            for (pictures, k) in [(&self.old_pictures, 1.0 - k), (&self.pictures, k)] {
+                if let Some((_, big)) = pictures.as_ref().filter(|_| k > 0.0) {
+                    c.image(big, r.x, r.y, k);
+                }
+            }
         }
         self.button(c, l.rescan, None, "Rescan", Hit::Rescan, false, self.folders.is_empty());
         self.button(c, l.folder, None, "Folder…", Hit::Folder, self.folders.is_empty(), false);
@@ -1648,120 +1689,18 @@ impl Ui {
         }
     }
 
-    /// The strip at the top. It is painted alone when only the time has moved.
-    pub fn paint_strip(&mut self, c: &mut Canvas) {
-        let l = self.places();
-        let s = self.scale;
-        c.shade(l.strip, TOP, BOTTOM);
-        if self.logo_picture.is_none() {
-            self.logo_picture = picture(&self.logo, (22.0 * s).round() as u32, 0.0);
-        }
-        if let Some(logo) = &self.logo_picture {
-            c.image(logo, l.logo.x, (l.strip.h - logo.height() as f32) / 2.0);
-        }
-        c.text(self.font(20.0, Weight::Semibold), "Mixtape", Rect::new(l.logo.x + 30.0 * s, 0.0, l.logo.w - 30.0 * s, l.strip.h), TEXT, Align::Left);
-        for (hit, r) in &l.buttons {
-            let on = self.hover == *hit;
-            let (icon, size, color) = match hit {
-                Hit::Shuffle => (Icon::Shuffle, 15.0, if self.now.shuffle { BRIGHT } else { FAINT }),
-                Hit::Previous => (Icon::Previous, 15.0, SUBTLE),
-                Hit::Play => (if self.now.playing { Icon::Pause } else { Icon::Play }, 16.0, TEXT),
-                Hit::Next => (Icon::Next, 15.0, SUBTLE),
-                _ => (if self.now.repeat == Repeat::One { Icon::RepeatOne } else { Icon::Repeat }, 15.0, if self.now.repeat == Repeat::Off { FAINT } else { BRIGHT }),
-            };
-            if *hit == Hit::Play {
-                c.circle(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0, if on { rgb(72, 80, 106) } else { rgb(50, 57, 80) });
-            } else if on {
-                c.round(*r, 7.0 * s, HOVER);
-            }
-            // A triangle's middle is not the middle of its box.
-            let r = if icon == Icon::Play { Rect::new(r.x + 0.8 * s, r.y, r.w, r.h) } else { *r };
-            c.icon(icon, r, size * s, if on && color == SUBTLE { TEXT } else { color });
-        }
-        self.paint_deck(c, &l);
-
-        if self.hover == Hit::Sound || self.sounding {
-            c.round(l.sound, 7.0 * s, HOVER);
-        }
-        let any = self.sound.eq || self.sound.fade || self.sound.even;
-        c.icon(Icon::Sound, l.sound, 16.0 * s, if any { BRIGHT } else { SUBTLE });
-        let quiet = self.now.muted || self.now.volume == 0.0;
-        if self.hover == Hit::Mute {
-            c.round(l.mute, 7.0 * s, HOVER);
-        }
-        c.icon(if quiet { Icon::Muted } else { Icon::Speaker }, l.mute, 17.0 * s, if quiet { FAINT } else { SUBTLE });
-        let on = self.hover == Hit::Volume || self.held == Hit::Volume;
-        self.slider(c, l.volume, if self.now.muted { 0.0 } else { self.now.volume }, if on { 6.0 } else { 5.0 });
-
-        for (hit, r) in &l.window {
-            let on = self.hover == *hit;
-            if on {
-                c.round(*r, 7.0 * s, if *hit == Hit::Close { rgb(196, 43, 48) } else { HOVER });
-            }
-            let icon = match hit {
-                Hit::Minimize => Icon::Minimize,
-                Hit::Maximize if self.maximized => Icon::Restore,
-                Hit::Maximize => Icon::Maximize,
-                _ => Icon::Close,
-            };
-            c.icon(icon, *r, 14.0 * s, if on { TEXT } else { SUBTLE });
-        }
-    }
-
-    fn paint_deck(&mut self, c: &mut Canvas, l: &Places) {
-        let s = self.scale;
-        let d = l.deck;
-        c.round(d, 9.0 * s, rgb(23, 29, 50));
-        c.outline(d, 9.0 * s, BORDER);
-        self.make_pictures();
-        let art = Rect::new(d.x + 6.0 * s, d.y + 6.0 * s, 44.0 * s, 44.0 * s);
-        match &self.pictures {
-            Some((small, _)) => c.image(small, art.x, art.y),
-            None => {
-                c.round(art, 5.0 * s, PANEL);
-                c.icon(Icon::Note, art, 22.0 * s, FAINT);
-            }
-        }
-        let (title, second) = match &self.now.track {
-            Some(t) => (t.title.as_str(), [t.artist.as_str(), t.album.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  ·  ")),
-            None => ("Nothing playing", "Pick a song to start".into()),
-        };
-        let at = self.seeking.unwrap_or(self.now.at);
-        let small = self.font(12.5, Weight::Regular);
-        let mut wide = 0.0;
-        if self.now.track.is_some() {
-            // In a narrow window the title needs the room more than the song's length does.
-            let time = if d.w < 250.0 * s { clock(at) } else { format!("{} / {}", clock(at), clock(self.now.seconds)) };
-            wide = c.text(small, &time, Rect::new(d.right() - 124.0 * s, d.y + 5.0 * s, 110.0 * s, 20.0 * s), SUBTLE, Align::Right) + 14.0 * s;
-        }
-        let x = l.seek.x;
-        c.text(self.font(14.0, Weight::Semibold), title, Rect::new(x, d.y + 5.0 * s, l.seek.w - wide, 20.0 * s), TEXT, Align::Left);
-        c.text(small, &second, Rect::new(x, d.y + 23.0 * s, l.seek.w, 18.0 * s), SUBTLE, Align::Left);
-        let on = self.hover == Hit::Seek || self.held == Hit::Seek;
-        let part = if self.now.seconds > 0.0 { (at / self.now.seconds).clamp(0.0, 1.0) as f32 } else { 0.0 };
-        self.slider(c, l.seek, part, if on { 5.0 } else { 0.0 });
-    }
-
-    fn slider(&self, c: &mut Canvas, r: Rect, part: f32, knob: f32) {
-        let s = self.scale;
-        let h = (3.0 * s).round();
-        let line = Rect::new(r.x, (r.y + (r.h - h) / 2.0).round(), r.w, h);
-        c.round(line, h / 2.0, rgb(62, 71, 100));
-        c.round(Rect::new(line.x, line.y, r.w * part, h), h / 2.0, ACCENT);
-        if knob > 0.0 {
-            c.circle(line.x + r.w * part, line.y + h / 2.0, knob * s, rgb(255, 255, 255));
-        }
-    }
-
     fn paint_message(&self, c: &mut Canvas, l: &Places) {
-        let Some((message, _)) = &self.message else { return };
+        let Some((message, since)) = &self.message else { return };
         let s = self.scale;
         let font = self.font(13.5, Weight::Regular);
         let wide = (c.text.width(font, message) as f32 + 32.0 * s).min(l.card.w - 40.0 * s);
         let r = Rect::new((l.card.x + (l.card.w - wide) / 2.0).round(), l.card.bottom() - if l.copying.is_some() { 106.0 } else { 54.0 } * s, wide, 36.0 * s);
-        c.round(r, 9.0 * s, PANEL);
-        c.outline(r, 9.0 * s, rgb(70, 82, 120));
-        c.text(font, message, r.inset(15.0 * s, 0.0), TEXT, Align::Centre);
+        let k = self.message_shows(*since);
+        c.veiled(r, k, 10.0 * (1.0 - self.motion.at(Thing::Message, 1.0)) * s, |c| {
+            c.round(r, 9.0 * s, PANEL);
+            c.outline(r, 9.0 * s, rgb(70, 82, 120));
+            c.text(font, message, r.inset(15.0 * s, 0.0), TEXT, Align::Centre);
+        });
     }
 
     /// The folder's name, for a message.
@@ -1870,7 +1809,8 @@ mod tests {
         assert!(ui.selected == Some(64) && ui.target == most && most > 0.0);
         ui.wheel(-50.0, &mut acts);
         assert_eq!(ui.target, most);
-        while ui.step(Duration::from_millis(10)).is_some() {}
+        let start = Instant::now();
+        assert!((1..200).any(|i| ui.step(start + Duration::from_millis(i * 10)).1.is_none()));
         assert_eq!(ui.scroll, most);
         // The handle, taken and moved to the very top.
         let l = ui.places().list;
@@ -1888,7 +1828,7 @@ mod tests {
     fn the_strip() {
         let mut ui = ui();
         let mut acts = vec![];
-        let l = ui.places();
+        let l = ui.strip();
         ui.mouse_down(middle(l.seek), false, &mut acts); // nothing to seek in yet: the window is dragged
         assert!(matches!(acts.pop(), Some(Act::DragWindow)));
         ui.now.track = Some(ui.here.tracks[0].clone());
@@ -1898,7 +1838,8 @@ mod tests {
         assert!(acts.is_empty());
         ui.mouse_up((0.0, 0.0), &mut acts);
         assert!(matches!(acts.pop(), Some(Act::Seek(at)) if at == 200.0));
-        ui.mouse_down((l.volume.x, l.volume.y + 10.0), false, &mut acts);
+        let volume = l.volume.unwrap();
+        ui.mouse_down((volume.x, volume.y + 10.0), false, &mut acts);
         ui.mouse_up((0.0, 0.0), &mut acts);
         assert!(matches!(acts.pop(), Some(Act::Volume(v)) if v == 0.0));
         // Closing: only if the button is let go where it was pressed.
@@ -1915,11 +1856,11 @@ mod tests {
     fn the_panel_for_the_sound() {
         let mut ui = ui();
         let mut acts = vec![];
-        let button = middle(ui.places().sound);
+        let button = middle(ui.strip().tool(Hit::Sound));
         ui.mouse_down(button, false, &mut acts);
         ui.mouse_up(button, &mut acts);
-        let l = ui.panel();
-        assert!(ui.sounding && acts.is_empty());
+        let l = ui.equalizer();
+        assert!(ui.flyout == Some(Flyout::Sound) && acts.is_empty());
         // Bass; then the last band up as far as it goes, and flat again with a double click.
         ui.mouse_down(middle(l.presets[1]), false, &mut acts);
         assert!(ui.sound.eq && ui.sound.bands[0] == 6.0);
@@ -1930,17 +1871,26 @@ mod tests {
         assert_eq!((ui.sound.bands[9], ui.sound.bands[0]), (12.0, 6.0));
         ui.mouse_down(middle(l.bands[9]), true, &mut acts);
         assert_eq!(ui.sound.bands[9], 0.0);
+        let button = middle(ui.strip().tool(Hit::Wand));
+        ui.mouse_down(button, false, &mut acts);
+        ui.mouse_up(button, &mut acts);
+        assert_eq!(ui.flyout, Some(Flyout::Wand));
+        let l = ui.wand();
         ui.mouse_down((l.seconds.right(), l.seconds.y + 5.0), false, &mut acts);
         ui.mouse_up((0.0, 0.0), &mut acts);
         ui.mouse_down(middle(l.even), false, &mut acts);
         ui.mouse_down(middle(l.fade), false, &mut acts);
-        assert!((ui.sound.fade_seconds, ui.sound.even, ui.sound.fade) == (12.0, true, false));
+        ui.mouse_down(middle(l.mono), false, &mut acts);
+        assert!((ui.sound.fade_seconds, ui.sound.even, ui.sound.mono, ui.sound.fade) == (12.0, true, true, false));
         assert!(acts.len() >= 7 && acts.iter().all(|a| matches!(a, Act::Sound)));
+        acts.clear();
+        ui.mouse_down(middle(l.sleep[2]), false, &mut acts);
+        assert!(matches!(acts[..], [Act::Sleep(30)]));
         // A click on the list only closes it.
         acts.clear();
         let p = row(&ui, 1);
         ui.mouse_down(p, false, &mut acts);
-        assert!(!ui.sounding && ui.selected.is_none() && acts.is_empty());
+        assert!(ui.flyout.is_none() && ui.selected.is_none() && acts.is_empty());
     }
 
     #[test]
@@ -1956,8 +1906,10 @@ mod tests {
                 let bar: Vec<Rect> = [l.art].into_iter().chain(l.tabs.first().copied()).chain([l.captions, l.list]).collect();
                 assert!(bar.windows(2).all(|p| p[0].bottom() <= p[1].y) && l.tabs.windows(2).all(|p| p[0].right() < p[1].x), "{w} {h} {scale}: {bar:?}");
                 assert!(l.tabs.iter().all(|t| t.w >= 96.0 * scale && t.right() <= l.captions.right() && t.bottom() < l.captions.y) && l.tabs.len() == if ipods > 0 { 4 } else { 0 });
-                let strip: Vec<Rect> = [l.logo].into_iter().chain(l.buttons.map(|b| b.1)).chain([l.deck, l.sound, l.mute, l.volume]).chain(l.window.map(|b| b.1)).collect();
-                assert!(strip.windows(2).all(|p| p[0].right() <= p[1].x + 0.5) && strip.iter().all(|r| r.w > 0.0) && l.deck.w >= 150.0 * scale, "{w} {h} {scale}: {strip:?}");
+                let t = ui.strip();
+                let mut strip: Vec<Rect> = [t.logo].into_iter().chain(t.buttons.map(|b| b.1)).chain([t.deck]).chain(t.tools.map(|b| b.1)).chain(t.volume).chain(t.window.map(|b| b.1)).collect();
+                strip.sort_by(|a, b| a.x.total_cmp(&b.x));
+                assert!(strip.windows(2).all(|p| p[0].right() <= p[1].x + 0.5) && strip.iter().all(|r| r.w > 0.0) && t.deck.w >= 190.0 * scale, "{w} {h} {scale}: {strip:?}");
                 let rail: Vec<Rect> = [l.search].into_iter().chain(l.nav).chain(l.ipods.clone()).chain(l.cover).chain([l.rescan]).collect();
                 assert!(rail.windows(2).all(|p| p[0].bottom() < p[1].y) && l.rescan.right() < l.folder.x, "{w} {h} {scale}: {rail:?}");
                 assert!(l.card.right() < w && l.card.bottom() < h && l.list.h > 100.0 * scale && l.columns[3].right() <= l.list.right() + 0.5);
@@ -1976,9 +1928,16 @@ mod tests {
                     let a = ui.asked(ui.question.as_ref().unwrap());
                     assert!(a.all.x > 0.0 && a.all.y > 0.0 && a.all.right() < w && a.all.bottom() < h && a.cancel.right() < a.one.unwrap().x && a.one.unwrap().right() < a.every.x);
                 }
-                let p = ui.panel();
-                assert!(p.all.x > 0.0 && p.all.right() < w && p.all.bottom() < h && p.all.y >= l.strip.bottom());
-                assert!(p.bands[9].right() <= p.all.right() - 17.0 * scale && p.bands[0].bottom() < p.fade.y && p.even.bottom() < p.all.bottom() - 10.0 * scale);
+                for flyout in [Flyout::Sound, Flyout::Wand, Flyout::Queue] {
+                    let p = ui.panel(flyout);
+                    assert!(p.x > 0.0 && p.right() < w && p.bottom() < h && p.y >= t.all.bottom(), "{w} {h} {scale}: {flyout:?} {p:?}");
+                    let button = t.tool(Ui::button_of(flyout));
+                    assert!(p.x < button.x && p.right() > button.right());
+                }
+                let (e, all) = (ui.equalizer(), ui.panel(Flyout::Sound));
+                assert!(e.bands[9].right() <= all.right() - 17.0 * scale && e.bands[0].bottom() < all.bottom() && e.presets[0].bottom() < e.bands[0].y);
+                let (e, all) = (ui.wand(), ui.panel(Flyout::Wand));
+                assert!(e.fade.bottom() < e.even.y && e.even.bottom() < e.mono.y && e.mono.bottom() < e.sleep[0].y && e.sleep[4].right() < all.right() && e.sleep[0].bottom() < all.bottom());
             }
         }
     }

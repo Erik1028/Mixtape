@@ -32,6 +32,11 @@ pub(super) enum Pick {
     Fetch,
     Reveal,
     Eject,
+    /// On the stage: look for the words again or for others, one of those, and whether the internet may be asked.
+    WordsAgain,
+    WordsOthers,
+    Words(usize),
+    WordsOn,
 }
 
 struct Item {
@@ -110,11 +115,11 @@ impl Ui {
             }
             self.menu = None;
         }
-        if self.sounding {
-            if self.panel().all.has(p) {
+        if let Some(flyout) = self.flyout {
+            if self.panel(flyout).has(p) {
                 return;
             }
-            self.sounding = false;
+            self.flyout = None;
         }
         match self.hit(p) {
             Hit::Row(i) => {
@@ -131,12 +136,12 @@ impl Ui {
             }
             _ => {
                 let l = self.places();
-                if let Some(track) = self.now.track.clone().filter(|_| l.deck.has(p)) {
+                if let Some(track) = self.now.track.clone().filter(|_| self.strip().deck.has(p)) {
                     let mut menu = Menu::new(p, About::Playing, vec![track]);
                     self.add_lists(&mut menu);
                     self.add_places(&mut menu);
                     self.menu = Some(menu);
-                } else if l.list.has(p) && self.view == View::Playlists {
+                } else if l.list.has(p) && self.view == View::Playlists && !self.has_stage() {
                     let mut menu = Menu::new(p, About::Nothing, vec![]);
                     menu.add(Pick::NewList, "New playlist…", true);
                     self.menu = Some(menu);
@@ -144,6 +149,23 @@ impl Ui {
             }
         }
         self.hover = self.hit(p);
+    }
+
+    pub(super) fn menu_of_stage(&mut self, at: (f32, f32)) {
+        let mut menu = Menu::new(at, About::Nothing, vec![]);
+        menu.add(Pick::WordsOthers, "Choose other lyrics…", self.online);
+        menu.add(Pick::WordsAgain, "Look again", true);
+        menu.group(|m| m.add(Pick::WordsOn, if self.online { "Don't look on the internet" } else { "Look on the internet too" }, true));
+        self.menu = Some(menu);
+    }
+
+    pub(super) fn menu_of_words(&mut self, at: (f32, f32), others: &[crate::lyrics::Other]) {
+        let mut menu = Menu::new(at, About::Nothing, vec![]);
+        for (i, o) in others.iter().enumerate() {
+            let name = if o.album.is_empty() { &o.title } else { &o.album };
+            menu.add(Pick::Words(i), format!("{}  ·  {name}{}", clock(o.seconds), if o.timed { "" } else { " (no times)" }), true);
+        }
+        self.menu = Some(menu);
     }
 
     /// The same by a key, for the selected row.
@@ -443,6 +465,16 @@ impl Ui {
         }
         let songs = menu.songs;
         match (item.pick, menu.about) {
+            (Pick::WordsAgain, _) => {
+                self.no_words();
+                acts.push(Act::Words);
+            }
+            (Pick::WordsOthers, _) => acts.push(Act::WordsOthers),
+            (Pick::Words(i), _) => self.other_words(i, acts),
+            (Pick::WordsOn, _) => {
+                self.online = !self.online;
+                acts.push(Act::Online);
+            }
             (Pick::NewList, _) => self.ask_new_list(self.place_of(&songs), songs),
             (Pick::Remove(which), _) => {
                 if let View::Playlist(key) = &self.view && let Some(list) = self.list_name(key) {
@@ -506,6 +538,12 @@ impl Ui {
     pub(super) fn paint_menu(&self, c: &mut Canvas) {
         let Some(menu) = &self.menu else { return };
         let (s, (all, items)) = (self.scale, self.menu_places(menu));
+        let k = self.motion.at(Thing::Menu, 1.0);
+        c.veiled(all.inset(-13.0 * s, -13.0 * s), k, -6.0 * (1.0 - k) * s, |c| self.paint_items(c, menu, all, &items));
+    }
+
+    fn paint_items(&self, c: &mut Canvas, menu: &Menu, all: Rect, items: &[Rect]) {
+        let s = self.scale;
         self.paint_shadow(c, all, 9.0);
         c.round(all, 9.0 * s, rgb(24, 30, 52));
         c.outline(all, 9.0 * s, rgb(52, 62, 94));
@@ -515,7 +553,7 @@ impl Ui {
             let line = all.inset(0.0, 9.0 * s);
             c.round(Rect::new(all.right() - 5.0 * s, line.y + line.h * menu.first as f32 / n, 3.0 * s, line.h * seen / n), 1.5 * s, rgb(74, 84, 116));
         }
-        for (i, (item, r)) in menu.items.iter().zip(items).enumerate().filter(|(_, (_, r))| r.w > 0.0) {
+        for (i, (item, r)) in menu.items.iter().zip(items.iter().copied()).enumerate().filter(|(_, (_, r))| r.w > 0.0) {
             if item.line && i > menu.first {
                 c.fill(Rect::new(r.x + 6.0 * s, (r.y - GAP * s / 2.0).round(), r.w - 12.0 * s, s.round().max(1.0)), rgb(52, 62, 94));
             }

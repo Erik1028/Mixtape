@@ -401,7 +401,13 @@ impl Ui {
     pub(super) fn paint_question(&self, c: &mut Canvas) {
         let Some(q) = &self.question else { return };
         let (s, a) = (self.scale, self.asked(q));
-        c.fill(c.whole(), rgb(5, 8, 16).alpha(0.55));
+        let k = self.motion.at(Thing::Dialog, 1.0);
+        c.fill(c.whole(), rgb(5, 8, 16).alpha(0.55 * k));
+        c.veiled(a.all, k, 10.0 * (1.0 - k) * s, |c| self.paint_asked(c, q, &a));
+    }
+
+    fn paint_asked(&self, c: &mut Canvas, q: &Question, a: &Asked) {
+        let s = self.scale;
         c.round(a.all, 12.0 * s, PANEL);
         c.outline(a.all, 12.0 * s, rgb(70, 82, 120));
         let line = |n: f32| Rect::new(a.all.x + 20.0 * s, a.all.y + n * s, a.all.w - 40.0 * s, 22.0 * s);

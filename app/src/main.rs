@@ -12,12 +12,15 @@ mod ipod;
 mod left;
 mod library;
 mod lists;
+mod lyrics;
 mod media;
 mod once;
 mod queue;
 mod settings;
+mod system;
 mod text;
 mod ui;
+mod web;
 
 use settings::Settings;
 use std::path::PathBuf;
@@ -61,5 +64,6 @@ fn main() {
     let away = args.iter().any(|a| a == "--away");
     let Some(_only) = once::Only::new(&data, !away) else { return };
     let lists = lists::Lists::load(&data, &other);
-    app::run(settings, lists, data, ipods, away, !away || args.iter().any(|a| a == "--media"));
+    let kept = lyrics::Kept { here: data.join("lyrics"), other: other.parent().filter(|_| !other.as_os_str().is_empty()).map(|f| f.join("lyrics")) };
+    app::run(settings, lists, data, kept, ipods, away, !away || args.iter().any(|a| a == "--media"));
 }
