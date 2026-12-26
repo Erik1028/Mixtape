@@ -1613,10 +1613,10 @@ impl Ui {
         c.clip = l.list;
         if self.is_grid() {
             // The one under the mouse may reach over the edge.
-            c.clip = Rect::new(l.card.x, l.list.y, l.card.w, l.list.h);
-            self.paint_cards(c, l);
+            let room = Rect::new(l.card.x, l.list.y, l.card.w, l.list.h);
+            c.inside(room, self.grid(l.list).down + 24.0 * s, |c| self.paint_cards(c, l));
         } else {
-            self.paint_rows(c, l);
+            c.inside(l.list, self.row_height(), |c| self.paint_rows(c, l));
         }
         c.clip = all;
         self.paint_empty(c, l);

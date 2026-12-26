@@ -288,7 +288,7 @@ fn whatever_is_done() {
                 ui.mouse_up(p, &mut acts);
                 held = false;
             }
-            9 | 10 => drop(ui.mouse_moved(p, &mut acts)),
+            0..=3 | 9 | 10 => drop(ui.mouse_moved(p, &mut acts)),
             11 => ui.wheel([-9.0, -1.0, 1.0, 4.0][any(4)], &mut acts),
             12 | 13 => {
                 let keys = [Key::Escape, Key::Escape, Key::Enter, Key::Up, Key::Down, Key::Tab, Key::Space, Key::Left, Key::Right, Key::PageDown, Key::End, Key::Home, Key::Backspace, Key::Delete, Key::Edit, Key::Menu, Key::Find, Key::All];
