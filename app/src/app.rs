@@ -8,13 +8,14 @@ use crate::fetch;
 use crate::ipod::{self, Ask, Ipod, News, Sign};
 use crate::library::{self, Found, Scanner, Track};
 use crate::lists::Lists;
+use crate::plays::{Ear, Plays};
 use crate::media::{Media, Wish};
 use crate::queue::{Do, Queue, Repeat};
 use crate::settings::Settings;
 use crate::text::Text;
 use crate::ui::mini::{WIDE, WIDTHS};
 use crate::ui::{Act, Dirty, Flyout, Hit, Key, Place, Progress, STRIP, Ui, View};
-use crate::{cover, once};
+use crate::{cover, days, once};
 use crate::cover::Loader;
 use crate::lyrics::{self, Answer, Kept, Other};
 use image::RgbaImage;
@@ -85,6 +86,9 @@ struct App {
     ask: Sender<Ask>,
     /// The playlists of this computer.
     lists: Lists,
+    /// How often its songs were heard, and their stars; and whether the present one counts by now.
+    plays: Plays,
+    ear: Ear,
     copying: Option<Copying>,
     /// The playlists of this computer that are to be made of the songs that come from an iPod.
     wanted: Vec<Wanted>,
@@ -133,14 +137,15 @@ struct App {
 }
 
 /// `ipods` are folders to take for iPods, besides the drives that are some.
-pub fn run(settings: Settings, lists: Lists, data: PathBuf, kept: Kept, ipods: Vec<PathBuf>, away: bool, media: bool) {
+#[allow(clippy::too_many_arguments)]
+pub fn run(settings: Settings, lists: Lists, plays: Plays, data: PathBuf, kept: Kept, ipods: Vec<PathBuf>, away: bool, media: bool) {
     let events = EventLoop::<Msg>::with_user_event().build().expect("an event loop");
     let proxy = events.create_proxy();
     let tell = proxy.clone();
     let player = Player::new(Speakers::default(), Some(data.join("levels.txt")), move |e| drop(tell.send_event(Msg::Player(e))));
     let tell = proxy.clone();
     let ask = ipod::watch(ipods, data.clone(), move |news| drop(tell.send_event(Msg::Ipods(news))));
-    let mut app = App::new(settings, lists, data, kept, proxy, player, ask);
+    let mut app = App::new(settings, lists, plays, data, kept, proxy, player, ask);
     (app.away, app.with_media) = (away, media);
     let _ = events.run_app(&mut app);
 }
@@ -168,18 +173,21 @@ fn repeat(n: u8) -> Repeat {
 }
 
 impl App {
-    fn new(settings: Settings, lists: Lists, data: PathBuf, kept: Kept, proxy: EventLoopProxy<Msg>, player: Player, ask: Sender<Ask>) -> App {
-        let library = library::load(&data.join("library.json"));
+    #[allow(clippy::too_many_arguments)]
+    fn new(settings: Settings, lists: Lists, plays: Plays, data: PathBuf, kept: Kept, proxy: EventLoopProxy<Msg>, player: Player, ask: Sender<Ask>) -> App {
+        let mut library = library::load(&data.join("library.json"));
+        plays.put_on(&mut library);
         let mut ui = ui(&settings, &library, &lists, (0.0, 0.0), 1.0);
         ui.now.repeat = repeat(settings.repeat);
         ui.data.clone_from(&data);
+        ui.show(View::Home);
         let random = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
         let now = Instant::now();
         let tell = proxy.clone();
         let loader = Loader::new(move |key, picture| drop(tell.send_event(Msg::Thumb(key, picture))));
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
-            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, past: vec![], ebbs: None,
+            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, plays, ear: Ear::default(), copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, past: vec![], ebbs: None,
             mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: None, moved: false, dropped: vec![],
         };
         app.set_volume();
@@ -338,6 +346,32 @@ impl App {
         before != (now.playing, now.at, now.seconds)
     }
 
+    /// Count the song once enough of it was heard. When to look again for that, if nothing else happens.
+    fn listen(&mut self, now: Instant) -> Option<Duration> {
+        let track = self.ui.now.track.clone()?;
+        let p = self.player.position();
+        let (counts, left) = self.ear.listen(now, p.id, p.playing, p.at, p.seconds.unwrap_or(track.seconds));
+        // An iPod counts for itself.
+        if counts && self.ipod_with(&track).is_none() {
+            self.plays.heard(&track.path, days::now());
+            self.look_up(&track.path);
+        }
+        left.map(|s| Duration::from_secs_f64(s + 0.05))
+    }
+
+    /// Something else is known now of a song of this computer.
+    fn look_up(&mut self, path: &Path) {
+        self.keep();
+        let same = self.library.iter_mut().filter(|t| t.path == path);
+        let new: Vec<_> = same.flat_map(|t| self.plays.put_on(std::slice::from_mut(t))).collect();
+        let songs: HashMap<&Path, &Arc<Track>> = new.iter().map(|t| (t.path.as_path(), t)).collect();
+        self.queue.renew(&songs);
+        self.past.iter_mut().chain(&mut self.ui.now.track).for_each(|t| if let Some(new) = songs.get(t.path.as_path()) { *t = Arc::clone(new) });
+        self.ui.renew(&songs);
+        self.show_queue();
+        self.dirty = Dirty::All;
+    }
+
     fn set_volume(&self) {
         self.player.set_volume(if self.settings.muted { 0.0 } else { self.settings.volume });
     }
@@ -404,7 +438,7 @@ impl App {
     }
 
     fn found(&mut self, found: Found) {
-        let (tracks, done) = match found {
+        let (mut tracks, done) = match found {
             Found::Some(tracks, of) => {
                 self.ui.scanning = Some((tracks.len(), of));
                 (tracks, false)
@@ -414,6 +448,7 @@ impl App {
                 (tracks, true)
             }
         };
+        self.plays.put_on(&mut tracks);
         // Songs that are known already stay in sight until all is read.
         if done || tracks.len() > self.library.len() {
             let same = self.library.len() == tracks.len() && self.library.iter().zip(&tracks).all(|(a, b)| Arc::ptr_eq(a, b));
@@ -664,6 +699,7 @@ impl App {
         }
         self.settings.sort = self.ui.sort;
         self.settings.save(&self.data);
+        self.plays.save();
     }
 
     // ---- what a click or key means ----
@@ -738,6 +774,10 @@ impl App {
                 if self.ui.online && self.ui.no_words() {
                     self.find_words(false);
                 }
+            }
+            Act::Rate(track, stars) => {
+                self.plays.rate(&track.path, stars);
+                self.look_up(&track.path);
             }
             Act::Mini => self.change_window(events),
             Act::Look => {
@@ -1449,6 +1489,7 @@ impl ApplicationHandler<Msg> for App {
             saves = None;
         }
         let ticked = self.look_at_player();
+        let counts = self.listen(now);
         let (moved, mut moving) = self.ui.step(now);
         if moved > self.dirty {
             self.dirty = moved;
@@ -1490,7 +1531,7 @@ impl ApplicationHandler<Msg> for App {
             self.paint(self.dirty);
         }
         let ticks = (seen && self.ui.now.playing).then_some(Duration::from_millis(250));
-        let wait = moving.filter(|_| seen).into_iter().chain(ticks).chain(sleeps).chain(saves).min();
+        let wait = moving.filter(|_| seen).into_iter().chain(ticks).chain(sleeps).chain(saves).chain(counts).min();
         events.set_control_flow(wait.map_or(ControlFlow::Wait, ControlFlow::wait_duration));
     }
 
@@ -1554,7 +1595,8 @@ fn said(o: &Outcome, to: Option<&str>) -> String {
 pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, size: (f32, f32), scale: f32, page: &str) {
     let (tell, found) = std::sync::mpsc::channel();
     Scanner::default().start(settings.folders.clone(), library::load(&data.join("library.json")), move |f| drop(tell.send(f)));
-    let library = found.iter().find_map(|f| if let Found::All(t) = f { Some(t) } else { None }).unwrap_or_default();
+    let mut library = found.iter().find_map(|f| if let Found::All(t) = f { Some(t) } else { None }).unwrap_or_default();
+    Plays::load(data, Path::new("")).put_on(&mut library);
     let mut ui = ui(settings, &library, &Lists::load(data, Path::new("")), size, scale);
     let songs = ui.all_songs();
     if page != "empty" && let Some(track) = songs.get(3) {
@@ -1582,6 +1624,8 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
             ui.key(Key::Down, &mut acts);
             ui.key(Key::Enter, &mut acts);
         }
+        "home" => ui.show(View::Home),
+        "heard" => if ipods_shown { (0..9).rev().any(|i| { ui.open_tab(i); ui.page().1 == View::Heard }); } else { ui.show(View::Heard) },
         "albums" => ui.show(View::Albums),
         "artists" => ui.show(View::Artists),
         "album" => {

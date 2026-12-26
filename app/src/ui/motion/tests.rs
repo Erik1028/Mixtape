@@ -68,7 +68,7 @@ fn a_button_lights_up_and_says_what_it_is_for() {
 #[test]
 fn pages_come_and_go() {
     let mut ui = ui();
-    let albums = ui.places().nav[1];
+    let albums = ui.places().nav[2];
     click(&mut ui, middle(albums));
     ui.step(ui.motion.clock + MS);
     assert!(ui.leaving.as_ref().is_some_and(|p| matches!(p.rows, Rows::Songs(ref s) if s.len() == 60)));
@@ -84,10 +84,10 @@ fn pages_come_and_go() {
     assert!(ui.leaving.is_none());
     // If Windows is told that nothing should move, all is there at once.
     ui.set_motion(false);
-    let songs = middle(ui.places().nav[0]);
+    let songs = middle(ui.places().nav[1]);
     click(&mut ui, songs);
     ui.step(ui.motion.clock + MS);
-    assert!(ui.leaving.is_none() && ui.motion.all.is_empty() && ui.warm(Hit::Nav(0)) == 1.0);
+    assert!(ui.leaving.is_none() && ui.motion.all.is_empty() && ui.warm(Hit::Nav(1)) == 1.0);
 }
 
 #[test]
@@ -251,7 +251,13 @@ fn whatever_is_done() {
         (random >> 20) as usize % n.max(1)
     };
     let mut ui = ui();
-    let songs = ui.here.tracks.clone();
+    // Some of them were heard and have stars, so that the pages have something to say.
+    let mut songs = ui.here.tracks.clone();
+    for (i, t) in songs.iter_mut().enumerate().filter(|(i, _)| i % 3 > 0) {
+        let t = Arc::make_mut(t);
+        (t.plays, t.last, t.stars, t.added, t.album) = (i as u32, 1_700_000_000 + i as i64, i as u8 % 6, i as i64, format!("Album {}", i / 3));
+    }
+    ui.set_tracks(songs.clone());
     ui.folders = vec!["Z:/Zene".into()];
     ui.cards = true;
     let ipod = |name: &str, n: usize| {

@@ -34,6 +34,16 @@ pub struct Track {
     stage: u8,
     #[serde(default)]
     year: u32,
+    /// When it came here, in seconds since 1970: here its file, there the song. 0 if that isn't said.
+    #[serde(default)]
+    pub added: i64,
+    /// How often it was heard, when last, and 0 to 5 stars: here by a file of our own, there by the iPod's list.
+    #[serde(skip)]
+    pub plays: u32,
+    #[serde(skip)]
+    pub last: i64,
+    #[serde(skip)]
+    pub stars: u8,
     /// All that a search looks at, folded.
     #[serde(skip)]
     pub words: String,
@@ -65,8 +75,8 @@ pub struct More {
 }
 
 impl Track {
-    fn read(path: PathBuf, size: u64, changed: u64) -> Track {
-        let mut t = Track { size, changed, stage: STAGE, ..Track::default() };
+    fn read(File { path, size, changed, made }: File) -> Track {
+        let mut t = Track { size, changed, added: made, stage: STAGE, ..Track::default() };
         let options = ParseOptions::new().read_cover_art(false);
         // A file whose tags can't be read is still shown, by its name: it may well play.
         let open = || Probe::open(&path).map(|p| p.options(options));
@@ -98,6 +108,8 @@ impl Track {
         let mut song = Track { path, title: text(&t.title), artist: text(&t.artist), album: text(&t.album), album_artist: text(&t.album_artist), gone, art: (t.dbid, t.image_id), ..Track::default() };
         song.more = Some(Box::new(More { album_artist: song.album_artist.clone(), genre: text(&t.genre), composer: text(&t.composer), year: t.year, track: t.track_number, disc: t.disc_number, stars: (t.rating / 20).min(5) }));
         (song.id, song.year) = (t.id, t.year);
+        let when = |mac| mixtape_core::mac_time::to_unix(mac).unwrap_or(0).max(0);
+        (song.added, song.last, song.plays, song.stars) = (when(t.added), when(t.last_played), t.play_count, (t.rating / 20).min(5));
         song.size = t.file_size as u64;
         song.place = t.disc_number.clamp(1, 1000) * 1000 + t.track_number.min(999);
         song.seconds = t.length_ms as f64 / 1000.0;
@@ -115,7 +127,7 @@ impl Track {
         Track { path, ..Track::default() }
     }
 
-    fn ready(mut self) -> Track {
+    pub fn ready(mut self) -> Track {
         self.words = fold(&format!("{} {} {} {}", self.title, self.artist, self.album, self.album_artist));
         self
     }
@@ -189,13 +201,27 @@ pub fn is_music(path: &Path) -> bool {
         && !path.file_name().unwrap_or_default().to_string_lossy().starts_with("._")
 }
 
-fn sized(path: PathBuf, meta: &std::fs::Metadata) -> (PathBuf, u64, u64) {
-    let changed = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    (path, meta.len(), changed)
+/// A file that can be played, with its size and when it was changed and made, in seconds since 1970.
+#[derive(Clone, PartialEq, PartialOrd, Eq, Ord)]
+struct File {
+    path: PathBuf,
+    size: u64,
+    changed: u64,
+    made: i64,
 }
 
-/// All files that can be played in the folders, with size and time of change.
-fn files(folders: &[PathBuf]) -> Vec<(PathBuf, u64, u64)> {
+impl File {
+    fn new(path: PathBuf, meta: &std::fs::Metadata) -> File {
+        let seconds = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        let changed = seconds(meta.modified());
+        // A copy keeps the time of its change, but is made when it comes; a corrected tag changes only the other one.
+        let made = Some(seconds(meta.created())).filter(|m| *m > 0).unwrap_or(changed) as i64;
+        File { path, size: meta.len(), changed, made }
+    }
+}
+
+/// All files that can be played in the folders.
+fn files(folders: &[PathBuf]) -> Vec<File> {
     let mut found = vec![];
     let mut open = folders.to_vec();
     while let Some(folder) = open.pop() {
@@ -209,7 +235,7 @@ fn files(folders: &[PathBuf]) -> Vec<(PathBuf, u64, u64)> {
                     open.push(path);
                 }
             } else if is_music(&path) && let Ok(meta) = entry.metadata() {
-                found.push(sized(path, &meta));
+                found.push(File::new(path, &meta));
             }
         }
     }
@@ -254,16 +280,19 @@ pub fn scan(folders: &[PathBuf], known: &[Arc<Track>], go_on: &(dyn Fn() -> bool
 pub fn read_these(paths: &[PathBuf], known: &[Arc<Track>]) -> Vec<Arc<Track>> {
     let (folders, single): (Vec<PathBuf>, Vec<PathBuf>) = paths.iter().cloned().partition(|p| p.is_dir());
     let mut all = files(&folders);
-    all.extend(single.into_iter().filter(|p| is_music(p)).filter_map(|p| std::fs::metadata(&p).ok().map(|m| sized(p, &m))));
+    all.extend(single.into_iter().filter(|p| is_music(p)).filter_map(|p| std::fs::metadata(&p).ok().map(|m| File::new(p, &m))));
     all.sort();
     all.dedup();
     read(all, known, &|| true, &|_| {}).unwrap_or_default()
 }
 
 /// What these files are; those that are known and haven't changed aren't opened.
-fn read(files: Vec<(PathBuf, u64, u64)>, known: &[Arc<Track>], go_on: &(dyn Fn() -> bool + Sync), tell: &dyn Fn(Found)) -> Option<Vec<Arc<Track>>> {
+fn read(files: Vec<File>, known: &[Arc<Track>], go_on: &(dyn Fn() -> bool + Sync), tell: &dyn Fn(Found)) -> Option<Vec<Arc<Track>>> {
     let known: HashMap<&Path, &Arc<Track>> = known.iter().map(|t| (t.path.as_path(), t)).collect();
-    let same = |f: &(PathBuf, u64, u64)| known.get(f.0.as_path()).filter(|t| (t.size, t.changed, t.stage) == (f.1, f.2, STAGE)).map(|t| Arc::clone(t));
+    let same = |f: &File| {
+        let t = *known.get(f.path.as_path()).filter(|t| (t.size, t.changed, t.stage) == (f.size, f.changed, STAGE))?;
+        Some(if t.added == f.made { Arc::clone(t) } else { Arc::new(Track { added: f.made, ..Track::clone(t) }) })
+    };
     let songs: Vec<_> = files.iter().map(|f| Mutex::new(same(f))).collect();
     let new: Vec<usize> = (0..files.len()).filter(|i| songs[*i].lock().unwrap().is_none()).collect();
     let next = AtomicUsize::new(0);
@@ -271,8 +300,7 @@ fn read(files: Vec<(PathBuf, u64, u64)>, known: &[Arc<Track>], go_on: &(dyn Fn()
     std::thread::scope(|s| {
         let read = || {
             while let Some(i) = new.get(next.fetch_add(1, Relaxed)).filter(|_| go_on()) {
-                let (path, size, changed) = files[*i].clone();
-                let track = Track::read(path, size, changed);
+                let track = Track::read(files[*i].clone());
                 *songs[*i].lock().unwrap() = Some(Arc::new(track));
             }
         };

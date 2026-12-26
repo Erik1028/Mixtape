@@ -70,7 +70,7 @@ pub(super) struct Menu {
     at: (f32, f32),
     items: Vec<Item>,
     about: About,
-    songs: Vec<Arc<Track>>,
+    pub(super) songs: Vec<Arc<Track>>,
     /// Songs may be in a playlist several times: which of them these are.
     whiches: Vec<usize>,
     /// It ends at its place and stands above it.
@@ -142,6 +142,28 @@ impl Ui {
                     self.choose(Some(i));
                 }
                 self.open_menu(p, i);
+            }
+            Hit::Spot(i) => {
+                let mut menu = Menu::new(p, About::Nothing, self.songs_of_spot(i as usize));
+                let (any, one) = (menu.songs.iter().any(|t| !t.gone), menu.songs.len() == 1);
+                if !menu.songs.is_empty() {
+                    menu.add(Pick::Play, "Play", any);
+                    if !one {
+                        menu.add(Pick::Shuffle, "Shuffle", any);
+                    }
+                    menu.add(Pick::PlayNext, "Play next", any);
+                    menu.add(Pick::Queue, "Add to queue", any);
+                    menu.group(|m| self.add_lists(m));
+                    if one {
+                        self.add_places(&mut menu);
+                    } else {
+                        menu.group(|m| {
+                            self.add_info(m);
+                            self.add_copy(m);
+                        });
+                    }
+                    self.menu = Some(menu);
+                }
             }
             Hit::Ipod(i) => {
                 let ipod = &self.ipods[i as usize].0;
@@ -249,6 +271,7 @@ impl Ui {
                 });
                 menu
             }
+            _ => return,
         };
         let any = menu.songs.iter().any(|t| !t.gone);
         menu.add(Pick::PlayNext, "Play next", any);
@@ -336,6 +359,7 @@ impl Ui {
             }
             (_, Rows::Songs(_)) => self.ask_delete_songs(self.chosen_songs()),
             (_, Rows::Groups(groups)) => self.ask_delete_songs(groups.get(row).map_or(vec![], |g| self.songs_in(&self.inside(&g.key)))),
+            _ => {}
         }
     }
 

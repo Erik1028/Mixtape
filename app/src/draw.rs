@@ -33,7 +33,7 @@ impl Rect {
         Rect::new(self.x + x, self.y + y, self.w - 2.0 * x, self.h - 2.0 * y)
     }
 
-    fn common(&self, other: &Rect) -> Rect {
+    pub fn common(&self, other: &Rect) -> Rect {
         let (x, y) = (self.x.max(other.x), self.y.max(other.y));
         Rect::new(x, y, self.right().min(other.right()) - x, self.bottom().min(other.bottom()) - y)
     }
@@ -339,6 +339,9 @@ pub enum Icon {
     Info,
     Search,
     Clear,
+    Home,
+    /// Three bars: how much was heard.
+    Bars,
     Note,
     Disc,
     Person,
@@ -502,6 +505,12 @@ impl Icon {
                 shape(&mut l, &[(e, e), (16.0 - e, 16.0 - e)], false);
                 shape(&mut l, &[(16.0 - e, e), (e, 16.0 - e)], false);
             }
+            Icon::Home => {
+                shape(&mut l, &[(1.8, 8.2), (8.0, 2.4), (14.2, 8.2)], false);
+                // With an open door.
+                shape(&mut f, &[(3.6, 7.8), (8.0, 3.7), (12.4, 7.8), (12.4, 13.8), (9.6, 13.8), (9.6, 9.8), (6.4, 9.8), (6.4, 13.8), (3.6, 13.8)], true);
+            }
+            Icon::Bars => [(2.2, 8.6), (6.7, 5.6), (11.2, 2.4)].into_iter().for_each(|(x, y)| rect(&mut f, x, y, 2.6, 13.6 - y)),
             Icon::Note => {
                 f.push_circle(4.6, 12.0, 2.3);
                 f.push_circle(11.4, 10.6, 2.3);

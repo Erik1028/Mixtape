@@ -22,6 +22,8 @@ pub(super) enum Thing {
     Page,
     /// The cover of a card that was opened.
     Fly,
+    /// The bars that show how much was heard.
+    Grow,
     Gauge,
     /// Something that opens.
     Flyout,
@@ -215,7 +217,7 @@ impl Ui {
             dirty = Dirty::All;
             again.push(FRAME);
             // What is under the mouse now is something else.
-            if self.held == Hit::None && self.menu.is_none() && matches!(self.hover, Hit::Row(_) | Hit::None) && self.mouse.0 >= 0.0 {
+            if self.held == Hit::None && self.menu.is_none() && matches!(self.hover, Hit::Row(_) | Hit::Spot(_) | Hit::None) && self.mouse.0 >= 0.0 {
                 self.hover = self.hit(self.mouse);
             }
         }
@@ -389,6 +391,9 @@ impl Ui {
             }
             if self.flies.is_some() {
                 m.begin(Thing::Fly, 320, slow_at_both_ends);
+            }
+            if now.view == View::Heard {
+                m.begin(Thing::Grow, 520, |t| t);
             }
         }
         if was.on != now.on && now.on.is_some() {

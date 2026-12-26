@@ -6,6 +6,7 @@ mod change;
 mod clipboard;
 mod copy;
 mod cover;
+mod days;
 mod draw;
 mod fetch;
 mod ipod;
@@ -15,6 +16,7 @@ mod lists;
 mod lyrics;
 mod media;
 mod once;
+mod plays;
 mod queue;
 mod settings;
 mod system;
@@ -35,6 +37,10 @@ use std::path::PathBuf;
 /// `--render <file.png> <width> <height> <scale> <page>`  a picture of the window instead of the window
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Rather nothing than a window that isn't wanted.
+    if args.iter().any(|a| a.starts_with("--") && !["--data-dir", "--folder", "--ipod", "--away", "--media", "--render"].contains(&a.as_str())) {
+        return;
+    }
     let after = |name: &str, n: usize| args.iter().position(|a| a == name).and_then(|i| args.get(i + n));
     let (data, other) = match after("--data-dir", 1) {
         Some(folder) => (PathBuf::from(folder), PathBuf::new()),
@@ -69,6 +75,7 @@ fn main() {
     let away = args.iter().any(|a| a == "--away");
     let Some(_only) = once::Only::new(&data, !away) else { return };
     let lists = lists::Lists::load(&data, &other);
+    let plays = plays::Plays::load(&data, &other);
     let kept = lyrics::Kept { here: data.join("lyrics"), other: other.parent().filter(|_| !other.as_os_str().is_empty()).map(|f| f.join("lyrics")) };
-    app::run(settings, lists, data, kept, ipods, away, !away || args.iter().any(|a| a == "--media"));
+    app::run(settings, lists, plays, data, kept, ipods, away, !away || args.iter().any(|a| a == "--media"));
 }

@@ -3,9 +3,9 @@
 use super::*;
 use crate::draw::{fitted, tile};
 
-const GAP: f32 = 16.0;
+pub(super) const GAP: f32 = 16.0;
 /// Under a cover, for its two lines.
-const LINES: f32 = 42.0;
+pub(super) const LINES: f32 = 42.0;
 /// So wide a cover would like to be. They are made a little smaller or bigger, to fill the row.
 const WIDE: f32 = 132.0;
 /// Around all cards: the one under the mouse gets bigger.
@@ -31,7 +31,7 @@ pub(super) struct Top {
 pub(super) struct Grid {
     pub columns: usize,
     pub cover: f32,
-    left: f32,
+    pub left: f32,
     above: f32,
     /// From one card to the next, and to the one under it.
     across: f32,
@@ -179,14 +179,23 @@ impl Ui {
         let lifted = |i: &usize| self.warm(Hit::Row(*i)) > 0.0;
         let all: Vec<usize> = self.seen(l.list).collect();
         for i in all.iter().copied().filter(|i| !lifted(i)).chain(all.iter().copied().filter(lifted)) {
-            self.paint_card(c, i, &groups[i], self.card(l.list, i));
+            let g = &groups[i];
+            let second = match self.view {
+                View::Artists => format!("{}  ·  {}", g.second, count(g.songs, "song")),
+                _ if g.key.is_empty() => count(g.songs, "song"),
+                _ if g.year == 0 => g.second.clone(),
+                _ if g.second.is_empty() => g.year.to_string(),
+                _ => format!("{}  ·  {}", g.second, g.year),
+            };
+            let marked = self.selected == Some(i) && (self.keyed || self.menu.is_some());
+            self.paint_card(c, Hit::Row(i), marked, g, &second, self.card(l.list, i));
         }
     }
 
-    fn paint_card(&self, c: &mut Canvas, i: usize, g: &Group, card: Rect) {
+    pub(super) fn paint_card(&self, c: &mut Canvas, hit: Hit, marked: bool, g: &Group, second: &str, card: Rect) {
         let s = self.scale;
-        let (r, lift) = (self.cover_of(card), self.warm(Hit::Row(i)));
-        if self.selected == Some(i) && (self.keyed || self.menu.is_some()) {
+        let (r, lift) = (self.cover_of(card), self.warm(hit));
+        if marked {
             c.round(card.inset(-6.0 * s, -6.0 * s), 10.0 * s, ACCENT.alpha(0.30));
         }
         let by = (5.0 * lift * s).round();
@@ -205,14 +214,7 @@ impl Ui {
         });
         let y = card.y + card.w;
         c.text(self.font(13.0, Weight::Semibold), &g.name, Rect::new(card.x, y + 6.0 * s, card.w, 18.0 * s), TEXT, Align::Left);
-        let second = match self.view {
-            View::Artists => format!("{}  ·  {}", g.second, count(g.songs, "song")),
-            _ if g.key.is_empty() => count(g.songs, "song"),
-            _ if g.year == 0 => g.second.clone(),
-            _ if g.second.is_empty() => g.year.to_string(),
-            _ => format!("{}  ·  {}", g.second, g.year),
-        };
-        c.text(self.font(12.0, Weight::Regular), &second, Rect::new(card.x, y + 24.0 * s, card.w, 16.0 * s), SUBTLE, Align::Left);
+        c.text(self.font(12.0, Weight::Regular), second, Rect::new(card.x, y + 24.0 * s, card.w, 16.0 * s), SUBTLE, Align::Left);
     }
 
     /// The cards go softly under the head.
@@ -270,12 +272,15 @@ impl Ui {
     /// It has just been opened: its cover goes along.
     pub(super) fn may_fly(&self, i: usize) -> Option<Fly> {
         let list = self.places().list;
-        if let Rows::Groups(groups) = &self.rows && self.is_grid() && !self.motion.calm && self.seen(list).contains(&i)
-            && let Some(song) = groups[i].art.as_ref().filter(|t| self.has_cover(t))
-        {
-            return Some(Fly { song: song.clone(), from: self.cover_of(self.card(list, i)) });
+        if let Rows::Groups(groups) = &self.rows && self.is_grid() && self.seen(list).contains(&i) {
+            return self.flight(groups[i].art.as_ref()?, self.card(list, i));
         }
         None
+    }
+
+    /// From a card of this song.
+    pub(super) fn flight(&self, song: &Arc<Track>, card: Rect) -> Option<Fly> {
+        (!self.motion.calm && self.has_cover(song)).then(|| Fly { song: song.clone(), from: self.cover_of(card) })
     }
 
     pub(super) fn paint_fly(&self, c: &mut Canvas, l: &Places) {

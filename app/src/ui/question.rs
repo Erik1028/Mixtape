@@ -395,6 +395,7 @@ impl Ui {
                 let lists: Vec<&List> = if are_lists { groups.iter().filter_map(|g| self.list(&g.key)).collect() } else { vec![] };
                 (one, self.offer_with(&ipod, to, groups.iter().flat_map(of_group).collect(), &lists))
             }
+            _ => return,
         };
         self.put_question(ipod, home, one.filter(|o| o.0.is_any()), all);
     }

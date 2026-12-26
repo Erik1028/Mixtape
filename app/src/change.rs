@@ -173,6 +173,11 @@ fn apply(root: &Path, change: &Change, data: &Path) -> Result<String, String> {
                 }
             }
             match &songs[..] {
+                [one] if *edit == (Edit { stars: edit.stars, ..Edit::default() }) => match edit.stars.unwrap_or(0) {
+                    0 => format!("“{}” has no stars now", one.title),
+                    1 => format!("“{}” has one star now", one.title),
+                    n => format!("“{}” has {n} stars now", one.title),
+                },
                 [one] => format!("“{}” was changed", edit.title.as_ref().unwrap_or(&one.title)),
                 all => format!("{} were changed", count(all.len())),
             }

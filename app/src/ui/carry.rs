@@ -81,6 +81,7 @@ impl Ui {
         let (rows, songs) = match &self.rows {
             Rows::Songs(_) => (self.chosen_rows(), self.chosen_songs()),
             Rows::Groups(groups) => (vec![], groups.get(row).map_or(vec![], |g| self.songs_in(&self.inside(&g.key)))),
+            _ => (vec![], vec![]),
         };
         if songs.is_empty() {
             self.let_go();
@@ -109,7 +110,7 @@ impl Ui {
         // Songs in an iPod's folder are in none of its lists.
         let listed = carry.songs.iter().all(|t| t.more.is_some() || home.is_none());
         let lists = match home {
-            None => Some(l.nav[3]),
+            None => Some(l.nav[PLAYLISTS]),
             Some(i) if self.on == Some(i) => self.tabs().iter().position(|t| *t == View::Playlists).and_then(|i| l.tabs.get(i).copied()),
             _ => None,
         };
@@ -212,6 +213,12 @@ impl Ui {
         if self.place().as_deref() == Some(root) && matches!(change, Change::Remove(..) | Change::Order(..)) {
             self.refill(true);
         }
+    }
+
+    /// The stars that are being written for this song.
+    pub(super) fn stars_soon(&self, song: &Track) -> Option<u8> {
+        let given = |w: &Wait| if let Change::Edit(songs, edit) = &w.change { edit.stars.filter(|_| songs.iter().any(|t| t.path == song.path)) } else { None };
+        self.waits.iter().rev().find_map(given)
     }
 
     /// The first of them is written; or it couldn't be, then the list is as it was.

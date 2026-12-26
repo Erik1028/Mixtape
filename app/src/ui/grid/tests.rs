@@ -34,6 +34,7 @@ fn names(ui: &Ui) -> Vec<&str> {
     match &ui.rows {
         Rows::Songs(s) => s.iter().map(|t| t.title.as_str()).collect(),
         Rows::Groups(g) => g.iter().map(|g| g.name.as_str()).collect(),
+        _ => vec![],
     }
 }
 

@@ -279,7 +279,7 @@ fn with_the_mouse_and_the_clipboard() {
     for hit in [Hit::Sound, Hit::Wand, Hit::Queue, Hit::Lyrics, Hit::Settings] {
         ui.mouse_down(middle(strip.tool(hit)), false, &mut acts);
     }
-    ui.mouse_down(middle(l.nav[1]), false, &mut acts);
+    ui.mouse_down(middle(l.nav[2]), false, &mut acts);
     ui.mouse_right(middle(l.list));
     assert!(matches!(&acts[..], [Act::Toggle]) && ui.flyout.is_none() && ui.stage.is_none() && ui.view == View::Songs && ui.menu.is_none() && ui.dialog.is_some());
 }

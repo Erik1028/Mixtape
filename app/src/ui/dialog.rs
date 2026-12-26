@@ -3,7 +3,6 @@
 
 use super::field::{Field, Go};
 use super::*;
-use crate::change::{Change, Edit, ListName};
 use crate::library::More;
 
 enum What {

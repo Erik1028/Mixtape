@@ -157,7 +157,7 @@ fn to_a_playlist_or_an_ipod() {
     ui.cards = true;
     ui.choose(Some(1));
     ui.choose_to(3, false);
-    let nav = ui.places().nav[3];
+    let nav = ui.places().nav[PLAYLISTS];
     assert!(drag(&mut ui, 2, middle(nav)).is_empty());
     assert!(ui.menu_texts().contains(&"Drive".into()), "{:?}", ui.menu_texts());
     let r = ui.menu_places(ui.menu.as_ref().unwrap()).1[ui.menu_texts().iter().position(|t| t == "Drive").unwrap()];
@@ -180,7 +180,7 @@ fn to_a_playlist_or_an_ipod() {
     // Songs of an iPod go to its own playlists only.
     ui.show_ipod(0);
     let l = ui.places();
-    assert!(drag(&mut ui, 1, middle(l.nav[3])).is_empty() && ui.menu.is_none());
+    assert!(drag(&mut ui, 1, middle(l.nav[PLAYLISTS])).is_empty() && ui.menu.is_none());
     drag(&mut ui, 1, middle(l.ipods[1]));
     assert!(ui.question.is_none());
     drag(&mut ui, 1, middle(l.tabs[3]));

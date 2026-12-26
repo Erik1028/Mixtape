@@ -1,7 +1,7 @@
 //! What is in the window: where it is, how it looks, and what a click or a key means. It knows no window and no
 //! player; what they must do is returned as [`Act`]s.
 
-use crate::change::{Change, ListName};
+use crate::change::{Change, Edit, ListName};
 use crate::copy::{self, Order};
 use crate::draw::{Align, Canvas, Color, Icon, Rect, mix, picture, rgb};
 use crate::ipod::{Ipod, List};
@@ -27,6 +27,7 @@ mod grid;
 mod menu;
 pub mod mini;
 mod motion;
+mod pages;
 mod prefs;
 mod question;
 mod queue;
@@ -67,6 +68,8 @@ const WARN: Color = rgb(240, 160, 90);
 const BAD: Color = rgb(244, 122, 122);
 
 const ROW: f32 = 28.0;
+/// From one star to the next.
+const STAR: f32 = 16.0;
 /// With covers.
 const TALL: f32 = 48.0;
 /// The strip at the top, with the buttons and the song.
@@ -74,6 +77,10 @@ pub const STRIP: f32 = 78.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
+    /// What came last, and what is heard most.
+    Home,
+    /// How much was heard.
+    Heard,
     Songs,
     Albums,
     Artists,
@@ -85,6 +92,10 @@ pub enum View {
     /// Only on an iPod: the songs in its "Music" folder.
     Files,
 }
+
+/// The pages of this computer, as they stand in the rail.
+const NAV: [View; 6] = [View::Home, View::Songs, View::Albums, View::Artists, View::Playlists, View::Heard];
+const PLAYLISTS: usize = 4;
 
 /// What must be painted again.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
@@ -116,6 +127,7 @@ impl Shelf {
 }
 
 /// An album, an artist or a playlist in a list.
+#[derive(Clone)]
 pub struct Group {
     key: String,
     name: String,
@@ -124,6 +136,8 @@ pub struct Group {
     seconds: f64,
     /// Of an album, if its songs say it.
     year: u32,
+    /// When the last of its songs came, in seconds since 1970.
+    added: i64,
     /// One that has its picture.
     art: Option<Arc<Track>>,
 }
@@ -131,6 +145,8 @@ pub struct Group {
 enum Rows {
     Songs(Vec<Arc<Track>>),
     Groups(Vec<Group>),
+    Home(Vec<pages::Part>),
+    Heard(pages::Heard),
 }
 
 impl Rows {
@@ -138,6 +154,7 @@ impl Rows {
         match self {
             Rows::Songs(s) => s.len(),
             Rows::Groups(g) => g.len(),
+            Rows::Home(_) | Rows::Heard(_) => 0,
         }
     }
 }
@@ -201,6 +218,8 @@ pub enum Act {
     Fetch(PathBuf, PathBuf, Order),
     StopCopying,
     Eject(PathBuf),
+    /// So many stars for a song of this computer.
+    Rate(Arc<Track>, u8),
     /// To a playlist, or to what an iPod says of its songs.
     Change(Place, Change),
     /// Text for the clipboard.
@@ -303,6 +322,8 @@ pub enum Hit {
     MenuEdge,
     Column(u8),
     Row(usize),
+    /// On a page that is no list: the how manyth thing.
+    Spot(u16),
     /// On the playing card: the artist, the album, and how long the song is.
     ToArtist,
     ToAlbum,
@@ -367,7 +388,7 @@ pub struct Progress {
 struct Places {
     rail: Rect,
     search: Rect,
-    nav: [Rect; 4],
+    nav: [Rect; 6],
     /// As many as there is room for, which is two at least.
     ipods: Vec<Rect>,
     cover: Option<Rect>,
@@ -391,7 +412,8 @@ struct Places {
     stop: Rect,
     captions: Rect,
     list: Rect,
-    columns: [Rect; 4],
+    /// Title, artist, album, time; and where there is room for them, stars and plays, left of the time.
+    columns: [Rect; 6],
     /// The queue at the right.
     side: Option<Rect>,
 }
@@ -433,6 +455,8 @@ pub struct Ui {
     keyed: bool,
     /// How far the list was scrolled that the present page was opened from.
     came_from: f32,
+    /// The page that it was opened from, if that isn't the list it is in.
+    opened_on: Option<(Option<usize>, View)>,
     /// The lyrics are open.
     pub stage: Option<Stage>,
     /// They may be looked for on the internet.
@@ -494,6 +518,8 @@ pub struct Ui {
     scroll: f32,
     target: f32,
     pub hover: Hit,
+    /// The star under the mouse: in which row, and the how manyth.
+    over_star: Option<(usize, u8)>,
     held: Hit,
     /// The button under the mouse while its left button is down.
     pressed: Hit,
@@ -546,12 +572,13 @@ fn groups(tracks: &[Arc<Track>], albums: bool) -> Vec<Group> {
                 (_, true) => (NO_ALBUM.into(), String::new()),
                 _ => (NO_ARTIST.into(), String::new()),
             };
-            Group { key: key.clone(), name, second, songs: 0, seconds: 0.0, year: 0, art: Some(t.clone()) }
+            Group { key: key.clone(), name, second, songs: 0, seconds: 0.0, year: 0, added: 0, art: Some(t.clone()) }
         };
         let (g, seen) = all.entry(key.clone()).or_insert_with(|| (new(), vec![]));
         g.songs += 1;
         g.year = if g.year == 0 && albums { t.year() } else { g.year };
         g.seconds += t.seconds;
+        g.added = g.added.max(t.added);
         if !albums && !seen.contains(&second.as_str()) {
             seen.push(second);
         }
@@ -576,8 +603,8 @@ impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
         let logo = strip::in_our_color(image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8());
         Ui {
-            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, menu: None, shift: false, control: false, copying: None, changing: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
-            query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), carry: None, files_over: false, waits: vec![], taken: false, rests: None, top: None, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
+            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, menu: None, shift: false, control: false, copying: None, changing: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), carry: None, files_over: false, waits: vec![], taken: false, rests: None, top: None, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, over_star: None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo, logo_picture: None, scanning: None, folders: vec![], message: None,
         }
     }
@@ -597,6 +624,19 @@ impl Ui {
         self.lists = lists;
         if self.on.is_none() {
             self.find_list();
+            self.refill(true);
+        }
+    }
+
+    /// The same songs, but something else is known of them.
+    pub fn renew(&mut self, songs: &HashMap<&Path, &Arc<Track>>) {
+        let rows = if let Rows::Songs(rows) = &mut self.rows { Some(rows) } else { None };
+        for t in self.here.tracks.iter_mut().chain(self.lists.iter_mut().flat_map(|l| &mut l.songs)).chain(rows.into_iter().flatten()) {
+            if let Some(new) = songs.get(t.path.as_path()) {
+                *t = Arc::clone(new);
+            }
+        }
+        if self.on.is_none() && (self.is_page() || self.is_sorted() && self.sort.0 > 3) {
             self.refill(true);
         }
     }
@@ -652,7 +692,13 @@ impl Ui {
         self.check_carry(carried);
         self.check_dialog();
         self.hover = Hit::None;
-        let Some(shown) = shown else { return };
+        self.opened_on.take_if(|o| o.0.is_some());
+        let Some(shown) = shown else {
+            if self.view == View::Home {
+                self.refill(true);
+            }
+            return;
+        };
         self.on = self.ipods.iter().position(|(i, _)| i.root == shown.root);
         self.find_list();
         let Some((ipod, _)) = self.on.map(|i| &self.ipods[i]) else { return self.show(View::Songs) };
@@ -676,7 +722,7 @@ impl Ui {
     /// What there is to see on the iPod that is shown.
     fn tabs(&self) -> Vec<View> {
         let Some(ipod) = self.ipod() else { return vec![] };
-        let more = [(View::Playlists, ipod.playlists.is_empty() && ipod.refuses.is_some()), (View::Files, ipod.files.is_empty())];
+        let more = [(View::Playlists, ipod.playlists.is_empty() && ipod.refuses.is_some()), (View::Files, ipod.files.is_empty()), (View::Heard, ipod.songs.iter().all(|t| t.plays == 0))];
         [View::Songs, View::Albums, View::Artists].into_iter().chain(more.into_iter().filter(|m| !m.1).map(|m| m.0)).collect()
     }
 
@@ -744,12 +790,22 @@ impl Ui {
     fn turn_to(&mut self, on: Option<usize>, view: View, back: bool) {
         self.close_stage();
         self.leave(on, &view, back);
-        (self.on, self.view, self.flies) = (on, view, None);
+        (self.on, self.view, self.flies, self.opened_on) = (on, view, None, None);
+        if self.is_page() {
+            self.query.clear();
+            self.typing = false;
+        }
         self.refill(false);
     }
 
     fn sorted(&self, mut songs: Vec<Arc<Track>>) -> Vec<Arc<Track>> {
         let (column, backwards) = self.sort;
+        if column > 3 {
+            // The highest first; those that are equal as in the other lists.
+            let n = |t: &Track| if column == 4 { self.stars_of(t) as u32 } else { t.plays };
+            songs.sort_by_cached_key(|t| (if backwards { u32::MAX - n(t) } else { n(t) }, fold(&t.artist), fold(&t.album), t.place, fold(&t.title)));
+            return songs;
+        }
         match column {
             0 => songs.sort_by_cached_key(|t| (fold(&t.title), fold(&t.artist))),
             1 => songs.sort_by_cached_key(|t| (fold(&t.artist), fold(&t.album), t.place, fold(&t.title))),
@@ -773,12 +829,14 @@ impl Ui {
         let words: Vec<String> = fold(&self.query).split_whitespace().map(String::from).collect();
         let found = |s: &str| words.iter().all(|w| s.contains(w.as_str()));
         self.rows = match &self.view {
+            View::Home => Rows::Home(self.make_home()),
+            View::Heard => Rows::Heard(self.make_heard()),
             View::Songs => Rows::Songs(self.sorted(self.shelf().tracks.iter().filter(|t| found(&t.words)).cloned().collect())),
             view @ (View::Album(_) | View::Artist(_) | View::Playlist(_)) => Rows::Songs(self.songs_in(view).into_iter().filter(|t| found(&t.words)).collect()),
             View::Files => Rows::Songs(self.sorted(self.ipod().map_or(vec![], |d| d.files.iter().filter(|t| found(&t.words)).cloned().collect()))),
             View::Playlists => {
                 let lost = |l: &List| if l.lost > 0 { format!("{} not found", l.lost) } else { String::new() };
-                let group = |l: &List| Group { key: l.key(), name: l.name.clone(), second: lost(l), year: 0, songs: l.songs.len(), seconds: l.songs.iter().map(|t| t.seconds).sum(), art: l.songs.iter().find(|t| !t.gone).cloned() };
+                let group = |l: &List| Group { key: l.key(), name: l.name.clone(), second: lost(l), year: 0, added: 0, songs: l.songs.len(), seconds: l.songs.iter().map(|t| t.seconds).sum(), art: l.songs.iter().find(|t| !t.gone).cloned() };
                 Rows::Groups(self.lists().iter().filter(|l| found(&fold(&l.name))).map(group).collect())
             }
             v => Rows::Groups(groups(&self.shelf().tracks, *v == View::Albums).into_iter().filter(|g| found(&fold(&format!("{} {}", g.name, g.second)))).collect()),
@@ -820,12 +878,17 @@ impl Ui {
         match &self.rows {
             Rows::Songs(s) => s.get(i).map(|t| t.path.clone()),
             Rows::Groups(g) => g.get(i).map(|g| g.key.clone().into()),
+            _ => None,
         }
     }
 
     /// The songs of an album, an artist or a playlist, in their order.
     fn songs_in(&self, view: &View) -> Vec<Arc<Track>> {
-        let songs = |keep: &dyn Fn(&Track) -> bool| self.shelf().tracks.iter().filter(|t| keep(t)).cloned().collect::<Vec<_>>();
+        self.songs_on(self.on, view)
+    }
+
+    fn songs_on(&self, on: Option<usize>, view: &View) -> Vec<Arc<Track>> {
+        let songs = |keep: &dyn Fn(&Track) -> bool| on.map_or(&self.here, |i| &self.ipods[i].1).tracks.iter().filter(|t| keep(t)).cloned().collect::<Vec<_>>();
         match view {
             View::Album(key) => {
                 let mut songs = songs(&|t| if key.is_empty() { t.album.is_empty() } else { album_key(t) == *key });
@@ -885,14 +948,24 @@ impl Ui {
         let rail = Rect::new(m, strip.bottom(), s(222.0), h - strip.bottom() - m);
         let inside = rail.inset(s(12.0), s(12.0));
         let search = Rect::new(inside.x, inside.y, inside.w, s(34.0));
-        let nav = [0.0, 1.0, 2.0, 3.0].map(|i| Rect::new(inside.x, search.bottom() + s(42.0) + i * s(34.0), inside.w, s(30.0)));
+        // The rows come nearer to each other for the picture of the song; if it has no room even so, for two iPods.
+        let need = |row: f32, gap: f32, ipods: usize| 42.0 + 6.0 * row + gap + if ipods > 0 { gap + ipods as f32 * row } else { 0.0 };
+        let fit = |room: f32, ipods: usize, row: f32, gap: f32| {
+            let (least, most) = (need(row, gap, ipods), need(34.0, 42.0, ipods));
+            let part = ((room / self.scale - least) / (most - least)).min(1.0);
+            (part >= 0.0).then(|| (((row + (34.0 - row) * part) * self.scale).floor(), ((gap + (42.0 - gap) * part) * self.scale).floor()))
+        };
+        let (row, gap) = fit(inside.h - inside.w - s(56.0), self.ipods.len(), 30.0, 32.0).or_else(|| fit(inside.h - s(34.0), self.ipods.len().min(2), 26.0, 26.0)).unwrap_or((s(26.0), s(26.0)));
+        let rail_row = |y: f32| Rect::new(inside.x, y, inside.w, row - s(4.0));
+        let home = rail_row(search.bottom() + s(8.0));
+        let nav = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0].map(|i| if i == 0.0 { home } else { rail_row(home.bottom() + gap + (i - 1.0) * row) });
         let half = (inside.w - s(8.0)) / 2.0;
-        let ipod = |i: usize| Rect::new(inside.x, nav[3].bottom() + s(42.0) + i as f32 * s(34.0), inside.w, s(30.0));
+        let ipod = |i: usize| rail_row(nav[5].bottom() + gap + i as f32 * row);
         let rescan = Rect::new(inside.x, inside.bottom() - s(30.0), half.floor(), s(30.0));
         let folder = Rect::new(inside.right() - half.floor(), rescan.y, half.floor(), s(30.0));
         let cover = Rect::new(inside.x, rescan.y - s(12.0) - inside.w, inside.w, inside.w);
         let ipods: Vec<Rect> = (0..self.ipods.len()).map(ipod).take_while(|r| r.bottom() < rescan.y).collect();
-        let cover = (cover.y > ipods.last().unwrap_or(&nav[3]).bottom() + s(14.0)).then_some(cover);
+        let cover = (cover.y > ipods.last().unwrap_or(&nav[5]).bottom() + s(13.0)).then_some(cover);
 
         // It comes in from the right, and the list makes room for it.
         let aside = (s(320.0) + m) * self.motion.at(Thing::Side, self.has_side() as u8 as f32);
@@ -918,18 +991,22 @@ impl Ui {
         let line = Rect::new(card.x + s(16.0), card.y + s(62.0), card.w - s(32.0), if tabs > 0.0 { s(36.0) } else { 0.0 });
         let wide = (line.w / tabs.max(1.0)).min(s(122.0)).floor();
         let tabs = (0..tabs as usize).map(|i| Rect::new(line.x + i as f32 * wide, line.y, wide - s(4.0), s(30.0))).collect();
-        let captions = Rect::new(line.x, line.bottom(), line.w, if self.is_grid() { 0.0 } else { s(34.0) });
+        let captions = Rect::new(line.x, line.bottom(), line.w, if self.is_grid() || self.is_page() { 0.0 } else { s(34.0) });
         let list = Rect::new(captions.x, captions.bottom(), captions.w, card.bottom() - s(if self.copying.is_some() { 62.0 } else { 10.0 }) - if self.has_bar() { s(chosen::ROOM) } else { 0.0 } - captions.bottom());
         let copying = self.copying.as_ref().map(|_| Rect::new(card.x + s(16.0), card.bottom() - s(54.0), card.w - s(32.0), s(44.0)));
         let stop = Rect::new(card.right() - s(96.0), card.bottom() - s(47.0), s(74.0), s(30.0));
         let lead = s(if self.tall { 58.0 } else { 34.0 });
-        let room = captions.w - lead - s(16.0) - s(64.0);
+        // Files in an iPod's folder are in no list that could say this of them.
+        let more = matches!(self.rows, Rows::Songs(_)) && self.view != View::Files;
+        let (stars, plays) = (if more && captions.w >= s(600.0) { s(96.0) } else { 0.0 }, if more && captions.w >= s(690.0) { s(60.0) } else { 0.0 });
+        let room = captions.w - lead - s(16.0) - s(64.0) - stars - plays;
         let mut x = captions.x + lead;
-        let columns = [0.38, 0.27, 0.35, 0.0].map(|part| {
-            let r = Rect::new(x, captions.y, if part == 0.0 { s(64.0) } else { (room * part).floor() }, captions.h);
-            x += r.w;
+        let [title, artist, album, stars, plays, time] = [(room * 0.38).floor(), (room * 0.27).floor(), (room * 0.35).floor(), stars, plays, s(64.0)].map(|w| {
+            let r = Rect::new(x, captions.y, w, captions.h);
+            x += w;
             r
         });
+        let columns = [title, artist, album, time, stars, plays];
         Places { rail, search, nav, ipods, cover, rescan, folder, card, art, tabs, play_all: button(2.0), shuffle_all: button(1.0), third, to_here, new_list, look, back, copying, stop, captions, list, columns, side }
     }
 
@@ -939,7 +1016,7 @@ impl Ui {
 
     /// How high all of the list is.
     fn content(&self, list: Rect) -> f32 {
-        if self.is_grid() { self.grid_height(list) } else { self.rows.len() as f32 * self.row_height() }
+        if self.is_page() { self.laid_out(list).1 } else if self.is_grid() { self.grid_height(list) } else { self.rows.len() as f32 * self.row_height() }
     }
 
     fn most_scroll(&self) -> f32 {
@@ -1075,6 +1152,9 @@ impl Ui {
         if self.handle(l.list).is_some() && p.0 >= l.list.right() - 2.0 * s && p.1 >= l.list.y {
             return Hit::Scrollbar;
         }
+        if self.is_page() {
+            return self.spot_at(l.list, p).map_or(Hit::None, |i| Hit::Spot(i as u16));
+        }
         self.row_at(l.list, p).map_or(Hit::None, Hit::Row)
     }
 
@@ -1097,7 +1177,35 @@ impl Ui {
             return self.dragged(p, acts);
         }
         let hit = self.hit(p);
-        std::mem::replace(&mut self.hover, hit) != hit
+        let star = if matches!(hit, Hit::Row(_)) { self.star_at(p) } else { None };
+        let same = (self.hover, self.over_star) == (hit, star);
+        (self.hover, self.over_star) = (hit, star);
+        !same
+    }
+
+    /// The star at this place: in which row, and the how manyth.
+    fn star_at(&self, p: (f32, f32)) -> Option<(usize, u8)> {
+        let l = self.places();
+        let n = (p.0 - l.columns[4].x) / (STAR * self.scale);
+        let i = self.row_at(l.list, p).filter(|_| l.columns[4].w > 0.0 && (0.0..5.0).contains(&n))?;
+        Some((i, n as u8 + 1))
+    }
+
+    /// Also those that are still being written to an iPod.
+    fn stars_of(&self, t: &Track) -> u8 {
+        if t.more.is_some() { self.stars_soon(t).unwrap_or(t.stars) } else { t.stars }
+    }
+
+    /// The same star again: none.
+    fn rate(&mut self, i: usize, n: u8, acts: &mut Vec<Act>) {
+        let Rows::Songs(songs) = &self.rows else { return };
+        let Some(song) = songs.get(i).cloned() else { return };
+        let n = if self.stars_of(&song) == n { 0 } else { n };
+        match self.home_of(&song).map(|i| self.ipods[i].0.root.clone()) {
+            None => acts.push(Act::Rate(song, n)),
+            Some(root) if song.more.is_some() && self.may_change(&Some(root.clone())) => acts.push(Act::Change(Some(root), Change::Edit(vec![song], Edit { stars: Some(n), ..Edit::default() }))),
+            Some(_) => {}
+        }
     }
 
     pub fn mouse_left(&mut self) -> bool {
@@ -1262,6 +1370,11 @@ impl Ui {
                 self.choose(Some(i));
                 self.take(i, p, false);
             }
+            Hit::Row(_) if let Some((i, n)) = self.star_at(p).filter(|_| !self.shift && !self.control) => {
+                if !double {
+                    self.rate(i, n, acts);
+                }
+            }
             Hit::Row(i) => {
                 // The list may have changed since the first half of a double click: it was meant for the row that is selected.
                 let now = Instant::now().max(self.motion.clock);
@@ -1295,7 +1408,9 @@ impl Ui {
                 self.query.clear();
                 self.refill(false);
             }
-            Hit::Nav(i) => self.show([View::Songs, View::Albums, View::Artists, View::Playlists][i as usize].clone()),
+            Hit::Nav(i) => self.show(NAV[i as usize].clone()),
+            // It opens when the button is let go.
+            Hit::Spot(_) => self.held = if double { Hit::None } else { hit },
             Hit::Ipod(i) => self.show_ipod(i as usize),
             Hit::Tab(i) => self.open_tab(i),
             Hit::Back => self.back(),
@@ -1320,7 +1435,8 @@ impl Ui {
             }
             Hit::Question | Hit::CopyOne | Hit::CopyAll | Hit::Cancel | Hit::Field(_) | Hit::Star(_) | Hit::Go | Hit::Other | Hit::Menu(_) | Hit::MenuEdge => {}
             Hit::Column(i) => {
-                self.sort = (i, self.sort.0 == i && !self.sort.1);
+                // Of stars and plays the most come first.
+                self.sort = (i, if self.sort.0 == i { !self.sort.1 } else { i > 3 });
                 self.refill(true);
             }
             // These wait until the button is let go, still there.
@@ -1401,6 +1517,10 @@ impl Ui {
                     self.open(i, acts);
                     self.hover = self.hit(p);
                 }
+                Hit::Spot(i) => {
+                    self.click_spot(i as usize, acts);
+                    self.hover = self.hit(p);
+                }
                 _ => {}
             }
         }
@@ -1425,7 +1545,7 @@ impl Ui {
         } else if self.has_stage() {
             self.scroll_words(steps);
         } else {
-            let step = if self.is_grid() { (self.places().list.h / 6.0).max(40.0 * self.scale) } else { 3.0 * self.row_height() };
+            let step = if self.is_grid() || self.is_page() { (self.places().list.h / 6.0).max(40.0 * self.scale) } else { 3.0 * self.row_height() };
             self.target = (self.target - steps * step).clamp(0.0, self.most_scroll());
         }
     }
@@ -1442,6 +1562,9 @@ impl Ui {
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
         if !text.is_empty() {
             self.close_stage();
+            if self.is_page() {
+                self.turn(View::Songs);
+            }
             self.typing = true;
             self.query += &text;
             self.refill(false);
@@ -1482,6 +1605,14 @@ impl Ui {
         match key {
             Key::Escape if self.flyout.is_some() => self.flyout = None,
             _ if self.has_stage() => self.stage_key(key, acts),
+            Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End if self.is_page() => {
+                let by = match key {
+                    Key::Up | Key::Down => 60.0 * self.scale,
+                    Key::PageUp | Key::PageDown => list.h * 0.9,
+                    _ => f32::MAX,
+                };
+                self.target = (self.target + if matches!(key, Key::Up | Key::PageUp | Key::Home) { -by } else { by }).clamp(0.0, self.most_scroll());
+            }
             Key::Up | Key::Down | Key::Left | Key::Right if self.is_grid() && self.rows.len() > 0 => self.walk_cards(key),
             Key::Up => self.select(-1),
             Key::Down => self.select(1),
@@ -1582,10 +1713,21 @@ impl Ui {
                 self.turn(self.inside(&key));
                 self.flies = fly;
             }
+            _ => {}
         }
     }
 
     fn back(&mut self) {
+        if let Some((on, view)) = self.opened_on.take().filter(|_| self.is_inside()) {
+            let before = std::mem::take(&mut self.came_from);
+            self.turn_to(on, view, true);
+            self.scroll = before.min(self.most_scroll());
+            self.target = self.scroll;
+            if self.mouse.0 >= 0.0 {
+                self.hover = self.hit(self.mouse);
+            }
+            return;
+        }
         let (view, key) = match &self.view {
             View::Album(key) => (View::Albums, key.clone()),
             View::Artist(key) => (View::Artists, key.clone()),
@@ -1679,7 +1821,9 @@ impl Ui {
         c.round(l.card, 10.0 * s, CARD);
         let all = c.clip;
         c.clip = l.list;
-        if self.is_grid() {
+        if self.is_page() {
+            self.paint_laid_out(c, l);
+        } else if self.is_grid() {
             // The one under the mouse may reach over the edge.
             let room = Rect::new(l.card.x, l.list.y, l.card.w, l.list.h);
             c.inside(room, self.grid(l.list).down + 24.0 * s, |c| self.paint_cards(c, l));
@@ -1712,6 +1856,7 @@ impl Ui {
                     let g = &groups[i];
                     (&g.name, &g.second, count(g.songs, "song"), clock(g.seconds), false)
                 }
+                _ => continue,
             };
             if self.is_chosen(i) {
                 c.round(row, 5.0 * s, ACCENT.alpha(0.22));
@@ -1725,6 +1870,7 @@ impl Ui {
             let art = match &self.rows {
                 Rows::Songs(songs) => Some(&songs[i]),
                 Rows::Groups(groups) => groups[i].art.as_ref(),
+                _ => None,
             };
             if self.tall {
                 let r = Rect::new(row.x + 8.0 * s, (row.y + (h - 36.0 * s) / 2.0).round(), (36.0 * s).round(), (36.0 * s).round());
@@ -1744,14 +1890,36 @@ impl Ui {
             c.text(plain, two, cell(1), weak, Align::Left);
             c.text(plain, &three, cell(2), weak, Align::Left);
             c.text(plain, &right, time, weak, Align::Right);
+            if let Rows::Songs(songs) = &self.rows && l.columns[4].w > 0.0 {
+                self.paint_stars(c, i, &songs[i], Rect::new(l.columns[4].x, row.y, STAR * s, h));
+                if songs[i].plays > 0 && l.columns[5].w > 0.0 {
+                    c.text(plain, &songs[i].plays.to_string(), Rect::new(l.columns[5].x, row.y, l.columns[5].w - 10.0 * s, h), weak, Align::Right);
+                }
+            }
+        }
+    }
+
+    /// Those that a song has; and under the mouse those that it could have.
+    fn paint_stars(&self, c: &mut Canvas, i: usize, song: &Track, first: Rect) {
+        let (n, over) = (self.stars_of(song), self.over_star.filter(|o| o.0 == i).map_or(0, |o| o.1));
+        if n == 0 && self.hover != Hit::Row(i) {
+            return;
+        }
+        for k in 0..5 {
+            let color = if over > k { rgb(130, 185, 255) } else if n > k { BRIGHT.alpha(if over > 0 { 0.6 } else { 1.0 }) } else { rgb(56, 65, 94) };
+            c.icon(Icon::Star, Rect::new(first.x + k as f32 * first.w, first.y, first.w, first.h), 12.5 * self.scale, color);
         }
     }
 
     /// Why there is nothing.
     fn paint_empty(&self, c: &mut Canvas, l: &Places) {
         let s = self.scale;
-        if self.rows.len() == 0 {
-            let (big, small) = if !self.query.is_empty() {
+        if self.is_bare() {
+            let (big, small) = if self.view == View::Heard {
+                ("Nothing was heard yet".to_string(), "A song counts once half of it was heard, or four minutes.".to_string())
+            } else if self.view == View::Home && !self.here.tracks.is_empty() {
+                ("Nothing to show yet".into(), "New albums, and the songs that you hear most, will be here.".into())
+            } else if !self.query.is_empty() {
                 ("Nothing found".to_string(), "Try fewer letters.".to_string())
             } else if let Some(why) = self.ipod().and_then(|d| d.trouble.as_ref()) {
                 ("The iPod's list of songs can't be read".into(), why.clone())
@@ -1785,7 +1953,9 @@ impl Ui {
         let device = self.ipod().filter(|_| !inside);
         let (icon, title) = match &self.view {
             _ if let Some(ipod) = device => (Icon::Ipod, ipod.name.clone()),
-            View::Songs | View::Files => (Icon::Note, "All songs".to_string()),
+            View::Home => (Icon::Home, "Home".to_string()),
+            View::Heard => (Icon::Bars, "Listening".into()),
+            View::Songs | View::Files => (Icon::Note, "All songs".into()),
             View::Playlists => (Icon::List, "Playlists".into()),
             View::Albums => (Icon::Disc, "Albums".into()),
             View::Artists => (Icon::Person, "Artists".into()),
@@ -1813,6 +1983,7 @@ impl Ui {
         let (n, seconds) = match &self.rows {
             Rows::Songs(songs) => (count(songs.len(), "song"), songs.iter().map(|t| t.seconds).sum::<f64>()),
             Rows::Groups(g) => (count(g.iter().filter(|g| !g.key.is_empty()).count(), match self.view { View::Albums => "album", View::Playlists => "playlist", _ => "artist" }), 0.0),
+            _ => (self.page_line(), 0.0),
         };
         let long = match (seconds / 60.0).round() as u64 {
             0 => String::new(),
@@ -1857,17 +2028,17 @@ impl Ui {
         }
         self.paint_tabs(c, l);
         c.fill(Rect::new(l.card.x, l.captions.y - 1.0, l.card.w, 1.0), LINE);
-        if self.is_grid() {
+        if self.is_grid() || self.is_page() {
             return self.paint_fade(c, l);
         }
         c.fill(Rect::new(l.captions.x, l.captions.bottom() - 1.0, l.captions.w, 1.0), BORDER);
         let captions = match (&self.rows, &self.view) {
-            (Rows::Songs(_), _) => ["SONG", "ARTIST", "ALBUM", "TIME"],
-            (_, View::Albums) => ["ALBUM", "ARTIST", "SONGS", "TIME"],
-            (_, View::Playlists) => ["PLAYLIST", "", "SONGS", "TIME"],
-            _ => ["ARTIST", "ALBUMS", "SONGS", "TIME"],
+            (Rows::Songs(_), _) => ["SONG", "ARTIST", "ALBUM", "TIME", "STARS", "PLAYS"],
+            (_, View::Albums) => ["ALBUM", "ARTIST", "SONGS", "TIME", "", ""],
+            (_, View::Playlists) => ["PLAYLIST", "", "SONGS", "TIME", "", ""],
+            _ => ["ARTIST", "ALBUMS", "SONGS", "TIME", "", ""],
         };
-        for (i, caption) in captions.iter().enumerate() {
+        for (i, caption) in captions.iter().enumerate().filter(|(i, _)| l.columns[*i].w > 0.0) {
             let mut caption = caption.to_string();
             if self.is_sorted() && self.sort.0 as usize == i {
                 caption += if self.sort.1 { "  ↓" } else { "  ↑" };
@@ -1875,7 +2046,7 @@ impl Ui {
             let r = l.columns[i];
             let r = Rect::new(r.x, r.y, r.w - 10.0 * s, r.h);
             let color = mix(FAINT, TEXT, self.warm(Hit::Column(i as u8)));
-            c.text(self.font(12.0, Weight::Regular), &caption, r, color, if i == 3 { Align::Right } else { Align::Left });
+            c.text(self.font(12.0, Weight::Regular), &caption, r, color, if i == 3 || i == 5 { Align::Right } else { Align::Left });
         }
     }
 
@@ -1894,6 +2065,7 @@ impl Ui {
                 View::Albums => ("Albums", counts[1]),
                 View::Artists => ("Artists", counts[2]),
                 View::Playlists => ("Playlists", ipod.playlists.len()),
+                View::Heard => ("Listening", 0),
                 _ => ("Folder", ipod.files.len()),
             };
             let (on, warm) = (*view == now, self.warm(Hit::Tab(i as u8)));
@@ -1903,7 +2075,9 @@ impl Ui {
             let inner = r.inset(10.0 * s, 0.0);
             let wide = c.text(font, name, inner, if on { TEXT } else { SUBTLE }, Align::Left);
             let rest = Rect::new(inner.x + wide + 6.0 * s, r.y, inner.w - wide - 6.0 * s, r.h);
-            c.text(font, &n.to_string(), rest, if on { BRIGHT } else { FAINT }, Align::Left);
+            if *view != View::Heard {
+                c.text(font, &n.to_string(), rest, if on { BRIGHT } else { FAINT }, Align::Left);
+            }
         }
         let gauge = Rect::new(l.captions.right() - 130.0 * s, l.play_all.bottom() + 28.0 * s, 130.0 * s, (6.0 * s).round());
         if let Some((free, all)) = ipod.space.filter(|(_, all)| *all > 0)
@@ -1955,10 +2129,7 @@ impl Ui {
     fn chosen_nav(&self) -> Hit {
         match self.view {
             _ if let Some(i) = self.on => Hit::Ipod(i as u8),
-            View::Albums | View::Album(_) => Hit::Nav(1),
-            View::Artists | View::Artist(_) => Hit::Nav(2),
-            View::Playlists | View::Playlist(_) => Hit::Nav(3),
-            _ => Hit::Nav(0),
+            _ => Hit::Nav(NAV.iter().position(|v| *v == self.tab()).unwrap_or(1) as u8),
         }
     }
 
@@ -1990,17 +2161,20 @@ impl Ui {
             let r = Rect::new(l.search.right() - l.search.h, l.search.y, l.search.h, l.search.h);
             c.icon(Icon::Clear, r, 14.0 * s, mix(SUBTLE, TEXT, self.warm(Hit::ClearSearch)));
         }
-        c.text(self.font(12.0, Weight::Regular), "LIBRARY", Rect::new(l.nav[0].x + 8.0 * s, l.nav[0].y - 26.0 * s, 120.0 * s, 20.0 * s), FAINT, Align::Left);
+        // A little nearer where there is less room.
+        let gap = l.nav[1].y - l.nav[0].bottom();
+        let above = |r: &Rect| Rect::new(r.x + 8.0 * s, r.y - 20.0 * s - (gap - 26.0 * s) * 0.4, 120.0 * s, 20.0 * s);
+        c.text(self.font(12.0, Weight::Regular), "LIBRARY", above(&l.nav[1]), FAINT, Align::Left);
         let chosen = self.chosen_nav();
         if let Some(r) = l.ipods.first() {
             let caption = if self.ipods.len() == 1 { "IPOD" } else { "IPODS" };
-            c.text(self.font(12.0, Weight::Regular), caption, Rect::new(r.x + 8.0 * s, r.y - 26.0 * s, 120.0 * s, 20.0 * s), FAINT, Align::Left);
+            c.text(self.font(12.0, Weight::Regular), caption, above(r), FAINT, Align::Left);
         }
         let [songs, albums, artists] = self.here.counts;
-        let nav = [(Icon::Note, "All songs", songs), (Icon::Disc, "Albums", albums), (Icon::Person, "Artists", artists), (Icon::List, "Playlists", self.lists.len())].into_iter().zip(l.nav).enumerate();
+        let nav = [(Icon::Home, "Home", None), (Icon::Note, "All songs", Some(songs)), (Icon::Disc, "Albums", Some(albums)), (Icon::Person, "Artists", Some(artists)), (Icon::List, "Playlists", Some(self.lists.len())), (Icon::Bars, "Listening", None)].into_iter().zip(l.nav).enumerate();
         let nav = nav.map(|(i, ((icon, name, n), r))| (Hit::Nav(i as u8), r, icon, name, n));
         let ipods = self.ipods.iter().zip(&l.ipods).enumerate();
-        let ipods = ipods.map(|(i, ((d, _), r))| (Hit::Ipod(i as u8), *r, Icon::Ipod, d.name.as_str(), if d.songs.is_empty() { d.files.len() } else { d.songs.len() }));
+        let ipods = ipods.map(|(i, ((d, _), r))| (Hit::Ipod(i as u8), *r, Icon::Ipod, d.name.as_str(), Some(if d.songs.is_empty() { d.files.len() } else { d.songs.len() })));
         let at = match chosen {
             Hit::Ipod(i) => l.ipods.get(i as usize),
             Hit::Nav(i) => l.nav.get(i as usize),
@@ -2021,7 +2195,9 @@ impl Ui {
             c.round(tile, 5.0 * s, ACCENT);
             c.icon(icon, tile, 12.0 * s, rgb(255, 255, 255));
             c.text(font, name, Rect::new(r.x + 40.0 * s, r.y, r.w - 90.0 * s, r.h), TEXT, Align::Left);
-            c.text(self.font(12.5, Weight::Regular), &songs.to_string(), Rect::new(r.right() - 60.0 * s, r.y, 50.0 * s, r.h), FAINT, Align::Right);
+            if let Some(n) = songs {
+                c.text(self.font(12.5, Weight::Regular), &n.to_string(), Rect::new(r.right() - 60.0 * s, r.y, 50.0 * s, r.h), FAINT, Align::Right);
+            }
         }
         self.make_pictures();
         if let Some(r) = l.cover {
@@ -2106,6 +2282,7 @@ mod tests {
         match &ui.rows {
             Rows::Songs(s) => s.iter().map(|t| t.title.as_str()).collect(),
             Rows::Groups(g) => g.iter().map(|g| g.name.as_str()).collect(),
+            _ => vec![],
         }
     }
 
@@ -2358,6 +2535,70 @@ mod tests {
         assert_eq!(&ui.view, &View::Albums);
         assert!(acts.is_empty());
         assert_eq!([bytes(0), bytes(999_000_000), bytes(3_999_000_000), bytes(159_800_000_000)], ["0 MB", "999 MB", "4.0 GB", "160 GB"]);
+    }
+
+    #[test]
+    fn stars_and_plays() {
+        let mut ui = ui();
+        let given = |ui: &mut Ui, i: usize, plays: u32, stars: u8| {
+            let mut t = Track::clone(&ui.here.tracks[i]);
+            (t.plays, t.stars) = (plays, stars);
+            let (path, t) = (t.path.clone(), Arc::new(t));
+            ui.renew(&HashMap::from([(path.as_path(), &t)]));
+            assert!(Arc::ptr_eq(&ui.here.tracks[i], &t));
+        };
+        given(&mut ui, 1, 3, 4);
+        given(&mut ui, 3, 7, 0);
+        given(&mut ui, 0, 3, 5);
+        let click = |ui: &mut Ui, p: (f32, f32), double: bool| {
+            let mut acts = vec![];
+            ui.mouse_moved(p, &mut acts);
+            ui.mouse_down(p, double, &mut acts);
+            ui.mouse_up(p, &mut acts);
+            acts
+        };
+        // The most first, then the least; those that are equal by the artist.
+        let l = ui.places();
+        click(&mut ui, middle(l.columns[5]), false);
+        assert_eq!((ui.sort, &titles(&ui)[..4]), ((5, true), &["Rain", "Őszi séta", "neon", "Zöld"][..]));
+        click(&mut ui, middle(l.columns[5]), false);
+        assert_eq!((ui.sort, titles(&ui)[64], titles(&ui)[0]), ((5, false), "Rain", "Zöld"));
+        click(&mut ui, middle(l.columns[4]), false);
+        assert_eq!((ui.sort, &titles(&ui)[..3]), ((4, true), &["Őszi séta", "neon", "Zöld"][..]));
+        // Another number: it stands elsewhere at once.
+        given(&mut ui, 3, 7, 5);
+        assert_eq!(&titles(&ui)[..3], ["Őszi séta", "Rain", "neon"]);
+        // A click on a star gives so many, on the same one none; a double click is one, and doesn't play.
+        let star = |i: usize, n: f32| (l.columns[4].x + STAR * (n - 0.5), row(&ui, i).1);
+        let (fourth, second) = (star(2, 4.0), star(2, 2.0));
+        assert!(matches!(&click(&mut ui, second, false)[..], [Act::Rate(t, 2)] if t.title == "neon"));
+        assert_eq!(ui.over_star, Some((2, 2)));
+        assert!(click(&mut ui, second, true).is_empty());
+        assert!(matches!(&click(&mut ui, fourth, false)[..], [Act::Rate(t, 0)] if t.title == "neon"));
+        assert!(ui.selected != Some(2) && ui.star_at((l.columns[4].x + STAR * 5.0 + 1.0, fourth.1)).is_none());
+        // Where the list is narrow there is no room for them, and nothing to click.
+        for (w, stars, plays) in [(860.0, false, false), (900.0, true, false), (1000.0, true, true)] {
+            ui.size.0 = w;
+            let l = ui.places();
+            assert_eq!((l.columns[4].w > 0.0, l.columns[5].w > 0.0), (stars, plays), "{w}: {}", l.captions.w);
+            assert!(l.columns[3].right() <= l.captions.right() && l.columns[2].w > 80.0 && l.columns[2].right() <= l.columns[4].x);
+        }
+
+        // On an iPod they are written to it; until that is done it looks as if it were.
+        ui.size.0 = 1180.0;
+        ui.set_ipods(vec![Arc::new(sample(Path::new("X:/"), 6))]);
+        ui.show_ipod(0);
+        ui.sort = (0, false);
+        ui.refill(false);
+        let l = ui.places();
+        let third = (l.columns[4].x + STAR * 2.5, row(&ui, 1).1);
+        let acts = click(&mut ui, third, false);
+        let [Act::Change(Some(_), change @ Change::Edit(songs, Edit { stars: Some(3), .. }))] = &acts[..] else { panic!("{}", acts.len()) };
+        assert_eq!(songs[0].title, "p1");
+        let song = songs[0].clone();
+        ui.begin(Path::new("X:/"), change);
+        assert_eq!((ui.stars_of(&song), song.stars), (3, 0));
+        assert!(matches!(&click(&mut ui, third, false)[..], [Act::Change(_, Change::Edit(_, Edit { stars: Some(0), .. }))]));
     }
 
     #[test]
