@@ -1,5 +1,5 @@
 [workspace]
-members = ["core"]
+members = ["core", "player"]
 resolver = "2"
 
 [workspace.package]
@@ -12,3 +12,11 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# For trying things out: the same optimised code without the slow last step.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false

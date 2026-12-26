@@ -1,0 +1,386 @@
+//! The player with an output that is a list: what would be heard, sample by sample. Nothing sounds.
+
+use crate::feed::Feed;
+use crate::output::{Output, Running};
+use crate::{Event, Player, Song};
+use std::f64::consts::TAU;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+type Lost = Box<dyn Fn(String) + Send>;
+
+/// The pretend sound card. A rate of 0: there is none.
+#[derive(Default)]
+struct Card {
+    rate: AtomicU32,
+    looked: AtomicUsize,
+    opened: AtomicUsize,
+    closed: AtomicUsize,
+    lost: Mutex<Option<Lost>>,
+}
+
+struct Fake(Arc<Card>);
+struct Open(Arc<Card>);
+impl Running for Open {}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.closed.fetch_add(1, SeqCst);
+    }
+}
+
+impl Output for Fake {
+    fn find(&mut self) -> Result<u32, String> {
+        self.0.looked.fetch_add(1, SeqCst);
+        match self.0.rate.load(SeqCst) {
+            0 => Err("no device".into()),
+            rate => Ok(rate),
+        }
+    }
+
+    fn open(&mut self, _: Arc<Mutex<Feed>>, lost: Lost) -> Result<Box<dyn Running>, String> {
+        self.find()?;
+        *self.0.lost.lock().unwrap() = Some(lost);
+        self.0.opened.fetch_add(1, SeqCst);
+        Ok(Box::new(Open(self.0.clone())))
+    }
+}
+
+struct Bench {
+    player: Player,
+    feed: Arc<Mutex<Feed>>,
+    card: Arc<Card>,
+    events: Arc<Mutex<Vec<Event>>>,
+    folder: PathBuf,
+    heard: Vec<f32>,
+}
+
+/// The tone all test songs are cut from, at a time in seconds.
+fn tone(at: f64) -> f32 {
+    ((at * 441.7 * TAU).sin() * 0.5) as f32
+}
+
+impl Bench {
+    fn new(name: &str, rate: u32) -> Bench {
+        let folder = std::env::temp_dir().join(format!("mixtape-player-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let card = Arc::new(Card::default());
+        card.rate.store(rate, SeqCst);
+        let events = Arc::new(Mutex::new(vec![]));
+        let told = events.clone();
+        let (player, feed) = Player::build(Fake(card.clone()), move |e| told.lock().unwrap().push(e));
+        Bench { player, feed, card, events, folder, heard: vec![] }
+    }
+
+    /// A song: the tone from one second to another.
+    fn song(&self, id: u64, rate: u32, from: f64, to: f64) -> Song {
+        let path = self.folder.join(format!("{id}.wav"));
+        let samples: Vec<f32> = ((from * rate as f64) as u64..(to * rate as f64) as u64).map(|i| tone(i as f64 / rate as f64)).collect();
+        let mut b = b"RIFF\0\0\0\0WAVEfmt \x12\0\0\0\x03\0\x02\0".to_vec();
+        b.extend(rate.to_le_bytes());
+        b.extend((rate * 8).to_le_bytes());
+        b.extend([8, 0, 32, 0, 0, 0]);
+        b.extend(b"data");
+        b.extend((samples.len() as u32 * 8).to_le_bytes());
+        samples.iter().for_each(|s| (0..2).for_each(|_| b.extend(s.to_le_bytes())));
+        let size = b.len() as u32 - 8;
+        b[4..8].copy_from_slice(&size.to_le_bytes());
+        std::fs::write(&path, b).unwrap();
+        Song { id, path }
+    }
+
+    fn broken(&self, id: u64) -> Song {
+        let path = self.folder.join(format!("{id}.wav"));
+        std::fs::write(&path, [7; 5000]).unwrap();
+        Song { id, path }
+    }
+
+    fn until(&self, what: &str, done: impl Fn(&Bench) -> bool) {
+        let start = Instant::now();
+        while !done(self) {
+            assert!(start.elapsed() < Duration::from_secs(5), "{what}: never, after {:?}", self.events());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn events(&self) -> Vec<Event> {
+        self.events.lock().unwrap().clone()
+    }
+
+    fn started(&self, id: u64) -> bool {
+        self.events().contains(&Event::Started(id))
+    }
+
+    fn output_open(&self) -> bool {
+        self.card.opened.load(SeqCst) > self.card.closed.load(SeqCst)
+    }
+
+    /// Start a song, tell what follows, and wait until it can be heard.
+    fn play(&self, song: &Song, at: f64, next: Option<&Song>) {
+        self.player.start(song.clone(), at, true);
+        self.player.set_next(next.cloned());
+        self.until("the output opens", |b| b.output_open() && b.feed.lock().unwrap().holds() + b.waiting() > 0);
+        self.settle();
+    }
+
+    fn waiting(&self) -> usize {
+        self.player.controls.waiting().unwrap_or(0)
+    }
+
+    /// Until the player has done all it was told.
+    fn settle(&self) {
+        std::thread::sleep(Duration::from_millis(60));
+    }
+
+    /// The sound card takes this many seconds, as fast as the player can deliver them.
+    fn listen(&mut self, seconds: f64) {
+        let rate = self.card.rate.load(SeqCst);
+        let mut frames = (seconds * rate as f64).round() as usize;
+        let mut patience = Instant::now();
+        while frames > 0 {
+            let n = frames.min(441);
+            let mut feed = self.feed.lock().unwrap();
+            if feed.holds() + self.waiting() < n && patience.elapsed() < Duration::from_millis(250) {
+                drop(feed);
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            let mut out = vec![0.0; n * 2];
+            feed.fill(&mut out, 2, rate);
+            self.heard.extend(out.iter().step_by(2));
+            frames -= n;
+            patience = Instant::now();
+        }
+    }
+
+    /// The part heard from one second to another is the tone from `at` on: how far below it all else is, in dB.
+    fn error_db(&self, from: f64, to: f64, at: f64) -> f64 {
+        let rate = self.card.rate.load(SeqCst) as f64;
+        let (mut wrong, mut right) = (0.0, 0.0);
+        for (i, heard) in self.heard[(from * rate) as usize..(to * rate) as usize].iter().enumerate() {
+            let want = tone(at + i as f64 / rate) as f64;
+            wrong += (*heard as f64 - want).powi(2);
+            right += want * want;
+        }
+        10.0 * (wrong / right).log10()
+    }
+
+    /// The biggest step from one sample to the next: a click is a big one.
+    fn biggest_step(&self) -> f32 {
+        self.heard.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// The steepest the tone itself gets at 44.1 kHz, and a little.
+const NO_CLICK: f32 = 0.5 * (441.7 * TAU / 44100.0) as f32 * 1.1;
+
+#[test]
+fn one_song_goes_into_the_next_without_a_gap() {
+    for (name, rate) in [("gapless-48", 48000), ("gapless-44", 44100)] {
+        let mut b = Bench::new(name, rate);
+        let (one, two, three) = (b.song(1, 44100, 0.0, 1.3), b.song(2, 44100, 1.3, 1.9), b.song(3, 44100, 1.9, 4.0));
+        b.play(&one, 0.0, Some(&two));
+        b.listen(1.4);
+        b.until("the second song", |b| b.started(2));
+        b.player.set_next(Some(three));
+        b.settle();
+        b.listen(2.0);
+        let db = b.error_db(0.05, 3.4, 0.05);
+        assert!(db < -80.0, "at {rate}: {db:.1} dB");
+        b.until("the third song", |b| b.started(3));
+        assert_eq!(b.events(), [Event::Started(1), Event::Started(2), Event::Started(3)]);
+        assert!((b.player.position().at - 1.5).abs() < 0.001 && b.player.position().id == Some(3), "{:?}", b.player.position());
+    }
+}
+
+#[test]
+fn another_rate_follows_without_a_gap_too() {
+    let mut b = Bench::new("rates", 48000);
+    let (one, two) = (b.song(1, 44100, 0.0, 1.0), b.song(2, 96000, 1.0, 3.0));
+    b.play(&one, 0.0, Some(&two));
+    b.listen(2.5);
+    assert!(b.error_db(0.05, 0.99, 0.05) < -80.0 && b.error_db(1.01, 2.5, 1.01) < -80.0);
+    assert!(b.error_db(0.99, 1.01, 0.99) < -25.0 && b.biggest_step() < NO_CLICK * 1.3, "{} {}", b.error_db(0.99, 1.01, 0.99), b.biggest_step());
+}
+
+#[test]
+fn a_jump_lands_on_the_sample_and_does_not_click() {
+    let mut b = Bench::new("seek", 48000);
+    let (one, two) = (b.song(1, 44100, 0.0, 10.0), b.song(2, 44100, 10.0, 12.0));
+    b.play(&one, 0.0, Some(&two));
+    b.listen(0.5);
+    b.player.seek(8.5);
+    b.settle();
+    let from = b.heard.len() as f64 / 48000.0;
+    b.listen(2.5);
+    // 5 ms of the old place fade out first.
+    let db = b.error_db(from + 0.05, from + 2.4, 8.5 + 0.045);
+    let near = (-3..=3).map(|n| b.error_db(from + 0.05, from + 2.4, 8.545 + n as f64 / 48000.0)).fold(db, f64::min);
+    assert!(near < -75.0, "{near:.1} dB");
+    assert!(b.biggest_step() < NO_CLICK, "{}", b.biggest_step());
+    b.until("the next song, after the jump", |b| b.started(2));
+    assert_eq!(b.events(), [Event::Started(1), Event::Started(2)]);
+}
+
+#[test]
+fn pause_keeps_the_place_and_gives_the_output_back() {
+    let mut b = Bench::new("pause", 48000);
+    let one = b.song(1, 48000, 0.0, 5.0);
+    b.play(&one, 0.0, None);
+    b.listen(1.0);
+    b.player.set_playing(false);
+    b.settle();
+    b.listen(0.3);
+    let at = b.player.position();
+    assert!(!at.playing && (1.0..1.013).contains(&at.at), "{at:?}");
+    assert!(b.heard[(1.05 * 48000.0) as usize..].iter().all(|s| *s == 0.0));
+    b.until("the output is given back", |b| !b.output_open());
+    b.player.set_playing(true);
+    b.until("the output is open again", |b| b.output_open());
+    b.settle();
+    b.listen(1.0);
+    assert!((b.player.position().at - at.at - 1.0).abs() < 0.001);
+    assert!(b.error_db(1.35, 2.2, at.at + 0.05) < -60.0 && b.biggest_step() < NO_CLICK);
+}
+
+#[test]
+fn a_lost_output_is_opened_again_in_the_same_place() {
+    for (name, after) in [("lost-same", 48000), ("lost-other", 44100)] {
+        let mut b = Bench::new(name, 48000);
+        let (one, two) = (b.song(1, 44100, 0.0, 3.0), b.song(2, 44100, 3.0, 5.0));
+        b.play(&one, 0.0, Some(&two));
+        b.listen(1.0);
+        b.card.rate.store(after, SeqCst);
+        let lost = b.card.lost.lock().unwrap().take().unwrap();
+        lost("unplugged".into());
+        b.until("another output", |b| b.card.opened.load(SeqCst) == 2 && b.output_open());
+        lost("the old one says it again".into());
+        b.settle();
+        b.heard.clear();
+        b.listen(3.0);
+        let near = (-60..=60).map(|n| b.error_db(0.05, 2.9, 1.05 + n as f64 / after as f64 / 2.0)).fold(0.0, f64::min);
+        assert!(near < -50.0, "{name}: {near:.1} dB");
+        b.until("the next song", |b| b.started(2));
+        assert_eq!(b.events(), [Event::Started(1), Event::OutputLost("unplugged".into()), Event::Started(2)]);
+        assert_eq!(b.card.opened.load(SeqCst), 2, "{name}: the old output's word counted");
+    }
+}
+
+#[test]
+fn an_output_that_stands_still_is_opened_again() {
+    let mut b = Bench::new("hangs", 48000);
+    let one = b.song(1, 48000, 0.0, 5.0);
+    b.play(&one, 0.0, None);
+    b.listen(0.5);
+    b.until("a new output", |b| b.card.opened.load(SeqCst) == 2);
+    b.listen(0.5);
+    assert!((b.player.position().at - 1.0).abs() < 0.001 && b.player.position().playing);
+}
+
+#[test]
+fn no_output_for_long_means_paused_and_play_tries_again() {
+    let mut b = Bench::new("none", 48000);
+    let one = b.song(1, 48000, 0.0, 5.0);
+    b.play(&one, 0.0, None);
+    b.listen(1.0);
+    b.card.rate.store(0, SeqCst);
+    b.card.lost.lock().unwrap().take().unwrap()("unplugged".into());
+    b.until("it gives up", |b| b.events().contains(&Event::NoOutput("no device".into())));
+    assert!(!b.player.position().playing && (b.player.position().at - 1.0).abs() < 0.001);
+    b.card.rate.store(48000, SeqCst);
+    b.player.set_playing(true);
+    b.until("it plays again", |b| b.output_open());
+    b.listen(1.0);
+    assert!((b.player.position().at - 2.0).abs() < 0.001);
+}
+
+#[test]
+fn a_short_absence_is_bridged() {
+    let mut b = Bench::new("absence", 48000);
+    let one = b.song(1, 48000, 0.0, 5.0);
+    b.play(&one, 0.0, None);
+    b.listen(1.0);
+    b.card.rate.store(0, SeqCst);
+    let looked = b.card.looked.load(SeqCst);
+    b.card.lost.lock().unwrap().take().unwrap()("unplugged".into());
+    b.until("a few tries", |b| b.card.looked.load(SeqCst) > looked + 2);
+    b.card.rate.store(48000, SeqCst);
+    b.until("it is back", |b| b.events().contains(&Event::OutputBack));
+    b.listen(1.0);
+    assert!(b.player.position().playing && (b.player.position().at - 2.0).abs() < 0.001);
+}
+
+#[test]
+fn what_follows_can_change_until_it_begins() {
+    let mut b = Bench::new("change", 48000);
+    let (one, two, three) = (b.song(1, 48000, 0.0, 1.0), b.song(2, 48000, 5.0, 7.0), b.song(3, 48000, 1.0, 3.0));
+    b.play(&one, 0.0, Some(&two)); // so short that the second is in the ring at once
+    b.listen(0.5);
+    b.player.set_next(Some(three));
+    b.settle();
+    b.listen(1.5);
+    b.until("the third", |b| b.started(3));
+    assert_eq!(b.events(), [Event::Started(1), Event::Started(3)]);
+    let near = (-300..=300).map(|n| b.error_db(0.6, 1.9, 0.6 + n as f64 / 48000.0)).fold(0.0, f64::min);
+    assert!(near < -50.0 && b.biggest_step() < NO_CLICK, "{near:.1} dB, {}", b.biggest_step());
+}
+
+#[test]
+fn damaged_files_are_told_and_another_can_follow() {
+    let mut b = Bench::new("damaged", 48000);
+    let (one, two) = (b.song(1, 48000, 0.0, 1.0), b.song(2, 48000, 1.0, 3.0));
+    let failed = |id| move |b: &Bench| b.events().iter().any(|e| matches!(e, Event::Failed { id: i, .. } if *i == id));
+    b.player.start(b.broken(8), 0.0, true);
+    b.until("the damaged one is told", failed(8));
+    b.player.start(Song { id: 7, path: b.folder.join("not there.mp3") }, 0.0, true);
+    b.until("the missing one is told", failed(7));
+    assert!(!b.player.position().playing);
+    b.play(&one, 0.0, Some(&b.broken(9)));
+    b.until("the damaged next one is told", failed(9));
+    b.player.set_next(Some(two));
+    b.settle();
+    b.listen(2.0);
+    assert!(b.error_db(0.05, 2.0, 0.05) < -80.0);
+}
+
+#[test]
+fn the_end_is_told_once_and_play_begins_again() {
+    let mut b = Bench::new("end", 44100);
+    let one = b.song(1, 44100, 0.0, 0.7);
+    b.play(&one, 0.0, None);
+    b.listen(0.8);
+    b.until("the end", |b| b.events().contains(&Event::Ended));
+    assert!(!b.player.position().playing);
+    b.player.set_playing(true);
+    b.settle();
+    b.heard.clear();
+    b.listen(0.5);
+    assert!(b.error_db(0.05, 0.5, 0.05) < -40.0 && (b.player.position().at - 0.5).abs() < 0.01, "{:?}", b.player.position());
+    b.listen(0.3);
+    b.until("the end again", |b| b.events().iter().filter(|e| **e == Event::Ended).count() == 2);
+}
+
+#[test]
+fn it_can_wait_paused_and_is_quieter_when_told() {
+    let mut b = Bench::new("wait", 48000);
+    let one = b.song(1, 48000, 0.0, 5.0);
+    b.player.set_volume(0.25);
+    b.player.start(one, 2.0, false);
+    b.until("it is there", |b| b.started(1));
+    b.settle();
+    assert!(!b.output_open() && b.player.position().at == 2.0 && b.player.position().seconds == Some(5.0));
+    b.player.set_playing(true);
+    b.until("it plays", |b| b.output_open());
+    b.settle();
+    b.listen(1.0);
+    let loudest = b.heard.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!((loudest - 0.125).abs() < 0.001, "{loudest}");
+}

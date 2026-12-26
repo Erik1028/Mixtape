@@ -1,0 +1,153 @@
+//! A song's file as stereo samples.
+
+use std::fs::File;
+use std::io::ErrorKind;
+use std::path::Path;
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::errors::Error;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::{Time, TimeBase};
+
+/// What can be played, by the ending of the file.
+pub const ENDINGS: [&str; 12] = ["mp3", "flac", "m4a", "m4b", "mp4", "aac", "alac", "wav", "aif", "aiff", "ogg", "oga"];
+
+/// Damaged parts in a row before the rest of a file is given up.
+const DAMAGED: usize = 200;
+
+pub struct Source {
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn AudioDecoder>,
+    track: u32,
+    time_base: Option<TimeBase>,
+    pub rate: u32,
+    /// As the file says it, if it does.
+    pub seconds: Option<f64>,
+    /// Decoded while opening.
+    first: Vec<[f32; 2]>,
+    /// Frames to leave out: a file can only be entered at certain places, maybe a little early.
+    skip: usize,
+    samples: Vec<f32>,
+}
+
+impl Source {
+    /// Open a song `at` seconds into it. It is certain then that it can be decoded.
+    pub fn open(path: &Path, at: f64) -> Result<Source, String> {
+        let file = File::open(path).map_err(|e| e.to_string())?;
+        let stream = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut hint = Hint::new();
+        if let Some(ending) = path.extension().and_then(|e| e.to_str()) {
+            hint.with_extension(ending);
+        }
+        let probe = symphonia::default::get_probe();
+        let format = probe.probe(&hint, stream, FormatOptions::default(), MetadataOptions::default()).map_err(|e| e.to_string())?;
+        let track = format.default_track(TrackType::Audio).ok_or("there is no sound in this file")?;
+        let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("this kind of sound is not known")?;
+        let decoder = symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).map_err(|e| e.to_string())?;
+        let length = track.time_base.zip(track.duration).and_then(|(base, d)| base.calc_duration(d));
+        let by_frames = track.num_frames.zip(params.sample_rate).map(|(n, rate)| n as f64 / rate as f64);
+        let mut source = Source {
+            seconds: length.map(|t| t.as_secs_f64()).or(by_frames).filter(|s| *s > 0.0),
+            track: track.id,
+            time_base: track.time_base,
+            rate: params.sample_rate.unwrap_or(0),
+            format,
+            decoder,
+            first: vec![],
+            skip: 0,
+            samples: vec![],
+        };
+        if at > 0.0 {
+            source.seek(at)?;
+        }
+        let mut first = vec![];
+        while first.is_empty() && source.read(&mut first)? {}
+        if first.is_empty() && at <= 0.0 {
+            return Err("there is no sound in this file".into());
+        }
+        source.first = first;
+        Ok(source)
+    }
+
+    fn seek(&mut self, at: f64) -> Result<(), String> {
+        let time = Time::try_from_secs_f64(at).ok_or("not a time")?;
+        match self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) }) {
+            Ok(there) => {
+                self.decoder.reset();
+                let early = there.required_ts.get().saturating_sub(there.actual_ts.get()).max(0) as f64;
+                let seconds = self.time_base.map_or(0.0, |b| early * b.numer.get() as f64 / b.denom.get() as f64);
+                self.skip = (seconds * self.rate as f64).round() as usize;
+                Ok(())
+            }
+            // Past the end: nothing more to play, which is no fault of the file.
+            Err(Error::SeekError(_)) if self.seconds.is_some_and(|s| at >= s - 0.5) => {
+                self.skip = usize::MAX;
+                Ok(())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Append the next part of the song. False once there is none.
+    pub fn read(&mut self, out: &mut Vec<[f32; 2]>) -> Result<bool, String> {
+        if !self.first.is_empty() {
+            out.append(&mut self.first);
+            return Ok(true);
+        }
+        let mut damaged = 0;
+        loop {
+            let packet = match self.format.next_packet() {
+                Ok(Some(packet)) if packet.track_id == self.track => packet,
+                Ok(Some(_)) => continue,
+                Ok(None) | Err(Error::ResetRequired) => return Ok(false),
+                Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => return Ok(false), // cut short
+                Err(Error::DecodeError(_)) if damaged < DAMAGED => {
+                    damaged += 1;
+                    continue;
+                }
+                Err(e) => return Err(e.to_string()),
+            };
+            let sound = match self.decoder.decode(&packet) {
+                Ok(sound) => sound,
+                Err(Error::DecodeError(_)) if damaged < DAMAGED => {
+                    damaged += 1;
+                    continue;
+                }
+                Err(e) => return Err(e.to_string()),
+            };
+            self.rate = sound.spec().rate();
+            let channels = sound.spec().channels().count();
+            self.samples.resize(sound.samples_interleaved(), 0.0);
+            sound.copy_to_slice_interleaved(&mut self.samples);
+            let frames = self.samples.len() / channels.max(1);
+            let skip = self.skip.min(frames);
+            if self.skip != usize::MAX {
+                self.skip -= skip;
+            }
+            if skip < frames {
+                stereo(&self.samples[skip * channels..], channels, out);
+                return Ok(true);
+            }
+        }
+    }
+}
+
+/// Any number of channels as two. In surround sound the centre and the back go into both, all turned down so that
+/// nothing can get too loud.
+fn stereo(samples: &[f32], channels: usize, out: &mut Vec<[f32; 2]>) {
+    const HALF: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    match channels {
+        0 => {}
+        1 => out.extend(samples.iter().map(|s| [*s, *s])),
+        2 => out.extend(samples.as_chunks::<2>().0),
+        n => out.extend(samples.chunks_exact(n).map(|f| {
+            let at = |i: usize| f.get(i).copied().unwrap_or(0.0) * HALF;
+            // Left, right, centre, bass, then the back; with four or fewer there is no bass, with four no centre.
+            let (centre, back) = if n == 4 { (0.0, 2) } else { (at(2), 4) };
+            let quiet = 1.0 / (1.0 + if n == 4 { 1.0 } else { 2.0 } * HALF);
+            [(f[0] + centre + at(back)) * quiet, (f[1] + centre + at(back + 1)) * quiet]
+        })),
+    }
+}
