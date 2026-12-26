@@ -204,6 +204,15 @@ impl Ui {
                 self.hover = self.hit(self.mouse);
             }
         }
+        // Another song has other names, elsewhere on its card.
+        let link = [Hit::ToArtist, Hit::ToAlbum, Hit::Time].iter().position(|h| *h == self.hover);
+        if self.held == Hit::None && link.is_some_and(|i| !self.links[i].has(self.mouse)) {
+            self.hover = self.hit(self.mouse);
+            dirty = Dirty::All;
+        }
+        if self.ask_files() {
+            dirty = Dirty::All;
+        }
         if self.is_carrying() {
             again.push(FRAME);
             if self.scroll_along(passed) {

@@ -179,7 +179,9 @@ impl Ui {
         menu.add(Pick::AddFolder, "Add a folder…", true);
         menu.group(|m| {
             for (i, folder) in self.folders.iter().enumerate() {
-                m.add(Pick::LeaveOut(i), format!("Leave out “{}”", Ui::folder_name(folder)), true);
+                let name = Ui::folder_name(folder);
+                let same = self.folders.iter().filter(|f| Ui::folder_name(f).eq_ignore_ascii_case(&name)).count() > 1;
+                m.add(Pick::LeaveOut(i), format!("Leave out “{}”", if same { folder.display().to_string() } else { name }), true);
             }
         });
         self.menu = Some(menu);

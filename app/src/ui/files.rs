@@ -7,7 +7,7 @@ use crate::library::{is_in, is_music};
 impl Ui {
     /// They are held over the window, or not any more.
     pub fn hold_files(&mut self, over: bool) {
-        self.files_over = over && !self.is_asking() && !self.mini;
+        self.files_over = over && self.dialog.is_none() && self.question.is_none() && !self.mini;
         if self.files_over {
             self.let_go();
             (self.menu, self.flyout) = (None, None);
@@ -20,9 +20,10 @@ impl Ui {
         if self.mini {
             return self.say("The big window takes files".into());
         }
-        if self.is_asking() {
-            return;
+        if self.dialog.is_some() || self.question.is_some() {
+            return self.say("There is a question to answer first".into());
         }
+        self.prefs = None;
         let nothing = "There is no music in it that can be played";
         if let Some(i) = self.on {
             let ipod = self.ipods[i].0.clone();
@@ -54,17 +55,28 @@ impl Ui {
         self.ask_folders(folders);
     }
 
-    /// The songs that were dropped on an iPod's page have been read.
-    pub fn ask_for_files(&mut self, root: &Path, songs: Vec<Arc<Track>>) {
+    /// The songs that were dropped on an iPod's page have been read. It is asked as soon as nothing else is open.
+    pub fn ask_for_files(&mut self, root: PathBuf, songs: Vec<Arc<Track>>) {
+        self.files_read.push((root, songs));
+        self.ask_files();
+    }
+
+    /// True if there was something to ask.
+    pub(super) fn ask_files(&mut self) -> bool {
+        if self.files_read.is_empty() || self.is_asking() || self.mini || self.menu.is_some() || self.files_over {
+            return false;
+        }
+        let (root, songs) = self.files_read.remove(0);
         self.message = None;
         if !self.ipods.iter().any(|(i, _)| i.root == root) {
             self.say("The iPod isn't there any more".into());
         } else if songs.is_empty() {
             self.say("There is no music in it that can be played".into());
-        } else if !self.is_asking() && !self.mini {
-            self.chosen = root.into();
+        } else {
+            self.chosen = root;
             self.ask_for(songs, None);
         }
+        true
     }
 
     pub(super) fn paint_files(&self, c: &mut Canvas) {

@@ -802,7 +802,7 @@ impl App {
             Act::LeaveOut(folder) => {
                 self.settings.folders.retain(|f| *f != folder);
                 self.ui.folders = self.settings.folders.clone();
-                self.ui.say(format!("“{}” is left out; its files stay where they are", Ui::folder_name(&folder)));
+                self.ui.say(format!("“{}” is left out; its files stay where they are", folder.display()));
                 self.save();
                 self.scan();
             }
@@ -1273,7 +1273,7 @@ impl ApplicationHandler<Msg> for App {
                 self.dirty = Dirty::All;
             }
             Msg::Dropped(root, songs) => {
-                self.ui.ask_for_files(&root, songs);
+                self.ui.ask_for_files(root, songs);
                 self.dirty = Dirty::All;
             }
             Msg::Converter(file) => {

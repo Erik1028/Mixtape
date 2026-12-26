@@ -481,6 +481,8 @@ pub struct Ui {
     carry: Option<Carry>,
     /// Files of another program are held over the window.
     files_over: bool,
+    /// Songs that were dropped for an iPod, until there is room for the question.
+    files_read: Vec<(PathBuf, Vec<Arc<Track>>)>,
     scroll: f32,
     target: f32,
     pub hover: Hit,
@@ -567,7 +569,7 @@ impl Ui {
         let logo = strip::in_our_color(image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8());
         Ui {
             scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, menu: None, shift: false, control: false, copying: None, changing: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
-            query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), carry: None, files_over: false, scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
+            query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), carry: None, files_over: false, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo, logo_picture: None, scanning: None, folders: vec![], message: None,
         }
     }
@@ -1315,12 +1317,12 @@ impl Ui {
 
     /// Something lies over the window that may reach over the strip, too: then that can't be painted alone.
     pub fn is_covered(&self) -> bool {
-        self.files_over || self.is_dimmed() || self.is_tipped() || self.motion.moves(Thing::Tip)
+        self.is_dimmed() || self.is_tipped() || self.motion.moves(Thing::Tip)
     }
 
     /// The song's picture may be under something.
     pub fn is_dimmed(&self) -> bool {
-        self.menu.is_some() || self.is_asking()
+        self.files_over || self.menu.is_some() || self.is_asking()
     }
 
     /// Something is open that waits for an answer.

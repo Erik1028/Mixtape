@@ -206,9 +206,12 @@ fn links_on_the_playing_card() {
     ui.show(View::Songs);
     click(&mut ui, album);
     assert!(ui.view == View::Songs && ui.message.as_ref().unwrap().0.contains("“Drive”"));
-    // One without an album.
+    // One without an album: the mouse is on nothing now.
+    assert_eq!(ui.hover, Hit::ToAlbum);
     ui.now.track = Some(Arc::new(Track::named("a", "Somebody", "")));
     paint(&mut ui);
+    ui.step(ui.motion.clock);
+    assert_ne!(ui.hover, Hit::ToAlbum);
     assert!(ui.links[0].w > 0.0 && ui.links[1] == Rect::default());
 }
 
@@ -251,6 +254,10 @@ fn the_music_folders() {
     assert!(matches!(&choose(&mut ui, "Leave out “Zene”")[..], [Act::LeaveOut(f)] if f == Path::new("Z:/Zene")));
     click(&mut ui);
     assert!(matches!(choose(&mut ui, "Add a folder…")[..], [Act::Folder]));
+    // Two of the same name.
+    ui.folders = vec!["D:/Music".into(), "E:/music".into(), "E:/Régi".into()];
+    click(&mut ui);
+    assert_eq!(texts(&ui)[1..], ["Leave out “D:/Music”", "Leave out “E:/music”", "Leave out “Régi”"]);
 }
 
 #[test]

@@ -186,6 +186,9 @@ impl Ui {
             Hit::Look => l.look.unwrap_or_default(),
             hit => strip.buttons.iter().chain(&strip.tools).find(|b| b.0 == hit).map(|b| b.1).unwrap_or_default(),
         };
+        if button.w <= 0.0 {
+            return;
+        }
         let font = self.font(12.5, Weight::Regular);
         let wide = c.text.width(font, text) as f32 + 20.0 * s;
         let x = (button.x + (button.w - wide) / 2.0).clamp(6.0 * s, (self.size.0 - wide - 6.0 * s).max(6.0 * s));

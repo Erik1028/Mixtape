@@ -204,7 +204,10 @@ fn files(folders: &[PathBuf]) -> Vec<(PathBuf, u64, u64)> {
             let Ok(kind) = entry.file_type() else { continue };
             let path = entry.path();
             if kind.is_dir() {
-                open.push(path);
+                // On a whole drive: what was deleted there, and what Windows keeps for itself.
+                if !["$recycle.bin", "system volume information"].contains(&entry.file_name().to_string_lossy().to_lowercase().as_str()) {
+                    open.push(path);
+                }
             } else if is_music(&path) && let Ok(meta) = entry.metadata() {
                 found.push(sized(path, &meta));
             }
@@ -241,9 +244,10 @@ impl Scanner {
 pub fn scan(folders: &[PathBuf], known: &[Arc<Track>], go_on: &(dyn Fn() -> bool + Sync), tell: &dyn Fn(Found)) -> Option<Vec<Arc<Track>>> {
     // A folder that can't be opened now (its drive is not there) keeps the songs it had.
     let away: Vec<&PathBuf> = folders.iter().filter(|f| std::fs::read_dir(f).is_err()).collect();
-    let mut kept: Vec<_> = known.iter().filter(|t| away.iter().any(|f| t.path.starts_with(f))).cloned().collect();
-    kept.extend(read(files(folders), known, go_on, tell)?);
-    Some(kept)
+    let kept: Vec<_> = known.iter().filter(|t| away.iter().any(|f| t.path.starts_with(f))).cloned().collect();
+    let with_kept = |songs: Vec<Arc<Track>>| kept.iter().cloned().chain(songs).collect::<Vec<_>>();
+    let tell = |found| tell(if let Found::Some(songs, of) = found { Found::Some(with_kept(songs), of + kept.len()) } else { found });
+    Some(with_kept(read(files(folders), known, go_on, &tell)?))
 }
 
 /// The songs among these files, and in these folders, wherever they are.
@@ -323,7 +327,8 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("mixtape-library-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("b/c")).unwrap();
-        for name in ["one.mp3", "b/two.FLAC", "b/c/three.ogg", "b/._two.flac", "cover.jpg"] {
+        std::fs::create_dir_all(folder.join("$RECYCLE.BIN/S-1")).unwrap();
+        for name in ["one.mp3", "b/two.FLAC", "b/c/three.ogg", "b/._two.flac", "cover.jpg", "$RECYCLE.BIN/S-1/$R1.mp3"] {
             std::fs::write(folder.join(name), [1, 2, 3]).unwrap();
         }
         let folders = [folder.clone(), folder.join("b")]; // one inside the other: nothing twice

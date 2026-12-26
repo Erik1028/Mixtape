@@ -35,7 +35,7 @@ fn into_the_library() {
     assert_eq!(ui.dialog.as_ref().unwrap().title, "Add the folder “Új”?");
     // Nothing else is taken meanwhile.
     ui.hold_files(true);
-    assert!(!ui.files_over && drop(&mut ui, &[&folder]).is_empty());
+    assert!(!ui.files_over && drop(&mut ui, &[&folder]).is_empty() && said(&ui).contains("question"));
     let mut acts = vec![];
     ui.key(Key::Enter, &mut acts);
     assert!(matches!(&acts[..], [Act::AddFolders(all)] if *all == [PathBuf::from("C:/Új")]) && ui.dialog.is_none());
@@ -58,17 +58,26 @@ fn onto_an_ipod() {
     let song = Path::new("C:/Új/one.mp3");
     assert!(matches!(&drop(&mut ui, &[song])[..], [Act::Read(root, all)] if root == Path::new("X:/") && all.len() == 1));
     let read = |n: usize| (0..n).map(|i| Arc::new(Track::named(&format!("n{i}"), "Other", "New"))).collect::<Vec<_>>();
-    ui.ask_for_files(Path::new("X:/"), vec![]);
+    ui.ask_for_files("X:/".into(), vec![]);
     assert!(said(&ui).contains("no music"));
     // It may have been another page meanwhile: it is this iPod all the same.
     ui.show(View::Songs);
     ui.chosen = "Y:/".into();
-    ui.ask_for_files(Path::new("X:/"), read(3));
+    ui.prefs = Some(0);
+    ui.ask_for_files("X:/".into(), read(3));
+    assert!(ui.question.is_none());
+    // As soon as the settings are closed.
+    ui.key(Key::Escape, &mut vec![]);
+    ui.step(ui.motion.clock);
     assert!(ui.question.as_ref().is_some_and(|q| q.ipod.root == Path::new("X:/") && q.all.order.songs.len() == 3 && q.one.is_none()));
-    ui.ask_for_files(Path::new("X:/"), read(5));
+    // And then the next ones.
+    ui.ask_for_files("X:/".into(), read(5));
     assert_eq!(ui.question.as_ref().unwrap().all.order.songs.len(), 3);
     ui.key(Key::Escape, &mut vec![]);
-    ui.ask_for_files(Path::new("Q:/"), read(3));
+    ui.step(ui.motion.clock);
+    assert_eq!(ui.question.as_ref().unwrap().all.order.songs.len(), 5);
+    ui.key(Key::Escape, &mut vec![]);
+    ui.ask_for_files("Q:/".into(), read(3));
     assert!(ui.question.is_none() && said(&ui).contains("any more"));
     // From an iPod; and to one that can only be read.
     ui.show_ipod(0);
