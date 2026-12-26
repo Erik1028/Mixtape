@@ -125,7 +125,7 @@ impl Queue {
     /// Choose what follows.
     fn prepare(&mut self) -> Do {
         let place = match self.repeat {
-            Repeat::One if self.until <= self.at + 1 && !self.order.get(self.at).is_some_and(|i| self.bad.contains(i)) => Some(self.at),
+            Repeat::One if !(self.at + 1..self.until).any(|p| !self.bad.contains(&self.order[p])) && !self.order.get(self.at).is_some_and(|i| self.bad.contains(i)) => Some(self.at),
             _ => self.good(true, self.repeat != Repeat::Off),
         };
         let song = place.map(|p| (p, self.song(p)));
@@ -188,14 +188,21 @@ impl Queue {
         vec![self.prepare()]
     }
 
-    /// Nothing in this folder can be played any more.
-    pub fn without(&mut self, folder: &Path) -> Vec<Do> {
-        let there: Vec<usize> = (0..self.list.len()).filter(|i| self.list[*i].path.starts_with(folder)).collect();
+    /// These can't be played any more.
+    pub fn without(&mut self, gone: impl Fn(&Track) -> bool) -> Vec<Do> {
+        let there: Vec<usize> = (0..self.list.len()).filter(|i| gone(&self.list[*i])).collect();
         if there.is_empty() {
             return vec![];
         }
         self.bad.extend(there);
         vec![self.prepare()]
+    }
+
+    /// They can be, after all.
+    pub fn with(&mut self, back: impl Fn(&Track) -> bool) -> Vec<Do> {
+        let before = self.bad.len();
+        self.bad.retain(|i| !back(&self.list[*i]));
+        if self.bad.len() == before { vec![] } else { vec![self.prepare()] }
     }
 
     /// The buttons: forward, or back - to the beginning of the song if it has played for a while.
@@ -453,6 +460,12 @@ mod tests {
         f.play(3, 1);
         wish(&mut f, &[100], true);
         assert_eq!(f.rest(4), "1 100 100 100");
+        // Unless they can't be played: then nothing changes.
+        f.play(3, 1);
+        wish(&mut f, &[100, 101], true);
+        let all = f.queue.without(|t| t.title.starts_with("10"));
+        f.does(all);
+        assert_eq!(f.rest(3), "1 1 1");
         // Without a song there is nothing to come after.
         let mut f = Fake::new(false, Repeat::Off, &[]);
         wish(&mut f, &[100], true);
@@ -496,8 +509,8 @@ mod tests {
         far.path = Path::new("X:/Music").join(far.path.file_name().unwrap());
         let all = f.queue.add(vec![Arc::new(far)], true);
         f.does(all);
-        assert!(f.queue.without(Path::new("Y:/")).is_empty());
-        let all = f.queue.without(Path::new("X:/"));
+        assert!(f.queue.without(|t| t.path.starts_with("Y:/")).is_empty());
+        let all = f.queue.without(|t| t.path.starts_with("X:/"));
         f.does(all);
         assert_eq!((f.rest(9).as_str(), f.failed), ("0 1 2", 0));
     }
@@ -519,6 +532,19 @@ mod tests {
         assert_eq!(press(true, 1.0).0, "2");
         assert_eq!(press(true, 1.0).0, "3");
         assert_eq!(press(true, 1.0), ("3".into(), 0));
+    }
+
+    #[test]
+    fn songs_that_are_to_be_deleted_and_are_not() {
+        let mut f = Fake::new(false, Repeat::All, &[]);
+        f.play(4, 0);
+        let all = f.queue.without(|t| ["1", "2"].contains(&t.title.as_str()));
+        f.does(all);
+        assert_eq!(f.rest(4), "0 3 0 3");
+        let all = f.queue.with(|t| t.title == "1");
+        assert_eq!(all.len(), 1);
+        f.does(all);
+        assert_eq!((f.rest(4).as_str(), f.queue.with(|t| t.title == "3").len()), ("0 1 3 0", 0));
     }
 
     #[test]

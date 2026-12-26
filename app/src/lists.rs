@@ -126,7 +126,7 @@ impl Lists {
                 all.remove(i);
                 change::deleted(&which.1)
             }
-            Change::Edit(..) => return Err("Songs on this computer can't be changed here yet".into()),
+            Change::Edit(..) | Change::DeleteSongs(_) => return Err("Songs on this computer can't be changed here yet".into()),
         })
     }
 }

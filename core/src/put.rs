@@ -8,6 +8,7 @@ use crate::read::Library;
 use crate::safe_write::{self, Expected};
 use crate::sign::{self, Scheme};
 use crate::{Error, Result, mac_time};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Write};
@@ -61,13 +62,26 @@ pub struct Writer {
     warnings: usize,
     /// The iPod's own count of plays is in the new database, so its file has to go.
     counted: bool,
+    /// The lists that were made on the iPod itself, and their files. It forgets them when its database changes. They are
+    /// empty if they may belong to another database.
+    on_the_go: Vec<(PathBuf, Vec<u32>)>,
     /// The folders in Music, and how many files are in each.
     folders: Vec<(String, usize)>,
     copied: Vec<PathBuf>,
+    /// The files of songs that were taken out: they go once the list is written.
+    leaving: Vec<PathBuf>,
 }
 
-/// A file that was copied: where the list says it is, and its size.
-pub type Copied = (String, u32);
+/// A song's file on the iPod: where the list says it is, and its size; 0 if it may not be whole.
+pub type Placed = (String, u32);
+
+/// What came of [`Writer::save`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Saved {
+    pub added: usize,
+    /// So many files of songs that were taken out couldn't be deleted.
+    pub left: usize,
+}
 
 impl Writer {
     pub fn open(device: Device) -> Result<Writer> {
@@ -85,7 +99,22 @@ impl Writer {
         }
         // By place in the list: so before anything is added to it.
         let counts = fs::read(counts_file(&device)).ok().and_then(|f| play_counts::parse(&f));
-        let counted = counts.is_some_and(|c| play_counts::fold(&c, &mut database).unwrap_or(false) || c.iter().all(|e| *e == Entry::default()));
+        let counted = counts.as_ref().is_some_and(|c| play_counts::fold(c, &mut database).unwrap_or(false) || c.iter().all(|e| *e == Entry::default()));
+
+        // These are by place, too. Another program may have changed the list since: the count of plays shows that, or else
+        // the time does. (The iPod's own clock may be wrong, so that comes second.)
+        let ids: Vec<_> = database.track_ids().collect();
+        let time = |file: &Path| fs::metadata(file).and_then(|m| m.modified()).ok();
+        let fits = |file: &Path, places: &[u32]| places.iter().all(|p| (*p as usize) < ids.len()) && counts.as_ref().map_or(time(file) >= time(&device.database()), |c| c.len() == ids.len());
+        let mut on_the_go = vec![];
+        for file in fs::read_dir(device.database().with_file_name("")).into_iter().flatten().flatten() {
+            let (name, file) = (file.file_name().to_string_lossy().to_ascii_lowercase(), file.path());
+            if name.starts_with("otgplaylistinfo") && !name.ends_with(".bak") && let Some(places) = fs::read(&file).ok().and_then(|f| play_counts::on_the_go(&f)) {
+                let songs = if fits(&file, &places) { places.into_iter().filter_map(|p| ids[p as usize]).collect() } else { vec![] };
+                on_the_go.push((file, songs));
+            }
+        }
+        on_the_go.sort_by_key(|(file, _)| (file.as_os_str().len(), file.clone())); // …Info, …Info_1, …Info_10
 
         let music = device.root.join("iPod_Control").join("Music");
         let is_ours = |n: &String| n.len() == 3 && n.starts_with(['F', 'f']) && n[1..].bytes().all(|b| b.is_ascii_digit());
@@ -95,16 +124,57 @@ impl Writer {
         if folders.is_empty() {
             folders = (0..20).map(|i| (format!("F{i:02}"), 0)).collect();
         }
-        Ok(Writer { device, database, was, warnings: library.warnings.len(), counted, folders, copied: vec![] })
+        Ok(Writer { device, database, was, warnings: library.warnings.len(), counted, on_the_go, folders, copied: vec![], leaving: vec![] })
     }
 
-    /// The iPod was pulled out once before the list was written, and these were left: nothing names them. Delete them.
-    pub fn clean(&self, left: &[Copied]) -> usize {
-        let Ok(library) = self.library() else { return 0 };
-        let is_listed = |location: &str| library.tracks.iter().any(|t| t.location.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(location)));
-        let ours = |(location, size): &&Copied| location.starts_with(":iPod_Control:Music:") && !is_listed(location) && *size > 0;
-        let files = left.iter().filter(ours).filter_map(|(location, size)| Some((self.device.file(location)?, *size as u64)));
-        files.filter(|(file, size)| fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() == *size) && fs::remove_file(file).is_ok()).count()
+    /// The iPod was pulled out once, and these files may have been left that nothing names: delete them. Those that
+    /// can't be deleted now.
+    pub fn clean(&self, left: Vec<Placed>) -> Vec<Placed> {
+        let Ok(library) = self.library() else { return left };
+        let listed: HashSet<String> = library.tracks.iter().filter_map(|t| t.location.as_deref().map(plain)).collect();
+        let stays = |(location, size): &Placed| {
+            let Some(file) = self.own_file(location).filter(|_| !listed.contains(&plain(location))) else { return false };
+            match fs::metadata(&file) {
+                Ok(m) => m.is_file() && (*size == 0 || m.len() == *size as u64) && !delete(&file),
+                Err(e) => !is_gone(&file, &e),
+            }
+        };
+        left.into_iter().filter(stays).collect()
+    }
+
+    /// A song's file, if it is where only songs are.
+    fn own_file(&self, location: &str) -> Option<PathBuf> {
+        self.device.file(location).filter(|_| plain(location).starts_with("ipod_control:music:"))
+    }
+
+    /// Which iPod it is: this stays the same when its list is written. Two that were restored from one backup have the
+    /// same list, so that isn't enough.
+    pub fn identity(&self) -> String {
+        let list = self.library().ok().and_then(|l| l.playlists.iter().find(|p| p.is_master).map(|p| p.pid)).unwrap_or(0);
+        let own = self.device.guid.as_ref().or(self.device.serial.as_ref());
+        format!("{list:x}{}", own.map(|o| format!("-{o}")).unwrap_or_default())
+    }
+
+    /// Take these songs out of the list and of all playlists; [`Writer::save`] deletes their files. Which files those
+    /// are: when the iPod is pulled out in between, only the caller can know of them, see [`Writer::clean`].
+    pub fn remove(&mut self, ids: &HashSet<u32>) -> Result<Vec<Placed>> {
+        let library = self.library()?;
+        let (go, stay): (Vec<_>, Vec<_>) = library.tracks.iter().partition(|t| ids.contains(&t.id));
+        // If two have the same number, the wrong one would go as well.
+        if go.len() != ids.len() {
+            return Err(Error::Refused("The iPod's song list doesn't tell these songs from others, so nothing was deleted".into()));
+        }
+        self.database.remove_tracks(ids);
+        // Two songs may have the same file.
+        let mut named: HashSet<String> = stay.iter().filter_map(|t| t.location.as_deref().map(plain)).collect();
+        let mut files = vec![];
+        for location in go.iter().filter_map(|t| t.location.as_deref()) {
+            let Some(file) = self.own_file(location).filter(|_| named.insert(plain(location))) else { continue };
+            let Some(there) = fs::metadata(&file).ok().filter(|m| m.is_file()) else { continue }; // nothing to delete
+            files.push((location.to_string(), there.len().min(u32::MAX as u64) as u32));
+            self.leaving.push(file);
+        }
+        Ok(files)
     }
 
     /// What it lists, as it was found.
@@ -117,10 +187,11 @@ impl Writer {
         &mut self.database
     }
 
-    /// Copy a file and list it. `go_on` is asked all the time; once it says no, this ends with "interrupted".
-    pub fn add(&mut self, from: &Path, song: &Song, go_on: &dyn Fn() -> bool) -> Result<Copied> {
+    /// Copy a file and list it: the song's number. `go_on` is asked all the time; once it says no, this ends with
+    /// "interrupted". `begins` hears where the file will be before there is anything in it: see [`Writer::clean`].
+    pub fn add(&mut self, from: &Path, song: &Song, go_on: &dyn Fn() -> bool, begins: &mut dyn FnMut(Placed)) -> Result<u32> {
         let id = self.database.free_track_id().ok_or_else(|| Error::Refused("This iPod's song list has no numbers left".into()))?;
-        let (location, to, size) = self.copy(from, go_on)?;
+        let (location, to, size) = self.copy(from, go_on, begins)?;
         self.copied.push(to);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         self.database.add_track(&NewTrack {
@@ -136,10 +207,10 @@ impl Writer {
             total_discs: Some(song.total_discs).filter(|n| *n > 0),
             ..TrackEdit::default()
         });
-        Ok((location, size))
+        Ok(id)
     }
 
-    fn copy(&mut self, from: &Path, go_on: &dyn Fn() -> bool) -> Result<(String, PathBuf, u32)> {
+    fn copy(&mut self, from: &Path, go_on: &dyn Fn() -> bool, begins: &mut dyn FnMut(Placed)) -> Result<(String, PathBuf, u32)> {
         let mut source = File::open(from)?;
         let size = source.metadata()?.len();
         let small = u32::try_from(size).ok().filter(|n| *n > 0);
@@ -148,16 +219,17 @@ impl Writer {
         let folder = self.folders.iter_mut().min_by_key(|f| f.1).expect("one at least");
         let place = self.device.root.join("iPod_Control").join("Music").join(&folder.0);
         fs::create_dir_all(&place)?;
-        let (name, to, mut file) = loop {
+        let (location, to, mut file) = loop {
             let name = format!("ipcm{:06}.{ending}", random() % 1_000_000);
             let to = place.join(&name);
             // Only a name that is free: nothing is ever written over.
             match File::options().write(true).create_new(true).open(&to) {
-                Ok(file) => break (name, to, file),
+                Ok(file) => break (format!(":iPod_Control:Music:{}:{name}", folder.0), to, file),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e.into()),
             }
         };
+        begins((location.clone(), 0));
         let mut all = || -> Result<()> {
             let mut part = vec![0; 1 << 18];
             loop {
@@ -180,20 +252,22 @@ impl Writer {
             return Err(why);
         }
         folder.1 += 1;
-        Ok((format!(":iPod_Control:Music:{}:{name}", folder.0), to, small))
+        Ok((location, to, small))
     }
 
-    /// Write the list with all that was added and changed. How many songs were added. Nothing is written if it is the
-    /// same as before.
-    pub fn save(mut self) -> Result<usize> {
+    /// Write the list with all that was added and changed. Nothing is written if it is the same as before.
+    pub fn save(mut self) -> Result<Saved> {
         let added = self.copied.len();
         let mut bytes = self.database.to_bytes()?;
         if bytes == self.was {
-            return Ok(0);
+            return Ok(Saved::default());
         }
         let place = self.device.database();
         if fs::read(&place)? != self.was {
             return Err(Error::Refused("Another program has changed the iPod's song list meanwhile, so it was left alone".into()));
+        }
+        if self.keep_on_the_go()? {
+            bytes = self.database.to_bytes()?;
         }
         sign::sign(&mut bytes, self.device.scheme, self.device.guid.as_deref())?;
         let expected = Expected { tracks: self.database.track_count(), masters: Database::parse(&self.was)?.master_count(), warnings: self.warnings };
@@ -207,12 +281,40 @@ impl Writer {
             }
         }
         self.copied.clear();
-        if self.counted {
-            // Or they would be counted again the next time.
-            let file = counts_file(&self.device);
-            let _ = fs::remove_file(&file).or_else(|e| if file.exists() { fs::write(&file, []) } else { Err(e) });
+        // Or they would be counted again the next time.
+        let done = |file: &Path| drop(fs::remove_file(file).or_else(|e| if file.exists() { fs::write(file, []) } else { Err(e) }));
+        // Those that didn't fit the old list must not fit the new one by accident.
+        let aside = |file: &Path| {
+            let mut name = file.as_os_str().to_owned();
+            name.push(".bak");
+            fs::rename(file, name).unwrap_or_else(|_| done(file));
+        };
+        let counts = counts_file(&self.device);
+        if self.counted { done(&counts) } else { aside(&counts) }
+        self.on_the_go.iter().for_each(|(file, _)| aside(file));
+        let left = self.leaving.iter().filter(|f| !delete(f)).count();
+        Ok(Saved { added, left })
+    }
+}
+
+impl Writer {
+    /// They become playlists as any other, as iTunes does it. True if there are any.
+    fn keep_on_the_go(&mut self) -> Result<bool> {
+        let there: HashSet<u32> = self.database.track_ids().flatten().collect();
+        let lists = Library::read(&self.database.to_bytes()?)?.playlists;
+        let mut names: HashSet<String> = lists.iter().map(|p| p.name.clone()).collect();
+        // It was pulled out after the list was written, before their files were put aside: they are there already.
+        let is_there = |songs: &[u32]| lists.iter().any(|p| p.name.starts_with("On-The-Go ") && p.tracks == songs);
+        let mut any = false;
+        for (_, songs) in &self.on_the_go {
+            let songs: Vec<u32> = songs.iter().copied().filter(|id| there.contains(id)).collect();
+            if !songs.is_empty() && !is_there(&songs) {
+                let name = (1..).map(|i| format!("On-The-Go {i}")).find(|n| names.insert(n.clone())).expect("endless");
+                let pid = self.database.create_playlist(&name)?;
+                any |= self.database.set_playlist(pid, &songs);
+            }
         }
-        Ok(added)
+        Ok(any)
     }
 }
 
@@ -227,6 +329,30 @@ pub const AAC: &str = "AAC audio file";
 pub const LOSSLESS: &str = "Apple Lossless audio file";
 pub const WAV: &str = "WAV audio file";
 pub const AIFF: &str = "AIFF audio file";
+
+/// To compare places: an iPod doesn't tell large letters from small ones, nor how many colons are in front.
+fn plain(location: &str) -> String {
+    location.trim_start_matches(':').to_lowercase()
+}
+
+/// It isn't there, but the iPod is: when that is pulled out, all of its files seem to be gone.
+fn is_gone(file: &Path, why: &io::Error) -> bool {
+    why.kind() == io::ErrorKind::NotFound && file.ancestors().any(|f| f.ends_with("iPod_Control") && f.is_dir())
+}
+
+/// True if it isn't there any more.
+fn delete(file: &Path) -> bool {
+    let go = || fs::remove_file(file).map_or_else(|e| is_gone(file, &e), |()| true);
+    go() || {
+        // A file that was read-only where it came from may be so here.
+        if let Ok(mut may) = fs::metadata(file).map(|m| m.permissions()) && may.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)] // FAT knows nothing of users
+            may.set_readonly(false);
+            let _ = fs::set_permissions(file, may);
+        }
+        go()
+    }
+}
 
 fn counts_file(device: &Device) -> PathBuf {
     device.database().with_file_name("Play Counts")

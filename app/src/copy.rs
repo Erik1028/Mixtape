@@ -1,7 +1,9 @@
 //! Copying songs from this computer to an iPod, on threads of its own: what an iPod can't play becomes AAC on the way,
 //! by ffmpeg.
 
+use crate::change;
 use crate::ipod;
+use crate::left::Left;
 use crate::library::Track;
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
@@ -10,7 +12,8 @@ use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey};
 use mixtape_core::Error;
 use mixtape_core::device::Device;
-use mixtape_core::put::{self, Writer, Copied, Song};
+use mixtape_core::put::{self, Song, Writer};
+use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -25,6 +28,32 @@ const KBPS: u64 = 256;
 /// So much stays free on the iPod, for its list and what it writes itself.
 pub const SPARE: u64 = 20_000_000;
 
+/// What is to be on the iPod.
+#[derive(Clone, Debug, Default)]
+pub struct Order {
+    pub songs: Vec<Arc<Track>>,
+    pub lists: Vec<Wanted>,
+}
+
+/// A playlist of this computer that is to be there as well.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wanted {
+    pub name: String,
+    /// The playlist there that becomes this one, and how many songs of it, which are only there, stay in it.
+    pub known: Option<u64>,
+    pub stay: usize,
+    pub songs: Vec<Piece>,
+}
+
+/// One song of it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Piece {
+    /// Copied now, from here.
+    New(PathBuf),
+    /// On the iPod already: how it is listed there.
+    There(Arc<Track>),
+}
+
 pub enum Told {
     /// This one is on its way; so many are done.
     At(usize, String),
@@ -34,6 +63,9 @@ pub enum Told {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outcome {
     pub copied: usize,
+    /// The playlists that are there now; and those that aren't as they should be, because it ended before its time.
+    pub lists: Vec<String>,
+    pub unfinished: Vec<String>,
     /// Those that couldn't be copied, and why.
     pub failed: Vec<(String, String)>,
     pub stopped: bool,
@@ -49,11 +81,11 @@ pub struct Copying {
 
 impl Copying {
     /// `data` is where it is remembered what was copied, until the iPod's list is written.
-    pub fn start(root: PathBuf, songs: Vec<Arc<Track>>, ffmpeg: Option<PathBuf>, data: PathBuf, tell: impl Fn(Told) + Send + 'static) -> Copying {
+    pub fn start(root: PathBuf, order: Order, ffmpeg: Option<PathBuf>, data: PathBuf, tell: impl Fn(Told) + Send + 'static) -> Copying {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let run = move || {
-            let outcome = copy(&root, &songs, ffmpeg.as_deref(), &data, &stopped, &tell);
+            let outcome = copy(&root, &order, ffmpeg.as_deref(), &data, &stopped, &tell);
             tell(Told::Done(outcome));
         };
         Copying { stop, thread: Some(std::thread::Builder::new().name("copying".into()).spawn(run).expect("a thread")) }
@@ -102,18 +134,16 @@ impl Drop for Temp {
     }
 }
 
-fn copy(root: &Path, songs: &[Arc<Track>], ffmpeg: Option<&Path>, data: &Path, stop: &AtomicBool, tell: &dyn Fn(Told)) -> Outcome {
+fn copy(root: &Path, order: &Order, ffmpeg: Option<&Path>, data: &Path, stop: &AtomicBool, tell: &dyn Fn(Told)) -> Outcome {
+    let songs = &order.songs;
     let mut outcome = Outcome::default();
     let mut writer = match open(root) {
         Ok(writer) => writer,
         Err(why) => return Outcome { trouble: Some(why), ..outcome },
     };
-    let unfinished = data.join("unfinished.json");
-    let left: Vec<Copied> = std::fs::read(&unfinished).ok().and_then(|f| serde_json::from_slice(&f).ok()).unwrap_or_default();
-    let cleaned = writer.clean(&left);
-    // Those that are on another iPod wait for that one.
-    let mut copied = if cleaned > 0 { vec![] } else { left };
-    let before = copied.len();
+    let mut left = Left::clean(data, &writer);
+    // The numbers they got there, by their files here.
+    let mut new: HashMap<&Path, u32> = HashMap::new();
     let temp = std::env::temp_dir().join(format!("mixtape-rust-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&temp);
     let go_on = || !stop.load(Relaxed);
@@ -147,7 +177,7 @@ fn copy(root: &Path, songs: &[Arc<Track>], ffmpeg: Option<&Path>, data: &Path, s
                     outcome.trouble = Some("The iPod is full".into());
                     return Err(String::new());
                 }
-                writer.add(&file, &song, &go_on).map_err(|e| {
+                writer.add(&file, &song, &go_on, &mut |placed| left.add([placed])).map_err(|e| {
                     if !root.join("iPod_Control").is_dir() {
                         outcome.trouble = Some("The iPod was disconnected".into());
                     } else if matches!(&e, Error::Io(e) if e.kind() == ErrorKind::StorageFull) {
@@ -156,12 +186,11 @@ fn copy(root: &Path, songs: &[Arc<Track>], ffmpeg: Option<&Path>, data: &Path, s
                     e.to_string()
                 })
             });
-            let added = added.map(|new| {
-                copied.push(new);
-                crate::settings::write(&unfinished, &serde_json::to_vec(&copied).unwrap_or_default());
-            });
             match added {
-                Ok(()) => outcome.copied += 1,
+                Ok(id) => {
+                    new.insert(&track.path, id);
+                    outcome.copied += 1;
+                }
                 Err(_) if !go_on() || outcome.trouble.is_some() => break,
                 Err(why) => outcome.failed.push((track.title.clone(), why)),
             }
@@ -170,24 +199,63 @@ fn copy(root: &Path, songs: &[Arc<Track>], ffmpeg: Option<&Path>, data: &Path, s
         stop.store(true, Relaxed);
     });
     let _ = std::fs::remove_dir(&temp);
-    if outcome.copied > 0 {
+    let mut is_sure = true;
+    if outcome.copied > 0 || !outcome.stopped && outcome.trouble.is_none() && !order.lists.is_empty() {
         tell(Told::At(outcome.copied + outcome.failed.len(), String::new()));
+        make_lists(&mut writer, &order.lists, &new, &mut outcome);
         if let Err(why) = writer.save() {
-            outcome.copied = 0;
-            let why = if root.join("iPod_Control").is_dir() { why.to_string() } else { "The iPod was disconnected before its song list was written".into() };
-            outcome.trouble = Some(why);
+            (outcome.copied, outcome.lists, outcome.unfinished) = (0, vec![], vec![]);
+            // That one says where a good list is: it must be heard.
+            let is_said = root.join("iPod_Control").is_dir() || matches!(why, Error::NotRestored(_));
+            outcome.trouble = Some(if is_said { why.to_string() } else { "The iPod was disconnected before its song list was written".into() });
+            is_sure = false;
         }
     }
-    // Listed now, or taken back; but not if the iPod is gone.
-    if root.join("iPod_Control").is_dir() {
-        copied.truncate(before);
-        if copied.is_empty() {
-            let _ = std::fs::remove_file(&unfinished);
-        } else {
-            crate::settings::write(&unfinished, &serde_json::to_vec(&copied).unwrap_or_default());
-        }
+    // Listed now, or taken back. If that isn't sure, the next time shows it.
+    if is_sure && root.join("iPod_Control").is_dir() {
+        left.settle();
     }
     outcome
+}
+
+/// The playlists, with those of their songs that are there now. Songs that couldn't be copied are left out. If it was
+/// stopped before all of them came, a playlist that was there stays as it was: next time it becomes the new one.
+fn make_lists(writer: &mut Writer, lists: &[Wanted], new: &HashMap<&Path, u32>, outcome: &mut Outcome) {
+    let library = writer.library().unwrap_or_default();
+    let find = change::finder(&library);
+    for list in lists {
+        let known = library.playlists.iter().find(|p| Some(p.pid) == list.known && p.pid != 0 && !p.is_master && !p.is_smart && !p.is_podcast);
+        let ended = outcome.stopped || outcome.trouble.is_some();
+        let is_whole = !ended || list.songs.iter().all(|s| !matches!(s, Piece::New(path) if !new.contains_key(path.as_path())));
+        if !is_whole && known.is_some() {
+            outcome.unfinished.push(list.name.clone());
+            continue;
+        }
+        // A song that is there may be in it several times.
+        let songs = list.songs.iter().filter_map(|s| match s {
+            Piece::New(path) => Some((new.get(path.as_path()).copied()?, true)),
+            Piece::There(track) => Some((find(track)?, false)),
+        });
+        // Videos aren't shown here, so nobody knew that they are in it.
+        let videos = known.iter().flat_map(|p| &p.tracks).copied().filter(|id| library.tracks.iter().any(|t| t.id == *id && t.is_video())).map(|id| (id, true));
+        let mut seen = HashSet::new();
+        let ids: Vec<u32> = songs.chain(videos).filter(|(id, once)| seen.insert(*id) || !once).map(|s| s.0).collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let db = writer.database();
+        let done = match known {
+            Some(p) => Ok(p.pid),
+            None => db.create_playlist(&list.name),
+        };
+        match done {
+            Ok(pid) => {
+                db.set_playlist(pid, &ids);
+                if is_whole { &mut outcome.lists } else { &mut outcome.unfinished }.push(list.name.clone());
+            }
+            Err(why) => outcome.failed.push((list.name.clone(), why.to_string())),
+        }
+    }
 }
 
 /// The iPod there, to be written to: the only way to it.
@@ -366,7 +434,7 @@ mod tests {
         wav(&folder.join("studio.wav"), 96000, 2);
         std::fs::write(folder.join("bad.wav"), "no sound").unwrap();
         let songs = [song("cd.wav"), song("bad.wav"), song("none.flac"), song("studio.wav")];
-        let go = |songs: &[Arc<Track>], ffmpeg: Option<&Path>, stop: bool| copy(&root, songs, ffmpeg, &folder, &AtomicBool::new(stop), &|_| {});
+        let go = |songs: &[Arc<Track>], ffmpeg: Option<&Path>, stop: bool| copy(&root, &Order { songs: songs.to_vec(), lists: vec![] }, ffmpeg, &folder, &AtomicBool::new(stop), &|_| {});
         // Without a list there is nothing to add to.
         assert!(go(&songs, None, false).trouble.is_some());
         std::fs::write(&list, empty_list()).unwrap();
@@ -390,9 +458,43 @@ mod tests {
         let (left, note) = (root.join("iPod_Control/Music/F00/ipcmleft.mp3"), folder.join("unfinished.json"));
         assert!(!note.exists());
         std::fs::write(&left, "abc").unwrap();
-        std::fs::write(&note, r#"[[":iPod_Control:Music:F00:ipcmleft.mp3",3]]"#).unwrap();
+        std::fs::write(&note, r#"{"9":[[":iPod_Control:Music:F00:ipcmleft.mp3",3]],"5":[[":iPod_Control:Music:F00:ipcmleft.mp3",3]]}"#).unwrap();
         go(&songs[..1], None, false);
-        assert!(!left.exists() && !note.exists());
+        // That of another iPod waits for that one.
+        assert_eq!((left.exists(), std::fs::read_to_string(&note).unwrap().as_str()), (false, r#"{"5":[[":iPod_Control:Music:F00:ipcmleft.mp3",3]]}"#));
+        std::fs::remove_file(&note).unwrap();
+
+        // Playlists: with what was copied now and what was there; what couldn't be copied is left out.
+        let there = ipod::look(&root, &folder).unwrap().songs;
+        let wanted = |name: &str, known, songs| Wanted { name: name.into(), known, stay: 0, songs };
+        let new = |i: usize| Piece::New(songs[i].path.clone());
+        let old = Piece::There(there[0].clone());
+        let order = |lists| Order { songs: songs[..2].to_vec(), lists };
+        let make = |order: &Order, stop: bool| copy(&root, order, None, &folder, &AtomicBool::new(stop), &|_| {});
+        let before = std::fs::read(&list).unwrap();
+        let both = order(vec![wanted("Új", None, vec![new(0), new(1), old.clone(), new(0)]), wanted("Semmi", None, vec![new(1)])]);
+        assert_eq!((make(&both, true).lists.len(), std::fs::read(&list).unwrap() == before), (0, true));
+        let made = make(&both, false);
+        assert_eq!((made.copied, made.lists, made.failed.len()), (1, vec!["Új".to_string()], 1));
+        let lists = || read().playlists.into_iter().filter(|p| !p.is_master).map(|p| (p.pid, p.name, p.tracks)).collect::<Vec<_>>();
+        let last = read().tracks.last().unwrap().id;
+        let first = lists().remove(0);
+        assert_eq!((first.1.as_str(), &first.2), ("Új", &vec![last, there[0].id]));
+        // The one that is there becomes the new one; without a song to copy as well.
+        let again = Order { songs: vec![], lists: vec![wanted("Új", Some(first.0), vec![old.clone()]), wanted("Új", Some(12345), vec![old.clone(), old])] };
+        assert_eq!(make(&again, false), Outcome { lists: vec!["Új".into(); 2], ..Outcome::default() });
+        assert_eq!(lists().iter().map(|l| (l.0 == first.0, l.2.clone())).collect::<Vec<_>>(), [(true, vec![there[0].id]), (false, vec![there[0].id; 2])]);
+        // Stopped after the first: one that is there stays as it was, a new one is begun; and the next time both are whole.
+        songs[..3].iter().for_each(|s| wav(&s.path, 44100, 1));
+        let more = Order { songs: songs[..3].to_vec(), lists: vec![wanted("Új", Some(first.0), vec![new(1), new(0)]), wanted("Kezdett", None, vec![new(0), new(1), new(2)])] };
+        let stop = AtomicBool::new(false);
+        let made = copy(&root, &more, None, &folder, &stop, &|t| if matches!(t, Told::At(1, _)) { stop.store(true, Relaxed) });
+        assert_eq!((made.copied, made.stopped, made.lists, made.unfinished), (1, true, vec![], vec!["Új".to_string(), "Kezdett".into()]));
+        assert_eq!(lists().iter().map(|l| l.2.len()).collect::<Vec<_>>(), [1, 2, 1]);
+        assert_eq!(lists()[0].2, [there[0].id]);
+        let made = make(&more, false);
+        assert_eq!((made.copied, made.failed.len(), made.lists.len(), made.unfinished.len(), lists()[0].2.len()), (2, 1, 2, 0, 2)); // a .flac needs ffmpeg
+        assert!(!note.exists());
         assert!(!std::env::temp_dir().join(format!("mixtape-rust-{}", std::process::id())).exists());
         std::fs::remove_dir_all(&folder).unwrap();
     }

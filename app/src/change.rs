@@ -2,7 +2,9 @@
 //! on an iPod, see [`crate::lists`] for this computer.
 
 use crate::copy;
+use crate::left::Left;
 use crate::library::Track;
+use mixtape_core::Error;
 use mixtape_core::edit::TrackEdit;
 use mixtape_core::read::Library;
 use std::collections::{HashMap, HashSet};
@@ -38,15 +40,17 @@ pub enum Change {
     Rename(ListName, String),
     Delete(ListName),
     Edit(Vec<Arc<Track>>, Edit),
+    /// Off the iPod, with their files.
+    DeleteSongs(Vec<Arc<Track>>),
 }
 
 /// One that is being written.
 pub struct Changing(Option<JoinHandle<()>>);
 
 impl Changing {
-    /// `tell` hears what was done, or why it wasn't.
-    pub fn start(root: PathBuf, change: Change, tell: impl FnOnce(Result<String, String>) + Send + 'static) -> Changing {
-        let run = move || tell(apply(&root, &change));
+    /// `tell` hears what was done, or why it wasn't. `data` is where it is noted which files are to be deleted.
+    pub fn start(root: PathBuf, change: Change, data: PathBuf, tell: impl FnOnce(Result<String, String>) + Send + 'static) -> Changing {
+        let run = move || tell(apply(&root, &change, &data));
         Changing(Some(std::thread::Builder::new().name("changing".into()).spawn(run).expect("a thread")))
     }
 }
@@ -60,10 +64,38 @@ impl Drop for Changing {
     }
 }
 
-fn apply(root: &Path, change: &Change) -> Result<String, String> {
-    let there = |why: String| if root.join("iPod_Control").is_dir() { why } else { "The iPod was disconnected".into() };
+fn apply(root: &Path, change: &Change, data: &Path) -> Result<String, String> {
+    // One of them says where a good list is: it must be heard.
+    let there = |why: Error| if root.join("iPod_Control").is_dir() || matches!(why, Error::NotRestored(_)) { why.to_string() } else { "The iPod was disconnected".into() };
     let mut writer = copy::open(root)?;
-    let library = writer.library().map_err(|e| there(e.to_string()))?;
+    let library = writer.library().map_err(there)?;
+    if let Change::DeleteSongs(songs) = change {
+        // Those that aren't listed any more are deleted already.
+        let find = finder(&library);
+        let (songs, ids): (Vec<&Arc<Track>>, HashSet<u32>) = songs.iter().filter_map(|s| Some((s, find(s)?))).unzip();
+        if ids.is_empty() {
+            return Err("They aren't in the iPod's list any more".into());
+        }
+        let mut left = Left::clean(data, &writer);
+        left.add(writer.remove(&ids).map_err(there)?);
+        let saved = writer.save();
+        let is_there = root.join("iPod_Control").is_dir();
+        // Those that couldn't be deleted now are tried again the next time, unless they are listed then.
+        if is_there && saved.as_ref().is_ok_and(|s| s.left == 0) {
+            left.settle();
+        }
+        let left = saved.map_err(there)?.left;
+        let done = match &songs[..] {
+            [one] => format!("“{}” was deleted from the iPod", one.title),
+            all => format!("{} were deleted from the iPod", count(all.len())),
+        };
+        return Ok(match left {
+            0 => done,
+            _ if !is_there => format!("{done}, but it was disconnected before all of the files were. The rest goes the next time"),
+            1 => format!("{done}, but one file is still there. It goes the next time"),
+            n => format!("{done}, but {n} files are still there. They go the next time"),
+        });
+    }
     let db = writer.database();
     let list = |(pid, name): &ListName| library.playlists.iter().find(|p| p.pid == *pid && *pid != 0 && !p.is_master).ok_or_else(|| gone(name));
     let done = match change {
@@ -127,8 +159,9 @@ fn apply(root: &Path, change: &Change) -> Result<String, String> {
                 all => format!("{} were changed", count(all.len())),
             }
         }
+        Change::DeleteSongs(_) => unreachable!("done above"),
     };
-    writer.save().map_err(|e| there(e.to_string()))?;
+    writer.save().map_err(there)?;
     Ok(done)
 }
 
@@ -173,8 +206,14 @@ fn count(n: usize) -> String {
 
 /// The songs' numbers in the list as it is now: another program may have written it since it was read.
 fn ids(library: &Library, songs: &[Arc<Track>]) -> Result<Vec<u32>, String> {
+    let find = finder(library);
+    songs.iter().map(|s| find(s).ok_or_else(|| format!("“{}” isn't in the iPod's list any more", s.title))).collect()
+}
+
+/// What says the number of a song in this list.
+pub fn finder(library: &Library) -> impl Fn(&Track) -> Option<u32> {
     let by_id: HashMap<u32, _> = library.tracks.iter().map(|t| (t.id, t)).collect();
-    let of = |song: &Arc<Track>| {
+    move |song| {
         let lasting = song.art.0;
         // Without a lasting number the title has to do.
         let same_title = |title: &Option<String>| title.as_deref().map(str::trim).is_none_or(|t| t.is_empty() || t == song.title);
@@ -183,8 +222,7 @@ fn ids(library: &Library, songs: &[Arc<Track>]) -> Result<Vec<u32>, String> {
         }
         let mut same = library.tracks.iter().filter(|t| t.dbid == lasting && lasting != 0);
         same.next().filter(|_| same.next().is_none()).map(|t| t.id)
-    };
-    songs.iter().map(|s| of(s).ok_or_else(|| format!("“{}” isn't in the iPod's list any more", s.title))).collect()
+    }
 }
 
 #[cfg(test)]
@@ -208,7 +246,7 @@ mod tests {
     fn songs_and_playlists_are_changed() {
         let root = made("all");
         let look = || ipod::look(&root, &root).unwrap();
-        let apply = |change: Change| apply(&root, &change);
+        let apply = |change: Change| apply(&root, &change, &root);
         let first = look();
         let (songs, titles) = (first.songs.clone(), |l: &ipod::List| l.songs.iter().map(|t| t.title.clone()).collect::<Vec<_>>());
         assert_eq!((songs.len(), first.refuses.clone(), first.playlists.len()), (5, None, 0));
@@ -257,5 +295,39 @@ mod tests {
         assert_eq!(titles(&look().playlists[0]), [songs[4].title.clone(), songs[2].title.clone()]);
         std::fs::remove_dir_all(&root).unwrap();
         assert!(apply(Change::NewList("x".into(), vec![])).is_err());
+    }
+
+    #[test]
+    fn songs_are_deleted_with_their_files() {
+        let root = made("delete");
+        let note = root.join("unfinished.json");
+        let look = || ipod::look(&root, &root).unwrap();
+        let file = |i: u32| root.join(format!("iPod_Control/Music/F00/{i}.mp3"));
+        (1..=5).for_each(|i| std::fs::write(file(i), "music").unwrap());
+        let songs = look().songs;
+        let delete = |songs: &[Arc<Track>]| apply(&root, &Change::DeleteSongs(songs.to_vec()), &root);
+        assert_eq!(delete(&songs[..1]).unwrap(), format!("“{}” was deleted from the iPod", songs[0].title));
+        assert_eq!((look().songs.len(), file(1).exists(), file(2).exists(), note.exists()), (4, false, true, false));
+        assert!(delete(&songs[..1]).unwrap_err().contains("any more") && look().songs.len() == 4);
+
+        // Something holds a file: it stays for now, and is noted. The next deleting takes it along.
+        let hold = |i: u32| std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::File::options().read(true), 1).open(file(i)).unwrap();
+        let held = hold(2);
+        // The first is gone already: that is no reason to keep the others.
+        assert_eq!(delete(&songs[..3]).unwrap(), "2 songs were deleted from the iPod, but one file is still there. It goes the next time");
+        assert_eq!((look().songs.len(), file(2).exists(), file(3).exists(), note.exists()), (2, true, false, true));
+        drop(held);
+        assert_eq!(delete(&songs[3..4]).unwrap(), format!("“{}” was deleted from the iPod", songs[3].title));
+        assert_eq!((look().songs.len(), file(2).exists(), file(4).exists(), file(5).exists(), note.exists()), (1, false, false, true, false));
+        // The list can't be written: the file stays, whatever the note says.
+        let list = root.join("iPod_Control/iTunes/iTunesDB");
+        std::fs::create_dir_all(list.with_file_name("iTunesDB.tmp")).unwrap();
+        assert!(delete(&songs[4..]).is_err());
+        assert_eq!((look().songs.len(), file(5).exists()), (1, true));
+        std::fs::remove_dir(list.with_file_name("iTunesDB.tmp")).unwrap();
+        drop(Left::clean(&root, &copy::open(&root).unwrap()));
+        assert_eq!((file(5).exists(), note.exists()), (true, false));
+        assert!(delete(&songs[4..]).is_ok() && !file(5).exists() && !note.exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

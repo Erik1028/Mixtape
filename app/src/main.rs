@@ -8,6 +8,7 @@ mod copy;
 mod cover;
 mod draw;
 mod ipod;
+mod left;
 mod library;
 mod lists;
 mod media;

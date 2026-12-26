@@ -25,6 +25,8 @@ pub(super) enum Pick {
     Rename,
     Delete,
     Edit,
+    /// Off the iPod.
+    DeleteSongs,
     Copy,
     Reveal,
     Eject,
@@ -79,6 +81,11 @@ impl Menu {
 impl Ui {
     pub fn has_menu(&self) -> bool {
         self.menu.is_some()
+    }
+
+    /// There is an item of the menu at this place.
+    pub fn is_item(&self, p: (f32, f32)) -> bool {
+        matches!(self.hit(p), Hit::Menu(_))
     }
 
     /// True if there was one.
@@ -190,6 +197,10 @@ impl Ui {
                 self.add_copy(m);
             });
         }
+        // Of a playlist "Delete" is the list alone, that is enough there.
+        if self.view != View::Playlists && menu.songs.first().is_some_and(|t| t.more.is_some()) {
+            menu.group(|m| m.add(Pick::DeleteSongs, "Delete from the iPod…", true));
+        }
         self.menu = Some(menu);
     }
 
@@ -239,8 +250,13 @@ impl Ui {
                     self.change(self.place(), change, acts);
                 }
             }
-            (View::Playlists, Rows::Groups(groups)) if let Some(list) = groups.get(row).and_then(|g| self.list_name(&g.key)) => self.ask_delete(self.place(), list),
-            _ => {}
+            (View::Playlists, Rows::Groups(groups)) => {
+                if let Some(list) = groups.get(row).and_then(|g| self.list_name(&g.key)) {
+                    self.ask_delete(self.place(), list);
+                }
+            }
+            (_, Rows::Songs(songs)) => self.ask_delete_songs(songs.get(row).cloned().into_iter().collect()),
+            (_, Rows::Groups(groups)) => self.ask_delete_songs(groups.get(row).map_or(vec![], |g| self.songs_in(&self.inside(&g.key)))),
         }
     }
 
@@ -287,11 +303,20 @@ impl Ui {
 
     fn add_copy(&self, menu: &mut Menu) {
         let Some(ipod) = self.takes_songs().filter(|_| self.place_of(&menu.songs).is_none()) else { return };
-        if !menu.songs.is_empty() && ipod.missing(&menu.songs).is_empty() {
+        let nothing_new = || {
+            let offer = self.offer(ipod, menu.songs.clone(), self.list_of(&menu.about));
+            !offer.is_any() && offer.cannot == 0
+        };
+        if !menu.songs.is_empty() && nothing_new() {
             menu.add(Pick::Copy, format!("On “{}” already", ipod.name), false);
         } else {
             menu.add(Pick::Copy, format!("Copy to “{}”…", ipod.name), !menu.songs.is_empty());
         }
+    }
+
+    /// The playlist it is about, if this is a list of playlists.
+    fn list_of<'a>(&self, about: &'a About) -> Option<&'a str> {
+        if let About::Group(key) = about && self.view == View::Playlists { Some(key) } else { None }
     }
 
     /// The iPod that a song is on.
@@ -436,7 +461,10 @@ impl Ui {
             (Pick::Queue, _) => acts.push(Act::Queue(songs, false)),
             (Pick::Album, _) => self.go_to(&songs[0], View::Album(album_key(&songs[0]))),
             (Pick::Artist, _) => self.go_to(&songs[0], View::Artist(fold(&songs[0].album_artist))),
-            (Pick::Copy, _) => self.ask_for(&songs),
+            (Pick::Copy, about) => self.ask_for(songs, self.list_of(&about).map(String::from).as_deref()),
+            // Those without a file as well.
+            (Pick::DeleteSongs, About::Group(key)) => self.ask_delete_songs(self.songs_in(&self.inside(&key))),
+            (Pick::DeleteSongs, _) => self.ask_delete_songs(songs),
             (Pick::Reveal, _) => acts.push(Act::Reveal(songs[0].path.clone())),
             (Pick::Open | Pick::Eject | Pick::Rename | Pick::Delete | Pick::AddTo | Pick::ToList(_), _) => {}
         }

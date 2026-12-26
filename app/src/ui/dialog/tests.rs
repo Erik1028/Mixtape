@@ -47,6 +47,97 @@ fn line<'a>(ui: &'a Ui, name: &str) -> &'a Line {
 }
 
 #[test]
+fn songs_are_deleted_from_the_ipod_after_a_question() {
+    let mut ui = ui();
+    // Here there is nothing of the kind.
+    ui.selected = Some(0);
+    assert!(press(&mut ui, &[Key::Delete]).is_empty() && ui.dialog.is_none());
+    // The first of the iPod is here as well: another recording of it isn't enough, nor one whose file has gone.
+    let file = std::env::current_exe().unwrap();
+    let here = |seconds: f64, path: &Path| {
+        let mut t = Track::named("Exit", "Verges", "Drive");
+        (t.seconds, t.path) = (seconds, path.into());
+        Arc::new(t)
+    };
+    let mut other = ipod();
+    let mut t = Track::clone(&other.songs[0]);
+    (t.title, t.artist, t.album) = ("Exit".into(), "Verges".into(), "Drive".into());
+    other.songs[0] = Arc::new(t);
+    ui.set_ipods(vec![Arc::new(other)]);
+    ui.show_ipod(0);
+    let asked = |ui: &Ui| ui.dialog.as_ref().map(|d| (d.title.clone(), d.note.clone(), d.warns)).unwrap();
+    let place = |ui: &Ui, title: &str| if let Rows::Songs(s) = &ui.rows { s.iter().position(|t| t.title == title) } else { None };
+    let length = ui.ipods[0].0.songs[0].seconds;
+    for (song, stays) in [(here(length + 60.0, &file), false), (here(length, Path::new("Y:/exit.flac")), false), (here(length + 1.0, &file), true)] {
+        (ui.here, ui.dialog) = (Shelf::new(vec![song]), None);
+        ui.selected = place(&ui, "Exit");
+        press(&mut ui, &[Key::Delete]);
+        let note = if stays { "From the iPod; it stays on this computer." } else { "It wasn't found on this computer: it will be gone for good." };
+        assert_eq!(asked(&ui), ("Delete “Exit”?".into(), note.into(), !stays));
+    }
+    // One file here can't stand for two songs there; nor one that is on the iPod itself.
+    let twice = |ui: &mut Ui| {
+        let exit = if let Rows::Songs(s) = &ui.rows { s.iter().find(|t| t.title == "Exit").unwrap().clone() } else { panic!() };
+        ui.ask_delete_songs(vec![exit.clone(), exit]);
+        asked(ui)
+    };
+    assert_eq!(twice(&mut ui), ("Delete 2 songs?".into(), "One wasn't found on this computer: it will be gone for good.".into(), true));
+    ui.here = Shelf::new(vec![here(length, &file), here(length, &std::fs::canonicalize(&file).unwrap())]);
+    assert_eq!(twice(&mut ui).1, "From the iPod; they stay on this computer.");
+    ui.dialog = None;
+    paint(&mut ui);
+    assert!(press(&mut ui, &[Key::Escape]).is_empty() && ui.dialog.is_none());
+    ui.selected = place(&ui, "p1");
+    press(&mut ui, &[Key::Delete]);
+    assert_eq!(asked(&ui), ("Delete “p1”?".into(), "It wasn't found on this computer: it will be gone for good.".into(), true));
+    let acts = click(&mut ui, |s| s.go);
+    assert!(matches!(&acts[..], [Act::Change(Some(root), Change::DeleteSongs(songs))] if root == Path::new("X:/") && songs.len() == 1 && songs[0].title == "p1"));
+    // p1, p3 and p5, whose file is missing: it can go, but it is no loss.
+    ui.open_tab(2);
+    let odd = if let Rows::Groups(g) = &ui.rows { g.iter().position(|g| g.name == "Odd") } else { None };
+    ui.selected = odd;
+    press(&mut ui, &[Key::Delete]);
+    assert_eq!(asked(&ui), ("Delete 3 songs?".into(), "2 weren't found on this computer: they'll be gone for good.".into(), true));
+    let gone = if let Rows::Songs(s) = &{ ui.open_tab(0); &ui.rows } { s.iter().filter(|t| t.gone).cloned().collect::<Vec<_>>() } else { panic!() };
+    ui.ask_delete_songs(gone);
+    assert_eq!((asked(&ui).1.as_str(), asked(&ui).2), ("From the iPod; its file is missing there anyway.", false));
+    ui.dialog = None;
+    ui.open_tab(2);
+    ui.selected = odd;
+    press(&mut ui, &[Key::Delete]);
+    // What can't be undone isn't done by Enter alone.
+    assert!(press(&mut ui, &[Key::Enter]).is_empty() && ui.dialog.is_none());
+    ui.selected = odd;
+    press(&mut ui, &[Key::Delete]);
+    assert!(matches!(&press(&mut ui, &[Key::Tab, Key::Right, Key::Left, Key::Enter])[..], [Act::Change(_, Change::DeleteSongs(songs))] if songs.len() == 3));
+    // What comes after it is selected then; and of an album that is empty now one sees the others.
+    let without = |ui: &Ui, gone: &[&str]| {
+        let mut ipod = Ipod::clone(&ui.ipods[0].0);
+        ipod.songs.retain(|t| !gone.contains(&t.title.as_str()));
+        vec![Arc::new(ipod)]
+    };
+    ui.open_tab(0);
+    ui.selected = place(&ui, "p2");
+    ui.set_ipods(without(&ui, &["p2"]));
+    assert!(ui.selected.is_some() && ui.selected == place(&ui, "p4"), "by artist: Even, Odd");
+    ui.open_tab(2);
+    ui.selected = odd;
+    press(&mut ui, &[Key::Enter, Key::Home]);
+    assert_eq!((ui.rows.len(), matches!(ui.view, View::Artist(_))), (3, true));
+    ui.set_ipods(without(&ui, &["p1", "p3", "p5"]));
+    assert_eq!((&ui.view, ui.selected), (&View::Artists, None));
+    ui.selected = Some(0);
+    // Not while songs are copied to it; and in a playlist the key is for the playlist.
+    ui.copying = Some(Progress { to: "X".into(), root: "X:/".into(), done: 0, of: 1, title: String::new(), stopping: false });
+    press(&mut ui, &[Key::Delete]);
+    assert!(ui.dialog.is_none() && ui.message.as_ref().unwrap().0.contains("still being copied"));
+    ui.copying = None;
+    ui.open_tab(3);
+    press(&mut ui, &[Key::Home, Key::Enter, Key::Home]);
+    assert!(matches!(&press(&mut ui, &[Key::Delete])[..], [Act::Change(_, Change::Remove(..))]) && ui.dialog.is_none());
+}
+
+#[test]
 fn a_new_list_and_its_name() {
     let mut ui = ui();
     ui.show(View::Playlists);

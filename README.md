@@ -6,8 +6,9 @@ An attempt at Mixtape's next version, beside the C# app, which stays the real on
 |---|---|
 | 1. The iPod's database: read, edit, sign, save safely, play counts | done, the same as the C# app byte for byte |
 | 2. iPods: which one it is, its songs, playlists and pictures | done |
-| 2b. Copying songs to it, ejecting it | done, tried on folders like iPods and on one real mini; no pictures yet, and songs can't be deleted |
+| 2b. Copying songs to it, ejecting it | done, tried on folders like iPods and on one real mini; no pictures yet |
 | 2c. Its playlists, and what it says of its songs (title, artist, stars and so on) | done, tried on folders like iPods only |
+| 2d. Deleting songs from it; copying a playlist of this computer to it, as a playlist | done, tried on folders like iPods only |
 | 3. The player | plays without gaps or fades songs into each other, all equally loud if wished, equalizer; finds its way back when the sound output goes |
 | 4. The window | a first, simple one: the music folder, albums, artists, playlists, search, iPods, a menu on the right button, the player and its sound, Windows' media buttons |
 
@@ -35,12 +36,32 @@ out while one of its songs plays, the music stops. Not there yet: videos, the ph
 number asked from the iPod itself (needed only to write to a classic or a nano), iPods formatted by a Mac.
 
 An iPod is written to only when "To iPod" was pressed and the question after it was answered, or when a playlist or a
-song on it was changed (`core/src/put.rs`, `app/src/copy.rs`, `app/src/change.rs`). Songs that are there already are left out. MP3, AAC, Apple Lossless and WAV/AIFF of CD quality are
+song on it was changed or deleted (`core/src/put.rs`, `app/src/copy.rs`, `app/src/change.rs`). Songs that are there already are left out. MP3, AAC, Apple Lossless and WAV/AIFF of CD quality are
 copied as they are, all others become AAC of 256 kbit/s by `ffmpeg.exe`, which must be beside the program or on the PATH.
 First the files are copied, then the list is written once; plays counted by the iPod go into it. When something goes
 wrong before that, the old list stays and the new files are deleted. If the iPod was pulled out, `unfinished.json` beside
-the settings knows which files were left on it, and the next copying deletes them. Nothing is written to an iPod whose
+the settings knows which files were left on it, and the next copying or deleting takes them away. Nothing is written to an iPod whose
 list is damaged, can't be signed or was changed by another program meanwhile, nor to one with Rockbox or Encore OS.
+
+Deleting goes the other way round: first the list is written without the songs, then their files are deleted, and those
+that can't be (another program has them open) the next time. A file stays if another song has it too, or if it isn't in
+`iPod_Control\Music`. If songs aren't on this computer the question says how many, and Enter alone doesn't do it. A song counts
+as being here only if its file is there at that moment, with the same title, artist, album, number and length, and each file
+for one song only. It can't be undone. The pictures of deleted songs stay on the iPod; nothing shows them. On an iPod that
+is full to the last megabytes nothing can be deleted either: the new list and the backup of the old one need room first.
+
+A playlist that is copied becomes one on the iPod, with the songs that are there already and those that are copied now
+(`app/src/ui/question.rs`). If there is one of the same name, that one becomes the same as here, order too; only songs in it
+that this computer doesn't have at all stay, at its end (all of them, if the playlist here has songs that aren't found). Of
+several with that name it is the one that is most like it. If the copying is stopped before all of its songs are there, it
+stays as it was, and a new one has what came; copying it again finishes both.
+
+Some of what an iPod keeps names songs by their place in the list, so deleting one would shift it (`core/src/order.rs`, the
+end of `core/src/put.rs`): the ready-made order of newer versions of iTunes is corrected, and left out when songs are added or
+renamed (an iPod then sorts by itself; no real one with such lists was tried yet). "On-The-Go" lists made on the iPod become
+playlists the first time something is written, as with iTunes; their files stay beside the list, with `.bak` at the end. If
+another program has changed the list since they were made, their places mean other songs: then they are only put aside. So is
+a count of plays that doesn't belong to the list.
 
 "Edit info" changes only the iPod's list, never the file of the song: another program that reads the file still finds what
 was there. A song with another title counts as one that isn't on the iPod yet, so "To iPod" offers it again. Changes wait
@@ -74,5 +95,7 @@ Linux needs its own version of that file and of `once.rs`.
   app sometimes takes other parts of it. What is written depends on it only through the kind of iPod and its number.
 - The plays an iPod has counted are put into its list before songs are added. The C# app does it after, sees that the
   numbers of songs differ, and leaves them out: they are lost.
+- Songs are deleted from the list first and from the disk afterwards. The C# app does it the other way round, so when the list
+  can't be written it names songs that are gone.
 - Copied songs keep all their artists, the album's artist and the disc's number. The C# app writes the first artist only.
 - After a save the file is compared with what was to be written, besides the checks the C# app makes.

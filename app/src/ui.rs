@@ -2,7 +2,7 @@
 //! player; what they must do is returned as [`Act`]s.
 
 use crate::change::{Change, ListName};
-use crate::copy;
+use crate::copy::{self, Order};
 use crate::draw::{Align, Canvas, Color, Icon, Rect, picture, rgb};
 use crate::ipod::{Ipod, List};
 use crate::library::{Track, fold};
@@ -19,8 +19,10 @@ use tiny_skia::Pixmap;
 mod dialog;
 mod field;
 mod menu;
+mod question;
 use dialog::Dialog;
 use menu::Menu;
+use question::Question;
 
 // Mixtape's Midnight, with the blue accent.
 const TOP: Color = rgb(9, 14, 28);
@@ -36,6 +38,7 @@ const BRIGHT: Color = rgb(96, 165, 250);
 const TEXT: Color = rgb(242, 242, 243);
 const SUBTLE: Color = rgb(168, 172, 176);
 const FAINT: Color = rgb(138, 143, 152);
+const WARN: Color = rgb(240, 160, 90);
 
 const ROW: f32 = 28.0;
 const PRESETS: [(&str, [f32; 10]); 6] = [
@@ -125,7 +128,7 @@ pub enum Act {
     Folder,
     Rescan,
     /// These songs onto the iPod there.
-    Copy(PathBuf, Vec<Arc<Track>>),
+    Copy(PathBuf, Order),
     StopCopying,
     Eject(PathBuf),
     /// To a playlist, or to what an iPod says of its songs.
@@ -236,38 +239,6 @@ pub struct Now {
     pub muted: bool,
 }
 
-/// Asked before anything is copied.
-struct Question {
-    ipod: Arc<Ipod>,
-    /// What is selected in the list, if that isn't all of it, and what it is.
-    one: Option<(Offer, &'static str)>,
-    all: Offer,
-}
-
-/// Songs that could be copied.
-struct Offer {
-    songs: Vec<Arc<Track>>,
-    /// So many more are there already, or can't be converted.
-    there: usize,
-    cannot: usize,
-    bytes: u64,
-    fits: bool,
-}
-
-impl Offer {
-    fn new(ipod: &Ipod, songs: &[Arc<Track>], can_convert: bool) -> Offer {
-        let missing = ipod.missing(songs);
-        let there = songs.len() - missing.len();
-        let (songs, cannot): (Vec<_>, Vec<_>) = missing.into_iter().partition(|t| can_convert || copy::is_known(&t.path));
-        let bytes = songs.iter().map(|t| copy::size(t)).sum();
-        Offer { songs, there, cannot: cannot.len(), bytes, fits: ipod.space.is_none_or(|(free, _)| free >= bytes + copy::SPARE) }
-    }
-
-    fn is_good(&self) -> bool {
-        !self.songs.is_empty() && self.fits
-    }
-}
-
 /// What is being copied now.
 pub struct Progress {
     pub to: String,
@@ -276,13 +247,6 @@ pub struct Progress {
     pub of: usize,
     pub title: String,
     pub stopping: bool,
-}
-
-struct Asked {
-    all: Rect,
-    cancel: Rect,
-    one: Option<Rect>,
-    every: Rect,
 }
 
 struct Panel {
@@ -453,10 +417,15 @@ impl Ui {
         }
     }
 
-    /// The one that is shown may be gone.
+    /// The one that is shown may be gone; or, on an iPod, the last song of the album or artist.
     fn find_list(&mut self) {
-        if let View::Playlist(key) = &self.view && self.list(key).is_none() {
-            self.view = View::Playlists;
+        let gone = match &self.view {
+            View::Playlist(key) => self.list(key).is_none(),
+            view @ (View::Album(_) | View::Artist(_)) => self.on.is_some() && self.songs_in(view).is_empty(),
+            _ => false,
+        };
+        if gone {
+            (self.view, self.selected) = (self.tab(), None);
         }
     }
 
@@ -476,9 +445,10 @@ impl Ui {
 
     /// The iPods that are connected now.
     pub fn set_ipods(&mut self, ipods: Vec<Arc<Ipod>>) {
-        // What was asked was about how it was then.
-        if self.question.as_ref().is_some_and(|q| !ipods.iter().any(|i| Arc::ptr_eq(i, &q.ipod))) {
-            self.question = None;
+        // What was asked was about how it was then; that there is a little more or less room now doesn't matter.
+        if let Some(mut q) = self.question.take() && let Some(same) = ipods.iter().find(|i| i.lists_the_same(&q.ipod)) {
+            q.ipod = same.clone();
+            self.question = Some(q);
         }
         let shown = self.on.map(|i| self.ipods[i].0.clone());
         let mut before = std::mem::take(&mut self.ipods);
@@ -600,10 +570,10 @@ impl Ui {
             v => Rows::Groups(groups(&self.shelf().tracks, *v == View::Albums).into_iter().filter(|g| found(&fold(&format!("{} {}", g.name, g.second)))).collect()),
         };
         if stay {
-            // The same row; or where the same thing is now; or, in a playlist, what has taken its place.
+            // The same row; or where the same thing is now; or, where something can be taken out, what has taken its place.
             self.selected = selected.and_then(|(i, name)| {
                 let is = |i: &usize| self.name_of(*i).as_ref() == Some(&name);
-                let next = matches!(self.view, View::Playlists | View::Playlist(_)).then(|| i.min(self.rows.len().wrapping_sub(1)));
+                let next = (self.on.is_some() || matches!(self.view, View::Playlists | View::Playlist(_))).then(|| i.min(self.rows.len().wrapping_sub(1)));
                 Some(i).filter(is).or_else(|| (0..self.rows.len()).find(is)).or(next.filter(|i| *i < self.rows.len()))
             });
             self.target = self.target.min(self.most_scroll());
@@ -744,15 +714,6 @@ impl Ui {
         });
         let seconds = Rect::new(all.x + s(128.0), all.y + s(276.0), s(148.0), s(24.0));
         Panel { all, eq: switch(16.0), presets, bands, top: all.y + s(102.0), bottom: all.y + s(222.0), fade: switch(277.0), seconds, even: switch(315.0) }
-    }
-
-    fn asked(&self, q: &Question) -> Asked {
-        let s = |v: f32| (v * self.scale).round();
-        let all = Rect::new(((self.size.0 - s(470.0)) / 2.0).round(), ((self.size.1 - s(196.0)) / 2.0).round(), s(470.0), s(196.0));
-        let y = all.bottom() - s(50.0);
-        let every = Rect::new(all.right() - s(20.0) - s(130.0), y, s(130.0), s(32.0));
-        let one = q.one.as_ref().map(|_| Rect::new(every.x - s(10.0) - s(130.0), y, s(130.0), s(32.0)));
-        Asked { all, cancel: Rect::new(all.x + s(20.0), y, s(96.0), s(32.0)), one, every }
     }
 
     fn row_height(&self) -> f32 {
@@ -1052,6 +1013,11 @@ impl Ui {
         self.menu.is_some() || self.question.is_some() || self.dialog.is_some()
     }
 
+    /// Something is open that waits for an answer.
+    pub fn is_asking(&self) -> bool {
+        self.dialog.is_some() || self.question.is_some()
+    }
+
     /// Letters go into a line of a question.
     pub fn is_writing(&self) -> bool {
         self.dialog.is_some() && self.menu.is_none()
@@ -1104,72 +1070,6 @@ impl Ui {
     }
 
     // ---- the keyboard ----
-
-    /// The iPod that songs go to. With several, the one that was looked at last, if it takes songs.
-    fn takes_songs(&self) -> Option<&Arc<Ipod>> {
-        let ipods = || self.ipods.iter().map(|i| &i.0);
-        let takes = |i: &&Arc<Ipod>| i.refuses.is_none();
-        ipods().filter(takes).find(|i| i.root == self.chosen).or(ipods().find(takes)).or(ipods().next())
-    }
-
-    /// The same, or it is said why not now.
-    fn can_copy(&mut self) -> Option<Arc<Ipod>> {
-        let ipod = self.takes_songs()?.clone();
-        let why = match () {
-            () if self.copying.is_some() => Some("Songs are being copied already".into()),
-            () if self.changing.contains(&ipod.root) => Some("Its list is still being written".into()),
-            () => ipod.refuses.clone(),
-        };
-        match why {
-            Some(why) => {
-                self.say(why);
-                None
-            }
-            None => Some(ipod),
-        }
-    }
-
-    /// Are these to be copied?
-    fn ask_for(&mut self, songs: &[Arc<Track>]) {
-        if let Some(ipod) = self.can_copy() {
-            let all = Offer::new(&ipod, songs, self.can_convert);
-            self.question = Some(Question { ipod, one: None, all });
-        }
-    }
-
-    /// What of the list is to be copied to the iPod?
-    pub fn ask(&mut self) {
-        let Some(ipod) = self.can_copy() else { return };
-        // A song may be in several playlists.
-        let offer = |songs: &[Arc<Track>]| {
-            let mut seen = HashSet::new();
-            let songs: Vec<_> = songs.iter().filter(|t| seen.insert(&t.path)).cloned().collect();
-            Offer::new(&ipod, &songs, self.can_convert)
-        };
-        let of_group = |g: &Group| self.songs_in(&self.inside(&g.key));
-        let one = self.selected.filter(|_| self.rows.len() > 1);
-        let (one, all) = match &self.rows {
-            Rows::Songs(songs) => (one.and_then(|i| songs.get(i)).map(|t| (offer(std::slice::from_ref(t)), "Only this song")), offer(songs)),
-            Rows::Groups(groups) => {
-                let name = match self.view {
-                    View::Albums => "Only this album",
-                    View::Playlists => "Only this list",
-                    _ => "Only this artist",
-                };
-                (one.and_then(|i| groups.get(i)).map(|g| (offer(&of_group(g)), name)), offer(&groups.iter().flat_map(of_group).collect::<Vec<_>>()))
-            }
-        };
-        self.question = Some(Question { ipod, one: one.filter(|o| !o.0.songs.is_empty()), all });
-    }
-
-    fn answer(&mut self, one: bool, acts: &mut Vec<Act>) {
-        let Some(q) = self.question.take() else { return };
-        let offer = if one { q.one.as_ref().map(|o| &o.0) } else { Some(&q.all) };
-        match offer.filter(|o| o.is_good()) {
-            Some(offer) => acts.push(Act::Copy(q.ipod.root.clone(), offer.songs.clone())),
-            None => self.question = Some(q),
-        }
-    }
 
     pub fn typed(&mut self, text: &str) {
         if self.is_writing() {
@@ -1413,49 +1313,6 @@ impl Ui {
         self.switch(c, l.fade, sound.fade, Hit::FadeOn);
         c.text(plain, "Play all songs equally loud", beside(l.even, 280.0), TEXT, Align::Left);
         self.switch(c, l.even, sound.even, Hit::EvenOn);
-    }
-
-    fn paint_question(&self, c: &mut Canvas) {
-        let Some(q) = &self.question else { return };
-        let (s, a) = (self.scale, self.asked(q));
-        c.fill(c.whole(), rgb(5, 8, 16).alpha(0.55));
-        c.round(a.all, 12.0 * s, PANEL);
-        c.outline(a.all, 12.0 * s, rgb(70, 82, 120));
-        let line = |n: f32| Rect::new(a.all.x + 20.0 * s, a.all.y + n * s, a.all.w - 40.0 * s, 22.0 * s);
-        c.text(self.font(17.0, Weight::Semibold), &format!("Copy to “{}”{}", q.ipod.name, if self.ipods.len() > 1 { format!("  ({})", q.ipod.root.display()) } else { String::new() }), line(16.0), TEXT, Align::Left);
-        let plain = self.font(14.0, Weight::Regular);
-        let new = &q.all;
-        let size = bytes(new.bytes.max(1_000_000));
-        let first = match (new.songs.len(), new.there) {
-            (0, 0) => "None of these can be copied".into(),
-            (0, _) => "All of these are on it already".into(),
-            (1, 0) => format!("“{}”, about {}", new.songs[0].title, size),
-            (n, 0) => format!("{}, about {}", count(n, "song"), size),
-            (n, there) => format!("{}, about {}  ·  {there} more {} on it already", count(n, "song"), size, if there == 1 { "is" } else { "are" }),
-        };
-        c.text(plain, &first, line(50.0), TEXT, Align::Left);
-        let converted = new.songs.iter().filter(|t| !copy::is_known(&t.path)).count();
-        let second = match () {
-            () if !new.fits => format!("There isn't enough room: {} free", bytes(q.ipod.space.map_or(0, |s| s.0))),
-            () if new.cannot > 0 => format!("{} can't be: ffmpeg.exe is needed to convert them", count(new.cannot, "other")),
-            () if converted == 0 => String::new(),
-            () if converted == new.songs.len() => "Converted to AAC on the way; your files stay as they are".into(),
-            () => format!("{converted} of them converted to AAC on the way; your files stay as they are"),
-        };
-        c.text(plain, &second, line(74.0), if new.fits && new.cannot == 0 { SUBTLE } else { rgb(240, 160, 90) }, Align::Left);
-        if let Some(((offer, _), Rows::Songs(songs))) = q.one.as_ref().zip(Some(&self.rows)) && let (Some(song), true) = (self.selected.and_then(|i| songs.get(i)), offer.is_good()) {
-            c.text(plain, &format!("Selected: “{}”", song.title), line(98.0), SUBTLE, Align::Left);
-        }
-        self.button(c, a.cancel, None, "Cancel", Hit::Cancel, false, false);
-        if let (Some(r), Some((offer, name))) = (a.one, &q.one) {
-            self.button(c, r, None, name, Hit::CopyOne, false, !offer.is_good());
-        }
-        let all = match new.songs.len() {
-            0 => "Copy".into(),
-            1 => "Copy it".to_string(),
-            n => format!("Copy all {n}"),
-        };
-        self.button(c, a.every, None, &all, Hit::CopyAll, true, !new.is_good());
     }
 
     fn paint_copying(&self, c: &mut Canvas, l: &Places) {
@@ -2163,7 +2020,7 @@ mod tests {
         let (to, all) = (button(&ui), ui.rows.len());
         assert!(click(&mut ui, to).is_empty());
         let q = ui.question.as_ref().unwrap();
-        assert_eq!((q.all.songs.len(), q.all.there, q.one.is_none()), (all - 1, 1, true));
+        assert_eq!((q.all.order.songs.len(), q.all.there, q.one.is_none()), (all - 1, 1, true));
         // Beside it: it is gone, and nothing under it was pressed.
         let play = ui.places().play_all;
         assert!(click(&mut ui, play).is_empty() && ui.question.is_none());
@@ -2173,21 +2030,21 @@ mod tests {
         let chosen = titles(&ui)[i].to_string();
         click(&mut ui, to);
         let a = ui.asked(ui.question.as_ref().unwrap());
-        assert!(matches!(&click(&mut ui, a.one.unwrap())[..], [Act::Copy(root, songs)] if root == Path::new("X:/") && songs.len() == 1 && songs[0].title == chosen));
+        assert!(matches!(&click(&mut ui, a.one.unwrap())[..], [Act::Copy(root, order)] if root == Path::new("X:/") && order.songs.len() == 1 && order.songs[0].title == chosen && order.lists.is_empty()));
         click(&mut ui, to);
         let mut acts = vec![];
         ui.typed("x");
         ui.key(Key::Enter, &mut acts);
-        assert!(matches!(&acts[..], [Act::Copy(_, songs)] if songs.len() == all - 1) && ui.query.is_empty() && ui.question.is_none());
+        assert!(matches!(&acts[..], [Act::Copy(_, order)] if order.songs.len() == all - 1) && ui.query.is_empty() && ui.question.is_none());
 
         // An album; what can't be converted; no room; an iPod that takes nothing; one that went away meanwhile.
         ui.show(View::Albums);
         ui.selected = Some(0);
         ui.ask();
-        assert!(ui.question.as_ref().unwrap().one.as_ref().is_none_or(|o| o.1 == "Only this album" && o.0.songs.len() < all));
+        assert!(ui.question.as_ref().unwrap().one.as_ref().is_none_or(|o| o.1 == "Only this album" && o.0.order.songs.len() < all));
         ipod.space = Some((1000, 4 << 30));
+        ui.question = None;
         ui.set_ipods(vec![Arc::new(ipod.clone())]);
-        assert!(ui.question.is_none());
         ui.ask();
         ui.key(Key::Enter, &mut acts);
         assert!(acts.len() == 1 && ui.question.is_some(), "no room");

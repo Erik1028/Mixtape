@@ -3,7 +3,7 @@
 use crate::draw::Canvas;
 use crate::change::{Change, Changing};
 use crate::clipboard;
-use crate::copy::{self, Copying, Told};
+use crate::copy::{self, Copying, Order, Told};
 use crate::ipod::{self, Ask, Ipod, News};
 use crate::library::{self, Found, Scanner, Track};
 use crate::lists::Lists;
@@ -16,7 +16,7 @@ use crate::{cover, once};
 use image::RgbaImage;
 use mixtape_player::output::Speakers;
 use mixtape_player::{Event, Player};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -72,8 +72,8 @@ struct App {
     /// The playlists of this computer.
     lists: Lists,
     copying: Option<Copying>,
-    /// What is being changed on an iPod, and what is still to be.
-    changing: Option<(PathBuf, Changing)>,
+    /// What is being changed on an iPod, with the songs that are deleted; and what is still to be changed.
+    changing: Option<(PathBuf, Changing, HashSet<PathBuf>)>,
     changes: VecDeque<(PathBuf, Change)>,
     /// The iPod that was pulled out while songs were copied to it: that has been said.
     lost: Option<PathBuf>,
@@ -84,6 +84,8 @@ struct App {
     stepped: Instant,
     mouse: (f32, f32),
     clicked: (Instant, (f32, f32)),
+    /// The same of a click that chose from a menu, or brought up a question or answered it.
+    asked: (Instant, (f32, f32)),
     keys: ModifiersState,
     choosing: bool,
     /// For tests: where nobody is disturbed.
@@ -134,7 +136,7 @@ impl App {
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
             proxy, data, settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, copying: None, changing: None, changes: VecDeque::new(), lost: None, closing: false, window: None, dirty: Dirty::All, stepped: now,
-            mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: false,
+            mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: false,
         };
         app.set_volume();
         app.set_sound();
@@ -317,7 +319,7 @@ impl App {
             if lost {
                 self.forget_song();
             }
-            let all = self.queue.without(&gone.root);
+            let all = self.queue.without(|t| t.path.starts_with(&gone.root));
             self.does(all);
             if self.lost.take().is_none_or(|l| l != gone.root) {
                 self.ui.say(format!("“{}” is no longer connected{}", gone.name, if lost { ", so its song stopped" } else { "" }));
@@ -325,7 +327,21 @@ impl App {
         } else if let Some(come) = come {
             self.ui.say(format!("“{}” is connected", come.name));
         }
-        // What it says of a song may have changed.
+        // What it says of a song may have changed; or another program has taken some of them.
+        if self.ui.now.track.is_some() {
+            let before = |i: &Arc<Ipod>| self.ipods.iter().find(|k| k.root == i.root && !Arc::ptr_eq(i, k) && !k.songs.is_empty()).cloned();
+            let pairs: Vec<_> = now.iter().filter_map(|i| Some((before(i)?, i))).collect();
+            let gone = |(old, new): &(Arc<Ipod>, &Arc<Ipod>)| {
+                let there: HashSet<&Path> = new.songs.iter().map(|t| t.path.as_path()).collect();
+                old.songs.iter().map(|t| t.path.clone()).filter(|p| !there.contains(p.as_path())).collect::<Vec<_>>()
+            };
+            // While another program writes the list it may be missing, or cut short.
+            let is_whole = |i: &Ipod| i.trouble.is_none() && i.damaged == 0 && !i.songs.is_empty();
+            let gone: Vec<PathBuf> = pairs.iter().filter(|(_, new)| is_whole(new)).flat_map(gone).collect();
+            if !gone.is_empty() {
+                self.let_go(&gone.iter().map(PathBuf::as_path).collect());
+            }
+        }
         if self.ui.now.track.is_some() {
             let new = now.iter().filter(|i| self.ipods.iter().all(|k| !Arc::ptr_eq(i, k)));
             let songs: HashMap<&Path, &Arc<Track>> = new.flat_map(|i| &i.songs).map(|t| (t.path.as_path(), t)).collect();
@@ -349,6 +365,14 @@ impl App {
     fn change(&mut self, place: Place, change: Change) {
         match place {
             Some(root) => {
+                if let Change::DeleteSongs(songs) = &change {
+                    let gone: HashSet<&Path> = songs.iter().map(|t| t.path.as_path()).collect();
+                    self.let_go(&gone);
+                    self.ui.say(match &songs[..] {
+                        [one] => format!("Deleting “{}”…", one.title),
+                        all => format!("Deleting {} songs…", all.len()),
+                    });
+                }
                 self.changes.push_back((root, change));
                 self.next_change();
             }
@@ -360,19 +384,41 @@ impl App {
         }
     }
 
+    /// These files are to go, or are gone: they aren't played any more, and if one of them plays, the next song comes.
+    fn let_go(&mut self, gone: &HashSet<&Path>) {
+        let all = self.queue.without(|t| gone.contains(t.path.as_path()));
+        self.does(all);
+        if self.ui.now.track.as_ref().is_some_and(|t| gone.contains(t.path.as_path())) {
+            let next = self.queue.step(true, 0.0, self.ui.now.playing);
+            if next.is_empty() {
+                self.forget_song();
+            } else {
+                self.does(next);
+                self.new_song();
+            }
+        }
+    }
+
     /// One at a time: each reads the list as the one before has left it.
     fn next_change(&mut self) {
         if self.changing.is_none() && let Some((root, change)) = self.changes.pop_front() {
             let proxy = self.proxy.clone();
-            self.changing = Some((root.clone(), Changing::start(root, change, move |done| drop(proxy.send_event(Msg::Changed(done))))));
+            let going = if let Change::DeleteSongs(songs) = &change { songs.iter().map(|t| t.path.clone()).collect() } else { HashSet::new() };
+            self.changing = Some((root.clone(), Changing::start(root, change, self.data.clone(), move |done| drop(proxy.send_event(Msg::Changed(done)))), going));
         }
         self.ui.changing = self.changing.iter().map(|c| &c.0).chain(self.changes.iter().map(|c| &c.0)).cloned().collect();
     }
 
     fn changed(&mut self, done: Result<String, String>) {
-        let root = self.changing.take().map(|c| c.0);
-        if done.is_err() && let Some(root) = root.filter(|r| !r.is_dir()) {
-            self.changes.retain(|c| c.0 != root);
+        if let (Some((root, _, kept)), true) = (self.changing.take(), done.is_err()) {
+            if !root.is_dir() {
+                self.changes.retain(|c| c.0 != root);
+            } else if !kept.is_empty() {
+                let again = self.queue.with(|t| kept.contains(&t.path));
+                self.does(again);
+            }
+            // Closing it now, nobody would read why.
+            self.closing = false;
         }
         let (Ok(said) | Err(said)) = done;
         self.ui.say(said);
@@ -385,11 +431,11 @@ impl App {
         self.copying.is_some() || self.changing.is_some()
     }
 
-    fn copy(&mut self, root: PathBuf, songs: Vec<Arc<Track>>) {
+    fn copy(&mut self, root: PathBuf, order: Order) {
         let Some(ipod) = self.ipods.iter().find(|i| i.root == root).filter(|_| self.copying.is_none()) else { return };
-        self.ui.copying = Some(Progress { to: ipod.name.clone(), root: root.clone(), done: 0, of: songs.len(), title: String::new(), stopping: false });
+        self.ui.copying = Some(Progress { to: ipod.name.clone(), root: root.clone(), done: 0, of: order.songs.len(), title: String::new(), stopping: false });
         let proxy = self.proxy.clone();
-        self.copying = Some(Copying::start(root, songs, copy::ffmpeg(), self.data.clone(), move |t| drop(proxy.send_event(Msg::Copy(t)))));
+        self.copying = Some(Copying::start(root, order, copy::ffmpeg(), self.data.clone(), move |t| drop(proxy.send_event(Msg::Copy(t)))));
     }
 
     fn copy_says(&mut self, told: Told) {
@@ -406,6 +452,7 @@ impl App {
         self.copying = None;
         let (to, root) = self.ui.copying.take().map_or(Default::default(), |p| (p.to, p.root));
         self.lost = Some(root).filter(|r| outcome.trouble.is_some() && !r.is_dir());
+        self.closing &= outcome.trouble.is_none();
         self.ui.settle();
         let _ = self.ask.send(Ask::Look);
         self.ui.say(said(&outcome, &to));
@@ -505,7 +552,7 @@ impl App {
                 let _ = self.ask.send(Ask::LookAgain);
                 self.scan();
             }
-            Act::Copy(root, songs) => self.copy(root, songs),
+            Act::Copy(root, order) => self.copy(root, order),
             Act::StopCopying => {
                 if let Some(copying) = &self.copying {
                     copying.stop();
@@ -517,7 +564,7 @@ impl App {
                     self.forget_song();
                 }
                 // Nor may it have opened the one that follows.
-                let all = self.queue.without(&root);
+                let all = self.queue.without(|t| t.path.starts_with(&root));
                 self.does(all);
                 let _ = self.ask.send(Ask::Eject(root));
             }
@@ -807,7 +854,11 @@ impl ApplicationHandler<Msg> for App {
                 (self.ui.shift, self.ui.control) = (self.keys.shift_key(), self.keys.control_key());
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                self.key(&event.logical_key, events);
+                // A key that is held answers no question, and deletes no more than one.
+                let once = matches!(event.logical_key, WinitKey::Named(NamedKey::Enter)) || matches!(event.logical_key, WinitKey::Named(NamedKey::Delete)) && !self.ui.is_writing();
+                if !(event.repeat && once) {
+                    self.key(&event.logical_key, events);
+                }
                 self.dirty = Dirty::All;
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -839,16 +890,27 @@ impl ApplicationHandler<Msg> for App {
                 } else if let (Some(edge), Some((window, _))) = (self.edge(), &self.window) {
                     let _ = window.drag_resize_window(edge);
                 } else {
-                    let (at, (x, y)) = self.clicked;
-                    let near = (self.mouse.0 - x).abs() < 5.0 && (self.mouse.1 - y).abs() < 5.0;
-                    let double = near && at.elapsed() < Duration::from_millis(500);
+                    let again = |(at, (x, y)): (Instant, (f32, f32))| (self.mouse.0 - x).abs() < 5.0 && (self.mouse.1 - y).abs() < 5.0 && at.elapsed() < Duration::from_millis(500);
+                    let double = again(self.clicked);
+                    let at = self.clicked.0;
+                    // The other half of a double click on an item of the menu, or on a button that asks something or answers it:
+                    // it isn't meant for the row under it, much less for an answer that has come up there.
+                    if again(self.asked) {
+                        self.asked.1 = (-99.0, -99.0);
+                        return;
+                    }
+                    let asks = self.ui.is_asking();
                     // A third click is a first one again.
                     self.clicked = if double { (at, (-99.0, -99.0)) } else { (Instant::now(), self.mouse) };
-                    // A second click on an item of the menu isn't meant for the row under it.
-                    if self.ui.has_menu() {
+                    let (menu, item) = (self.ui.has_menu(), self.ui.is_item(self.mouse));
+                    self.ui.mouse_down(self.mouse, double, &mut acts);
+                    let is_done = item || asks != self.ui.is_asking();
+                    if menu || is_done {
                         self.clicked.1 = (-99.0, -99.0);
                     }
-                    self.ui.mouse_down(self.mouse, double, &mut acts);
+                    if is_done {
+                        self.asked = (Instant::now(), self.mouse);
+                    }
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
@@ -931,16 +993,28 @@ fn selecting(path: &Path) -> String {
 
 /// How the copying went, in one line.
 fn said(o: &copy::Outcome, to: &str) -> String {
-    let songs = if o.copied == 1 { "1 song was".into() } else { format!("{} songs were", o.copied) };
-    let copied = format!("{songs} copied to “{to}”");
-    match (&o.trouble, o.failed.first()) {
-        (Some(why), _) if o.copied == 0 => format!("Nothing was copied. {why}"),
+    let songs = if o.copied == 1 { "1 song".into() } else { format!("{} songs", o.copied) };
+    let what = match &o.lists[..] {
+        [] => songs,
+        lists => {
+            let lists = if let [one] = lists { format!("the playlist “{one}”") } else { format!("{} playlists", lists.len()) };
+            if o.copied > 0 { format!("{songs} and {lists}") } else { lists.replacen("the", "The", 1) }
+        }
+    };
+    let copied = format!("{what} {} copied to “{to}”", if o.copied + o.lists.len() == 1 { "was" } else { "were" });
+    let said = match (&o.trouble, o.failed.first()) {
+        (Some(why), _) if o.copied + o.lists.len() == 0 => format!("Nothing was copied. {why}"),
         (Some(why), _) => format!("{copied}, then it stopped. {why}"),
-        (None, Some((title, why))) if o.copied == 0 && o.failed.len() == 1 => format!("“{title}” wasn't copied: {why}"),
+        (None, Some((title, why))) if o.copied + o.lists.len() == 0 && o.failed.len() == 1 => format!("“{title}” wasn't copied: {why}"),
         (None, Some((title, why))) if o.failed.len() == 1 => format!("{copied}, but not “{title}”: {why}"),
         (None, Some((title, why))) => format!("{copied}, {} were not. “{title}”: {why}", o.failed.len()),
         (None, None) if o.stopped => format!("Stopped. {copied}"),
         (None, None) => copied,
+    };
+    match &o.unfinished[..] {
+        [] => said,
+        [one] => format!("{said}. The playlist “{one}” isn't finished"),
+        all => format!("{said}. {} playlists aren't finished", all.len()),
     }
 }
 
@@ -1059,6 +1133,24 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_the_copying_went() {
+        let lists = |n: usize| ["Haza", "Más"][..n].iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        let said = |copied, n, failed: &[&str], stopped, trouble: Option<&str>| {
+            said(&copy::Outcome { copied, lists: lists(n), unfinished: vec![], failed: failed.iter().map(|f| (f.to_string(), "no".into())).collect(), stopped, trouble: trouble.map(String::from) }, "X")
+        };
+        assert_eq!(said(1, 0, &[], false, None), "1 song was copied to “X”");
+        assert_eq!(said(2, 1, &[], false, None), "2 songs and the playlist “Haza” were copied to “X”");
+        assert_eq!(said(0, 1, &[], false, None), "The playlist “Haza” was copied to “X”");
+        assert_eq!(said(0, 2, &["a"], false, None), "2 playlists were copied to “X”, but not “a”: no");
+        assert_eq!(said(3, 0, &["a", "b"], false, None), "3 songs were copied to “X”, 2 were not. “a”: no");
+        assert_eq!(said(0, 0, &["a"], false, None), "“a” wasn't copied: no");
+        assert_eq!(said(0, 0, &[], false, Some("Full")), "Nothing was copied. Full");
+        assert_eq!(said(1, 1, &[], true, None), "Stopped. 1 song and the playlist “Haza” were copied to “X”");
+        let part = |n: usize| super::said(&copy::Outcome { copied: 1, unfinished: lists(n), stopped: true, ..Default::default() }, "X");
+        assert_eq!((part(1).as_str(), part(2).as_str()), ("Stopped. 1 song was copied to “X”. The playlist “Haza” isn't finished", "Stopped. 1 song was copied to “X”. 2 playlists aren't finished"));
+    }
 
     #[test]
     fn what_explorer_is_told() {

@@ -27,6 +27,16 @@ pub fn parse(file: &[u8]) -> Option<Vec<Entry>> {
     Some(entries.map(|e| Entry { plays: get_u32(e, 0).unwrap_or(0), rating: e.get(12).copied().filter(|_| size >= 16).unwrap_or(0) }).collect())
 }
 
+/// The songs of an On-The-Go list, by place in the database: the iPod keeps one that was made on it in a file like the
+/// above ("OTGPlaylistInfo"), until its database changes. None when it isn't one.
+pub fn on_the_go(file: &[u8]) -> Option<Vec<u32>> {
+    let (header, size, count) = (get_u32(file, 4)? as usize, get_u32(file, 8)? as usize, get_u32(file, 12)?);
+    if !file.starts_with(b"mhpo") || header < 16 || size < 4 || count > 1_000_000 {
+        return None;
+    }
+    Some(file.get(header..)?.chunks_exact(size).take(count as usize).filter_map(|e| get_u32(e, 0)).collect())
+}
+
 /// Show them on the songs. How many songs that changed: none when the file belongs to another state of the database.
 pub fn show(entries: &[Entry], db: &Database, library: &mut Library) -> usize {
     if db.track_count() != entries.len() {

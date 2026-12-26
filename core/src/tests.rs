@@ -4,11 +4,11 @@ use crate::chunk::put_u32;
 use crate::device::{Device, Generation, System};
 use crate::edit::{Database, NewTrack, TrackEdit};
 use crate::play_counts::{self, Entry};
-use crate::put::{self, Song, Writer};
+use crate::put::{self, Saved, Song, Writer};
 use crate::read::Library;
 use crate::safe_write::{self, Expected};
 use crate::sign::{self, Scheme};
-use crate::{Error, hash58, mac_time, sample, sysinfo};
+use crate::{Error, hash58, mac_time, order, sample, sysinfo};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -295,18 +295,21 @@ fn songs_are_put_onto_an_ipod() {
         length_ms: 1234, bitrate: 256, sample_rate: 44100, kind: put::MP3, has_lyrics: true };
     let open = || Writer::open(Device::find(&root, 0).unwrap());
     let mut writer = open().unwrap();
-    writer.add(&one, &song, &|| true).unwrap();
-    writer.add(&two, &Song { title: "two".into(), kind: put::AAC, ..Song::default() }, &|| true).unwrap();
+    writer.add(&one, &song, &|| true, &mut drop).unwrap();
+    writer.add(&two, &Song { title: "two".into(), kind: put::AAC, ..Song::default() }, &|| true, &mut drop).unwrap();
     assert_eq!(fs::read(&list).unwrap(), db, "nothing is listed before it is saved");
     // One that isn't there, an empty one, and one that is stopped halfway: they leave nothing behind.
     let there = files().len();
     fs::write(folder.file("empty.mp3"), "").unwrap();
     let asked = std::cell::Cell::new(0);
     let twice = || asked.replace(asked.get() + 1) < 2;
-    assert!(writer.add(&folder.file("none.mp3"), &song, &|| true).is_err() && writer.add(&folder.file("empty.mp3"), &song, &|| true).is_err());
-    assert!(matches!(writer.add(&one, &song, &twice), Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted));
+    assert!(writer.add(&folder.file("none.mp3"), &song, &|| true, &mut drop).is_err() && writer.add(&folder.file("empty.mp3"), &song, &|| true, &mut drop).is_err());
+    // Where it was going to be is known before anything is in it.
+    let mut begun = vec![];
+    assert!(matches!(writer.add(&one, &song, &twice, &mut |p| begun.push(p)), Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted));
+    assert!(begun.len() == 1 && begun[0].0.starts_with(":iPod_Control:Music:F0") && begun[0].1 == 0);
     assert_eq!((files().len(), there), (old.len() + 2, old.len() + 2));
-    assert_eq!(writer.save().unwrap(), 2);
+    assert_eq!(writer.save().unwrap(), Saved { added: 2, left: 0 });
 
     let bytes = fs::read(&list).unwrap();
     assert_eq!(sign::matches(&bytes, guid), Some(true));
@@ -329,32 +332,38 @@ fn songs_are_put_onto_an_ipod() {
     // Left over from a time when it was pulled out: only what we made, and only if it isn't listed.
     fs::write(music.join("F00/ipcm1.mp3"), "left").unwrap();
     fs::write(music.join("F00/ipcm2.mp3"), "another size").unwrap();
+    fs::write(music.join("F00/ipcm3.mp3"), "part of on").unwrap();
     let left = |l: &str, n| (format!(":iPod_Control:Music:{l}"), n);
-    let all = [left("F00:ipcm1.mp3", 4), left("F00:ipcm2.mp3", 4), left("F00:none.mp3", 4), (location.clone(), 600_000), (":iPod_Control:iTunes:iTunesDB".into(), bytes.len() as u32), left("..:iTunes:iTunesDB", bytes.len() as u32)];
-    assert_eq!((open().unwrap().clean(&all), files().len()), (1, there + 1));
+    // Pulled out again meanwhile: then all of them seem to be gone, but aren't.
+    let (writer, away) = (open().unwrap(), root.join("pulled out"));
+    fs::rename(root.join("iPod_Control"), &away).unwrap();
+    assert_eq!(writer.clean(vec![left("F00:ipcm1.mp3", 4), left("F00:ipcm3.mp3", 0)]).len(), 2);
+    fs::rename(&away, root.join("iPod_Control")).unwrap();
+    let all = [left("F00:ipcm3.mp3", 0), (location.clone(), 0), left("F00:ipcm1.mp3", 4), left("F00:ipcm2.mp3", 4), left("F00:none.mp3", 4), (location.clone(), 600_000), (":iPod_Control:iTunes:iTunesDB".into(), bytes.len() as u32), left("..:iTunes:iTunesDB", bytes.len() as u32)];
+    assert_eq!((open().unwrap().clean(all.to_vec()), files().len()), (vec![], there + 1));
     assert!(list.exists() && music.join("F00/ipcm2.mp3").exists());
 
     // Given up, or the list was changed by somebody else: all is as it was.
     let old = files();
     let mut writer = open().unwrap();
-    writer.add(&one, &song, &|| true).unwrap();
+    writer.add(&one, &song, &|| true, &mut drop).unwrap();
     drop(writer);
     assert_eq!(files(), old);
     let mut writer = open().unwrap();
-    writer.add(&one, &song, &|| true).unwrap();
+    writer.add(&one, &song, &|| true, &mut drop).unwrap();
     fs::write(&list, &db).unwrap();
     assert!(matches!(writer.save(), Err(Error::Refused(_))) && files() == old && fs::read(&list).unwrap() == db);
 
     // Changes alone: the plays that were counted go in with them, and nothing is written when nothing is different.
     let now = || fs::read(&list).unwrap();
-    assert_eq!((open().unwrap().save().unwrap(), now() == db), (0, true));
+    assert_eq!((open().unwrap().save().unwrap(), now() == db), (Saved::default(), true));
     fs::write(&counts, &played).unwrap();
     let mut writer = open().unwrap();
     let first = before.tracks[0].id;
     assert!(writer.database().edit_track(first, &TrackEdit { title: Some("Más"), rating: Some(100), ..TrackEdit::default() }));
     let pid = writer.database().create_playlist("Új").unwrap();
     assert!(writer.database().add_to_playlist(pid, &[first]));
-    assert_eq!(writer.save().unwrap(), 0);
+    assert_eq!(writer.save().unwrap(), Saved::default());
     let after = Library::read(&now()).unwrap();
     assert_eq!((after.tracks[0].title.as_deref(), after.tracks[0].rating, after.tracks[0].play_count, counts.exists()), (Some("Más"), 100, before.tracks[0].play_count + 3, false));
     assert!(after.tracks[1..].iter().zip(&before.tracks[1..]).all(|(a, b)| a.play_count == b.play_count + 3 && a.title == b.title) && sign::matches(&now(), guid) == Some(true));
@@ -376,6 +385,195 @@ fn songs_are_put_onto_an_ipod() {
     assert!(!refused(), "a mini, unsigned");
     fs::remove_file(&list).unwrap();
     assert!(refused());
+}
+
+#[test]
+fn songs_are_deleted_from_an_ipod() {
+    let folder = Folder::new("delete");
+    let db = sample::database(6);
+    let root = ipod(&folder, "ModelNumStr: M9807\n", &db);
+    let (list, counts, music) = (root.join("iPod_Control/iTunes/iTunesDB"), root.join("iPod_Control/iTunes/Play Counts"), root.join("iPod_Control/Music"));
+    let open = || Writer::open(Device::find(&root, 0).unwrap()).unwrap();
+    let read = || Library::read(&fs::read(&list).unwrap()).unwrap();
+    let files = || walk(&music).iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+    fs::create_dir_all(music.join("F00")).unwrap();
+    (1..=6).filter(|i| *i != 4).for_each(|i| fs::write(music.join(format!("F00/{i}.mp3")), "x".repeat(i)).unwrap());
+    // The third has the file of the second, under another spelling; the fifth is outside of where songs are.
+    let mut writer = open();
+    let pid = writer.database().create_playlist("Lista").unwrap();
+    writer.database().add_to_playlist(pid, &[106, 102, 101, 103]);
+    writer.save().unwrap();
+    let mut bytes = fs::read(&list).unwrap();
+    let text = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+    let mut put = |from: &str, to: &str| {
+        let (from, to) = (text(from), text(to));
+        let at = bytes.windows(from.len()).position(|w| w == from).unwrap();
+        bytes[at..at + to.len()].copy_from_slice(&to);
+    };
+    put(":iPod_Control:Music:F00:3.mp3", ":IPOD_CONTROL:Music:f00:2.MP3");
+    put(":iPod_Control:Music:F00:5.mp3", ":iPod_Control:Other:F00:5.mp3");
+    fs::write(&list, &bytes).unwrap();
+    fs::create_dir_all(root.join("iPod_Control/Other/F00")).unwrap();
+    fs::write(root.join("iPod_Control/Other/F00/5.mp3"), "5").unwrap();
+    // The last was played on the iPod: by place, so it must be counted before any goes.
+    fs::write(&counts, [0x7064_686Du32, 0x60, 16, 6].into_iter().chain([0; 20]).chain((0..6).flat_map(|i| [4 * (i == 5) as u32, 0, 0, 0])).flat_map(u32::to_le_bytes).collect::<Vec<_>>()).unwrap();
+
+    let of = |ids: &[u32]| ids.iter().copied().collect();
+    let placed = |i: u32| (format!(":iPod_Control:Music:F00:{i}.mp3"), i);
+    // Two with the same number: the other one would go as well.
+    let second = (0..bytes.len()).filter(|i| bytes[*i..].starts_with(b"mhit")).nth(1).unwrap();
+    let mut doubled = bytes.clone();
+    put_u32(&mut doubled[second..], 0x10, 101).unwrap();
+    fs::write(&list, &doubled).unwrap();
+    assert!(matches!(open().remove(&of(&[101])), Err(Error::Refused(_))) && files().len() == 5);
+    fs::write(&list, &bytes).unwrap();
+    // Not saved: nothing has happened.
+    assert_eq!(open().remove(&of(&[101])).unwrap(), [placed(1)]);
+    assert_eq!((fs::read(&list).unwrap() == bytes, files().len()), (true, 5));
+    // A file that another song has too, one that isn't there, one that isn't ours to delete.
+    let mut writer = open();
+    assert_eq!(writer.remove(&of(&[101, 102, 104, 105])).unwrap(), [placed(1)]);
+    assert_eq!(files().len(), 5, "first the list");
+    assert_eq!(writer.save().unwrap(), Saved::default());
+    let now = read();
+    assert_eq!((now.tracks.iter().map(|t| t.id).collect::<Vec<_>>(), files(), counts.exists()), (vec![103, 106], ["2", "3", "5", "6"].map(|n| format!("{n}.mp3")).to_vec(), false));
+    assert_eq!((now.tracks[1].play_count, root.join("iPod_Control/Other/F00/5.mp3").exists(), now.warnings.len()), (4, true, 0));
+    let lists = |l: &Library| l.playlists.iter().map(|p| (p.is_master, p.tracks.clone())).collect::<Vec<_>>();
+    assert_eq!(lists(&now), [(true, vec![103, 106]), (false, vec![106, 103])]);
+    // Now it has the file alone; a read-only one goes too, and one that is open does as soon as it is closed.
+    let six = music.join("F00/6.mp3");
+    let mut may = fs::metadata(&six).unwrap().permissions();
+    may.set_readonly(true);
+    fs::set_permissions(&six, may).unwrap();
+    let playing = fs::File::open(music.join("F00/2.mp3")).unwrap();
+    let mut writer = open();
+    assert_eq!(writer.remove(&of(&[103, 106])).unwrap().len(), 2);
+    assert_eq!(writer.save().unwrap(), Saved::default());
+    drop(playing);
+    assert_eq!((files(), read().tracks.len(), lists(&read())), (vec!["3.mp3".into(), "5.mp3".into()], 0, vec![(true, vec![]), (false, vec![])]));
+
+    // Pulled out before the files were deleted: the note does it, but not to what is listed, or is another file.
+    fs::write(&list, &bytes).unwrap();
+    assert_eq!(open().clean(vec![placed(2), (":iPod_Control:Music:F00:5.mp3".into(), 4), (":IPOD_control:Music:F00:3.mp3".into(), 3)]), []);
+    assert_eq!((files(), open().identity()), (vec!["5.mp3".to_string()], "90".to_string()));
+    // One that can't be deleted waits for the next time.
+    fs::write(music.join("F00/1.mp3"), "x").unwrap();
+    let held = std::os::windows::fs::OpenOptionsExt::share_mode(fs::File::options().read(true), 1).open(music.join("F00/1.mp3")).unwrap();
+    let mut writer = open();
+    writer.remove(&of(&[101])).unwrap();
+    assert_eq!(writer.save().unwrap(), Saved { added: 0, left: 1 });
+    assert_eq!(open().clean(vec![placed(1)]), [placed(1)]);
+    drop(held);
+    assert_eq!((open().clean(vec![placed(1)]), files().len()), (vec![], 1));
+}
+
+#[test]
+fn what_goes_by_place_in_the_list() {
+    let folder = Folder::new("places");
+    let mut db = Database::parse(&sample::database(6)).unwrap();
+    // iTunes' own sorting is in every copy of the master playlist.
+    let sorted = |p: &[u8]| (p[0x14] != 0).then(|| order::tests::with_lists(p, &[(3, &[5, 4, 3, 2, 1, 0], &[('S', 0, 6)])]));
+    db.each_prefix(sorted);
+    let bytes = db.to_bytes().unwrap();
+    let root = ipod(&folder, "ModelNumStr: M9807\n", &bytes);
+    let itunes = root.join("iPod_Control/iTunes");
+    let open = || Writer::open(Device::find(&root, 0).unwrap()).unwrap();
+    let read = || Library::read(&fs::read(itunes.join("iTunesDB")).unwrap()).unwrap();
+    let indexes = || {
+        let found = std::cell::RefCell::new(vec![]);
+        Database::parse(&fs::read(itunes.join("iTunesDB")).unwrap()).unwrap().each_prefix(|p| {
+            found.borrow_mut().extend(order::tests::lists(p));
+            None
+        });
+        found.into_inner()
+    };
+    let numbers = |all: &[u32]| all.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+    let on_the_go = |places: &[u32]| [&b"mhpo"[..], &numbers(&[0x14, 4, places.len() as u32, 77]), &numbers(places)].concat();
+    // Lists made on the iPod, one of them only of a song that goes.
+    fs::write(itunes.join("OTGPlaylistInfo"), on_the_go(&[4, 1, 0])).unwrap();
+    fs::write(itunes.join("otgplaylistinfo_1"), on_the_go(&[1])).unwrap();
+    fs::write(itunes.join("OTGPlaylistInfo_2"), "not one").unwrap();
+    fs::write(itunes.join("OTGPlaylistInfo_10"), on_the_go(&[5])).unwrap();
+    let counts = |songs: u32| [&b"mhdp"[..], &numbers(&[0x60, 16, songs]), &[0; 80], &numbers(&vec![3; songs as usize * 4])].concat();
+    // Nothing changed: nothing is written, all of it waits.
+    assert_eq!((open().save().unwrap(), itunes.join("OTGPlaylistInfo").exists(), read().playlists.len()), (Saved::default(), true, 1));
+
+    let mut writer = open();
+    writer.remove(&[102].into()).unwrap();
+    writer.save().unwrap();
+    let now = read();
+    assert_eq!((now.tracks.len(), now.warnings.len()), (5, 0));
+    let lists: Vec<_> = now.playlists.iter().filter(|p| !p.is_master).map(|p| (p.name.as_str(), p.tracks.clone())).collect();
+    assert_eq!(lists, [("On-The-Go 1", vec![105, 101]), ("On-The-Go 2", vec![106])]);
+    let left: Vec<_> = walk(&itunes).into_iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).filter(|n| n.to_lowercase().starts_with("otg")).collect();
+    assert_eq!(left, ["OTGPlaylistInfo.bak", "OTGPlaylistInfo_10.bak", "OTGPlaylistInfo_2", "otgplaylistinfo_1.bak"]);
+    assert_eq!(indexes(), [(52, 3, vec![4, 3, 2, 1, 0]), (53, 3, vec!['S' as u32, 0, 5]), (52, 3, vec![4, 3, 2, 1, 0]), (53, 3, vec!['S' as u32, 0, 5])]);
+    // Another list from the iPod gets another name, but the same one isn't made twice; and stars don't change the order.
+    fs::write(itunes.join("OTGPlaylistInfo"), on_the_go(&[0])).unwrap();
+    fs::write(itunes.join("OTGPlaylistInfo_1"), on_the_go(&[4])).unwrap();
+    let rate = |stars: u8| {
+        let mut writer = open();
+        writer.database().edit_track(101, &TrackEdit { rating: Some(stars * 20), ..Default::default() });
+        writer.save().unwrap();
+        (read().playlists.len(), read().playlists.last().unwrap().name.clone())
+    };
+    assert_eq!((rate(4), indexes().len()), ((4, "On-The-Go 3".into()), 4));
+    // Those of another state of the list aren't these songs: by a place that isn't there, by the count of plays, or by the
+    // time, unless that count is right. Nor is such a count taken for one of these songs, once there are as many.
+    let old = |file: &str| fs::File::options().write(true).open(itunes.join(file)).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    for (i, (places, count, is_old, is_ours)) in [(vec![2, 5], None, false, false), (vec![2], Some(6), false, false), (vec![2], None, true, false), (vec![2], Some(5), true, true)].into_iter().enumerate() {
+        fs::write(itunes.join("OTGPlaylistInfo"), on_the_go(&places)).unwrap();
+        count.iter().for_each(|n| fs::write(itunes.join("Play Counts"), counts(*n)).unwrap());
+        if is_old {
+            old("OTGPlaylistInfo");
+        }
+        assert_eq!((rate(i as u8), itunes.join("OTGPlaylistInfo").exists(), itunes.join("Play Counts").exists()), ((4 + is_ours as usize, format!("On-The-Go {}", 3 + is_ours as usize)), false, false), "{i}");
+        assert_eq!(fs::read(itunes.join("OTGPlaylistInfo.bak")).unwrap(), on_the_go(&places));
+        assert_eq!(read().tracks.iter().map(|t| t.play_count).sum::<u32>(), 15 * is_ours as u32);
+    }
+    assert_eq!(fs::read(itunes.join("Play Counts.bak")).unwrap(), counts(6));
+    // A name does, and a new song would be missing in it.
+    let mut writer = open();
+    writer.database().edit_track(101, &TrackEdit { title: Some("Zebra"), ..Default::default() });
+    writer.save().unwrap();
+    assert_eq!((indexes().len(), read().tracks[0].title.as_deref(), read().warnings.len()), (0, Some("Zebra"), 0));
+    fs::write(itunes.join("iTunesDB"), &bytes).unwrap();
+    let mut db = Database::parse(&bytes).unwrap();
+    db.add_track(&NewTrack { id: 107, title: "Új", location: ":x", ..Default::default() }).unwrap();
+    fs::write(itunes.join("iTunesDB"), db.to_bytes().unwrap()).unwrap();
+    assert_eq!((indexes().len(), read().tracks.len(), read().playlists[0].tracks.len(), read().warnings.len()), (0, 7, 7, 0));
+}
+
+#[test]
+fn a_podcast_goes_with_its_last_episode() {
+    let mut db = Database::parse(&sample::database(4)).unwrap();
+    db.create_playlist_as("Podcasts", 0x77).unwrap();
+    db.add_to_playlist(0x77, &[101, 102, 103, 104]);
+    // The first and the third are made the names of two podcasts, which the ones after them belong to.
+    let mut bytes = db.to_bytes().unwrap();
+    let start = bytes.windows(4).rposition(|w| w == b"mhyp").unwrap();
+    let members: Vec<usize> = (start..bytes.len() - 4).filter(|i| bytes[*i..].starts_with(b"mhip")).collect();
+    for (i, at) in members.iter().enumerate() {
+        let group = 900 + i as u32 / 2;
+        let mut put = |field: usize, value: u32| put_u32(&mut bytes[*at..], field, value).unwrap();
+        if i % 2 == 0 {
+            put(0x10, 0x100);
+            put(0x14, group);
+            put(0x18, 0);
+        } else {
+            put(0x20, group);
+        }
+    }
+    let mut db = Database::parse(&bytes).unwrap();
+    assert_eq!((members.len(), db.free_track_id()), (4, Some(902)), "not the number of a podcast");
+    assert_eq!((db.remove_tracks(&[102, 0].into()), db.free_track_id()), (1, Some(902)));
+    let count = |db: &Database| {
+        let bytes = db.to_bytes().unwrap();
+        bytes[bytes.windows(4).rposition(|w| w == b"mhyp").unwrap()..].windows(4).filter(|w| *w == b"mhip").count()
+    };
+    assert_eq!(count(&db), 2);
+    db.remove_tracks(&[104].into());
+    assert_eq!((count(&db), db.free_track_id()), (0, Some(104)));
 }
 
 fn walk(folder: &Path) -> Vec<PathBuf> {

@@ -74,21 +74,56 @@ impl List {
 }
 
 impl Ipod {
-    /// Those of the songs that aren't on it yet.
-    pub fn missing(&self, songs: &[Arc<Track>]) -> Vec<Arc<Track>> {
-        let mut by_title: HashMap<String, Vec<&Track>> = HashMap::new();
-        self.songs.iter().for_each(|t| by_title.entry(library::fold(&t.title)).or_default().push(t));
-        let there = |t: &Track| by_title.get(&library::fold(&t.title)).is_some_and(|all| all.iter().any(|o| same_song(t, o)));
-        songs.iter().filter(|t| !there(t)).cloned().collect()
+    pub fn lists_the_same(&self, other: &Ipod) -> bool {
+        self.root == other.root && self.refuses == other.refuses && same_songs(&self.songs, &other.songs) && self.playlists == other.playlists
     }
 }
 
+/// Songs of one place, to look for those of another among them.
+pub struct Known<'a>(HashMap<String, Vec<&'a Arc<Track>>>);
+
+impl<'a> Known<'a> {
+    pub fn new(songs: &'a [Arc<Track>]) -> Known<'a> {
+        let mut by_title: HashMap<String, Vec<_>> = HashMap::new();
+        songs.iter().for_each(|t| by_title.entry(library::fold(&t.title)).or_default().push(t));
+        Known(by_title)
+    }
+
+    /// Files with the same recording, as sure as it must be before the other one is deleted: everything that is known of
+    /// both has to be the same.
+    pub fn files<'b>(&'b self, song: &'b Track) -> impl Iterator<Item = &'a Arc<Track>> + 'b {
+        let all = self.0.get(&library::fold(&song.title)).into_iter().flatten().copied();
+        let is_named = !(song.artist.trim().is_empty() && song.album.trim().is_empty());
+        all.filter(move |t| is_named && first_artist(song) == first_artist(t) && library::fold(&song.album) == library::fold(&t.album) && one_number(song, t) && (t.seconds - song.seconds).abs() < 3.0 && t.path.is_file())
+    }
+
+    /// The same song: if there are several, one that can be played, and the one that is most like it.
+    pub fn find(&self, song: &Track) -> Option<&'a Arc<Track>> {
+        let all = self.0.get(&library::fold(&song.title))?.iter().filter(|t| same_song(song, t));
+        let far = |t: &Track| (t.gone, library::fold(&t.album) != library::fold(&song.album), !one_number(t, song), ((t.seconds - song.seconds).abs() * 10.0) as u64);
+        all.min_by_key(|t| far(t)).copied()
+    }
+}
+
+fn first_artist(t: &Track) -> String {
+    library::fold(t.artist.split([';', ',', '/', '&']).next().unwrap_or_default()).trim().to_string()
+}
+
+/// Their numbers on the album don't say that they are two.
+fn one_number(a: &Track, b: &Track) -> bool {
+    let (a, b) = (a.place % 1000, b.place % 1000);
+    a == b || a == 0 || b == 0
+}
+
 /// Two of the same title. Programs don't agree on how several artists are written, nor on an album's name; so one of
-/// the two may be different, if the length is the same.
+/// the two may be different, if the length is the same. Nor do they always agree on the length: it doesn't matter for
+/// the same song of an album.
 fn same_song(a: &Track, b: &Track) -> bool {
-    let artist = |t: &Track| library::fold(t.artist.split([';', ',', '/', '&']).next().unwrap_or_default()).trim().to_string();
-    let (album, artist) = (library::fold(&a.album) == library::fold(&b.album), artist(a) == artist(b));
-    album && artist || (album || artist) && (a.seconds - b.seconds).abs() < 3.0
+    let (album, artist) = (library::fold(&a.album) == library::fold(&b.album), first_artist(a) == first_artist(b));
+    // Two that have no artist, or no album, don't have the same one.
+    let (one_album, one_artist) = (album && !a.album.trim().is_empty(), artist && !a.artist.trim().is_empty());
+    let close = (a.seconds - b.seconds).abs() < 3.0;
+    album && artist && (close || (one_album || one_artist) && one_number(a, b)) || (one_album || one_artist) && close
 }
 
 static PRETENDING: AtomicBool = AtomicBool::new(cfg!(test));
@@ -426,6 +461,35 @@ pub mod tests {
         let songs: Vec<_> = (0..6).map(song).collect();
         Ipod { root: root.into(), name: "ANNAIPOD".into(), model: "iPod mini (2nd gen)".into(), gone: 6 - files, space: Some((1 << 30, 4 << 30)),
             playlists: vec![List { pid: 11, name: "Party".into(), songs: vec![songs[3].clone(), songs[0].clone(), songs[3].clone()], ..List::default() }, List { pid: 12, name: "Empty".into(), ..List::default() }], songs, ..Ipod::default() }
+    }
+
+    #[test]
+    fn the_same_song_or_another() {
+        let song = |artist: &str, album: &str, seconds: f64, place: u32| {
+            let mut t = Track::named("Interlude", artist, album);
+            (t.seconds, t.place) = (seconds, place);
+            t
+        };
+        let is_same = |a: Track, b: Track| {
+            assert_eq!(same_song(&a, &b), same_song(&b, &a));
+            same_song(&a, &b)
+        };
+        let one = || song("A; B", "X", 60.0, 1003);
+        assert!(is_same(one(), song("a", "x", 61.0, 1003)) && is_same(one(), song("A", "X (Deluxe)", 61.0, 1009)) && is_same(one(), song("C", "X", 61.0, 0)));
+        // Programs measure some files differently; but an album may have several of that name.
+        assert!(is_same(one(), song("A", "X", 75.0, 3)) && is_same(one(), song("A", "X", 75.0, 0)) && !is_same(one(), song("A", "X", 75.0, 1009)));
+        assert!(!is_same(one(), song("A", "Y", 75.0, 1003)) && !is_same(one(), song("C", "Y", 60.0, 1003)));
+        // Of two there the right one is found; and a file here doesn't stand for the other one when that is to be deleted.
+        let me = |mut t: Track| {
+            t.path = std::env::current_exe().unwrap();
+            Arc::new(t)
+        };
+        let both = [me(song("A", "X", 61.0, 1009)), me(song("A", "X", 62.5, 1003))];
+        assert_eq!(Known::new(&both).find(&one()).unwrap().place, 1003);
+        let files = |here: Track, there: Track| Known::new(&[me(here)]).files(&there).count();
+        assert_eq!([song("a", "x", 61.0, 3), song("A", "X", 61.0, 0), song("A", "X", 61.0, 1009), song("A", "X (Live)", 61.0, 1003), song("A", "X", 75.0, 1003)].map(|t| files(one(), t)), [1, 1, 0, 0, 0]);
+        // Without any names it is the length alone; and no name isn't a name that they share.
+        assert!(is_same(song("", "", 60.0, 0), song("", "", 61.0, 0)) && !is_same(song("", "", 60.0, 0), song("", "", 75.0, 0)) && !is_same(song("", "X", 60.0, 0), song("", "Y", 60.0, 0)));
     }
 
     #[test]

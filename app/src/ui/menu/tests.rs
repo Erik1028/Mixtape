@@ -178,10 +178,10 @@ fn with_an_ipod() {
     ui.mouse_right(row(&ui, 1));
     assert!(choose(&mut ui, &format!("Copy to “{name}”…")).is_empty());
     let q = ui.question.as_ref().unwrap();
-    assert_eq!((q.all.songs.len(), q.all.songs[0].title.as_str(), q.one.is_none()), (1, "s01", true));
+    assert_eq!((q.all.order.songs.len(), q.all.order.songs[0].title.as_str(), q.one.is_none()), (1, "s01", true));
     let mut acts = vec![];
     ui.key(Key::Enter, &mut acts);
-    assert!(matches!(&acts[..], [Act::Copy(root, songs)] if root == Path::new("X:/") && songs.len() == 1));
+    assert!(matches!(&acts[..], [Act::Copy(root, order)] if root == Path::new("X:/") && order.songs.len() == 1));
     // One that is; and an album of which one is.
     ui.typed("exit");
     ui.mouse_right(row(&ui, at(&ui, "Exit")));
@@ -196,7 +196,7 @@ fn with_an_ipod() {
     ui.refill(false);
     ui.mouse_right(row(&ui, 0));
     choose(&mut ui, &format!("Copy to “{name}”…"));
-    assert_eq!(ui.question.take().map(|q| (q.all.songs.len(), q.all.there)), Some((1, 1)));
+    assert_eq!(ui.question.take().map(|q| (q.all.order.songs.len(), q.all.there)), Some((1, 1)));
 
     // On the iPod itself: nothing to copy there; one without its file can't be played.
     ui.mouse_right({ let r = ui.places().ipods[0]; (r.x + 30.0, r.y + 9.0) });
@@ -209,7 +209,7 @@ fn with_an_ipod() {
     assert_eq!(ui.on, Some(0));
     ui.show_ipod(0);
     ui.mouse_right(row(&ui, at(&ui, "p5")));
-    assert!(texts(&ui).starts_with(&["-Play".into(), "-Play next".into(), "-Add to queue".into()]) && texts(&ui).last().unwrap() == "-Show in folder");
+    assert!(texts(&ui).starts_with(&["-Play".into(), "-Play next".into(), "-Add to queue".into()]) && texts(&ui).ends_with(&["-Show in folder".into(), "Delete from the iPod…".into()]));
     ui.close_menu();
     // A playlist: as it was put together, with a song twice.
     ui.open_tab(3);

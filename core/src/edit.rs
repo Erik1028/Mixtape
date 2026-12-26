@@ -4,7 +4,7 @@
 
 use crate::chunk::{Reader, add, get_u32, get_u64, header, put, put_u32, text_mhod};
 use crate::read::database_header;
-use crate::{Error, Result};
+use crate::{Error, Result, order};
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 
@@ -63,6 +63,13 @@ pub struct TrackEdit<'a> {
     /// Stars times 20.
     pub rating: Option<u8>,
     pub play_count: Option<u32>,
+}
+
+impl TrackEdit<'_> {
+    /// Its place among the others may be another one now.
+    fn sorts(&self) -> bool {
+        [self.title, self.artist, self.album, self.album_artist, self.genre, self.composer].iter().any(Option::is_some) || self.track_number.is_some() || self.disc_number.is_some()
+    }
 }
 
 /// A song to put into the database. Its file is on the iPod already.
@@ -154,9 +161,11 @@ impl Database {
         self.tracks().iter().map(|t| get_u32(t, 0x10))
     }
 
-    /// An id no song has; None when they have run out.
+    /// An id no song has, nor a podcast in its playlist; None when they have run out.
     pub fn free_track_id(&self) -> Option<u32> {
-        self.track_ids().flatten().max().unwrap_or(0).checked_add(1)
+        let lists = self.datasets.iter().filter_map(|d| if let Items::Playlists(p) = &d.items { Some(p) } else { None });
+        let podcasts = lists.flatten().flat_map(|p| &p.members).filter(|m| is_podcast(m)).filter_map(|m| get_u32(m, 0x14));
+        self.track_ids().flatten().chain(podcasts).max().unwrap_or(0).checked_add(1)
     }
 
     /// A field of a song's header, when the header reaches that far.
@@ -176,6 +185,7 @@ impl Database {
         let tracks = self.tracks_mut().ok_or_else(|| Error::Damaged("The database has no song list to add to.".into()))?;
         tracks.push(new.to_chunk());
         self.places = None;
+        self.each_prefix(order::dropped);
         for lists in self.playlist_sets() {
             // Only a real master: a set whose first playlist is the podcasts' has none.
             if let Some(master) = lists.iter_mut().find(|p| p.is_master()) {
@@ -190,16 +200,32 @@ impl Database {
     pub fn remove_tracks(&mut self, ids: &HashSet<u32>) -> usize {
         let listed = |chunk: &[u8], at| get_u32(chunk, at).is_some_and(|id| ids.contains(&id));
         let Some(tracks) = self.tracks_mut() else { return 0 };
-        let before = tracks.len();
-        tracks.retain(|t| !listed(t, 0x10));
-        let removed = before - tracks.len();
+        let gone: Vec<bool> = tracks.iter().map(|t| listed(t, 0x10)).collect();
+        let removed = gone.iter().filter(|g| **g).count();
         if removed > 0 {
+            tracks.retain(|t| !listed(t, 0x10));
             self.places = None;
             for list in self.playlist_sets().flatten() {
-                list.members.retain(|m| !listed(m, 0x18));
+                let before = list.members.len();
+                list.members.retain(|m| is_podcast(m) || !listed(m, 0x18));
+                if list.members.len() < before {
+                    // A podcast none of whose episodes are left.
+                    let with: HashSet<_> = list.members.iter().filter(|m| !is_podcast(m)).map(|m| get_u32(m, 0x20)).collect();
+                    list.members.retain(|m| !is_podcast(m) || with.contains(&get_u32(m, 0x14)));
+                }
             }
+            self.each_prefix(|p| order::without(p, &gone));
         }
         removed
+    }
+
+    /// Change what is before the songs in the playlists.
+    pub(crate) fn each_prefix(&mut self, change: impl Fn(&[u8]) -> Option<Vec<u8>>) {
+        for list in self.playlist_sets().flatten() {
+            if let Some(new) = change(&list.prefix) {
+                list.prefix = new;
+            }
+        }
     }
 
     /// Change a song. False when it isn't there or is damaged; then nothing changed.
@@ -208,6 +234,9 @@ impl Database {
         match edited(track, edit) {
             Some(new) => {
                 *track = new;
+                if edit.sorts() {
+                    self.each_prefix(order::dropped);
+                }
                 true
             }
             None => false,
@@ -538,7 +567,7 @@ fn length(n: usize) -> Result<u32> {
 }
 
 /// The mhods after a chunk's own header, and what is behind them. The last is None when one of them is damaged.
-fn mhods(chunk: &[u8]) -> (Vec<&[u8]>, Option<&[u8]>) {
+pub(crate) fn mhods(chunk: &[u8]) -> (Vec<&[u8]>, Option<&[u8]>) {
     let mut found = Vec::new();
     let (Some(header), Some(count)) = (get_u32(chunk, 4), get_u32(chunk, 0x0C)) else { return (found, None) };
     let Some(mut rest) = chunk.get(header as usize..).filter(|_| header >= 16) else { return (found, None) };
@@ -552,7 +581,7 @@ fn mhods(chunk: &[u8]) -> (Vec<&[u8]>, Option<&[u8]>) {
 }
 
 /// A chunk of this header and these mhods, its count and length worked out.
-fn joined(mut header: Vec<u8>, mhods: &[Vec<u8>], trailing: &[u8]) -> Vec<u8> {
+pub(crate) fn joined(mut header: Vec<u8>, mhods: &[Vec<u8>], trailing: &[u8]) -> Vec<u8> {
     let total = header.len() + mhods.iter().map(Vec::len).sum::<usize>() + trailing.len();
     header[0x08..0x0C].copy_from_slice(&(total as u32).to_le_bytes());
     header[0x0C..0x10].copy_from_slice(&(mhods.len() as u32).to_le_bytes());
@@ -606,6 +635,11 @@ fn renamed(prefix: &[u8], name: &str) -> Option<Vec<u8>> {
         new.insert(0, text_mhod(1, name));
     }
     Some(joined(prefix[..get_u32(prefix, 4)? as usize].to_vec(), &new, trailing))
+}
+
+/// A member of the podcasts' playlist that is no song, but the name of a podcast. Its episodes say which one's they are.
+fn is_podcast(member: &[u8]) -> bool {
+    header_reaches(member, 0x24) && get_u32(member, 0x10).is_some_and(|f| f & 0x100 != 0)
 }
 
 /// A member of a playlist, shaped like one that is there already.

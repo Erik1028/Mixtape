@@ -4,6 +4,7 @@
 use super::field::{Field, Go};
 use super::*;
 use crate::change::{Change, Edit, ListName};
+use crate::ipod::Known;
 use crate::library::More;
 
 enum What {
@@ -11,6 +12,7 @@ enum What {
     Rename(ListName),
     Delete(ListName),
     Edit(Vec<Arc<Track>>),
+    DeleteSongs(Vec<Arc<Track>>),
 }
 
 struct Line {
@@ -41,12 +43,16 @@ pub(super) struct Dialog {
     what: What,
     title: String,
     note: String,
+    /// It is a warning.
+    warns: bool,
     lines: Vec<Line>,
     /// 0 to 5, and as it was; None if the songs differ.
     stars: Option<[Option<u8>; 2]>,
     /// The line that is written to; after them come the stars.
     focus: usize,
     button: &'static str,
+    /// Enter is for "Cancel": what can't be undone isn't to happen by a key too many.
+    careful: bool,
 }
 
 struct Spots {
@@ -60,7 +66,7 @@ struct Spots {
 
 impl Dialog {
     fn new(place: Place, what: What, title: impl Into<String>, button: &'static str) -> Dialog {
-        Dialog { place, what, title: title.into(), note: String::new(), lines: vec![], stars: None, focus: 0, button }
+        Dialog { place, what, title: title.into(), note: String::new(), warns: false, lines: vec![], stars: None, focus: 0, button, careful: false }
     }
 
     fn for_songs(root: PathBuf, songs: Vec<Arc<Track>>) -> Dialog {
@@ -94,7 +100,7 @@ impl Dialog {
     fn is_ready(&self) -> bool {
         match &self.what {
             What::NewList(_) | What::Rename(_) => !self.lines[0].field.text().trim().is_empty(),
-            What::Delete(_) => true,
+            What::Delete(_) | What::DeleteSongs(_) => true,
             // A song without a title couldn't be found on the iPod.
             What::Edit(_) => self.lines[0].name != "Title" || !self.lines[0].field.text().trim().is_empty(),
         }
@@ -107,6 +113,7 @@ impl Dialog {
             What::NewList(songs) => Some(Change::NewList(name, songs)),
             What::Rename(from) => (from.1 != name).then_some(Change::Rename(from, name)),
             What::Delete(which) => Some(Change::Delete(which)),
+            What::DeleteSongs(songs) => Some(Change::DeleteSongs(songs)),
             What::Edit(songs) => {
                 let of = |name: &str| self.lines.iter().find(|l| l.name == name).and_then(Line::changed);
                 let number = |name: &str| of(name).map(|n| n.parse().unwrap_or(0));
@@ -202,6 +209,35 @@ impl Ui {
             let note = if place.is_some() { "Its songs stay on the iPod." } else { "Its songs stay where they are." };
             self.dialog = Some(Dialog { note: note.into(), ..Dialog::new(place, What::Delete(list), title, "Delete") });
         }
+    }
+
+    /// Off the iPod: songs of this computer, and files in the iPod's folder, are not for us to delete.
+    pub(super) fn ask_delete_songs(&mut self, songs: Vec<Arc<Track>>) {
+        let songs: Vec<_> = songs.into_iter().filter(|t| t.more.is_some()).collect();
+        let Some(root) = songs.first().and_then(|t| self.home_of(t)).map(|i| self.ipods[i].0.root.clone()) else { return };
+        if !self.may_change(&Some(root.clone())) {
+            return;
+        }
+        // Each file here can only stand for one of them; and none that is on an iPod itself.
+        let here = Known::new(&self.here.tracks);
+        let mut taken = HashSet::new();
+        let mut is_here = |t: &Track| here.files(t).any(|f| self.ipods.iter().all(|(i, _)| !f.path.starts_with(&i.root)) && taken.insert(&f.path));
+        let elsewhere: Vec<_> = songs.iter().filter(|t| !is_here(t)).collect();
+        // One whose file is missing there is no loss.
+        let lost = elsewhere.iter().filter(|t| !t.gone).count();
+        let title = if let [one] = &songs[..] { format!("Delete “{}”?", one.title) } else { format!("Delete {}?", count(songs.len(), "song")) };
+        let note = match (songs.len(), lost, elsewhere.len()) {
+            (1, 0, 0) => "From the iPod; it stays on this computer.".into(),
+            (1, 0, _) => "From the iPod; its file is missing there anyway.".into(),
+            (1, ..) => "It wasn't found on this computer: it will be gone for good.".into(),
+            (_, 0, 0) => "From the iPod; they stay on this computer.".into(),
+            (all, 0, n) if n == all => "From the iPod; their files are missing there anyway.".into(),
+            (_, 0, n) => format!("{n} {} no file there; the others stay on this computer.", if n == 1 { "has" } else { "have" }),
+            (all, n, _) if n == all => "They weren't found on this computer: they'll be gone for good.".into(),
+            (_, 1, _) => "One wasn't found on this computer: it will be gone for good.".into(),
+            (_, n, _) => format!("{n} weren't found on this computer: they'll be gone for good."),
+        };
+        self.dialog = Some(Dialog { note, warns: lost > 0, careful: lost > 0, ..Dialog::new(Some(root), What::DeleteSongs(songs), title, "Delete") });
     }
 
     pub(super) fn ask_info(&mut self, songs: Vec<Arc<Track>>) {
@@ -315,7 +351,13 @@ impl Ui {
     pub(super) fn dialog_key(&mut self, key: Key, acts: &mut Vec<Act>) {
         let (shift, control) = (self.shift, self.control);
         let Some(d) = &mut self.dialog else { return };
+        // A question alone: the keys go from one button to the other.
+        if d.lines.is_empty() && matches!(key, Key::Tab | Key::Left | Key::Right | Key::Up | Key::Down) {
+            d.careful = !d.careful;
+            return;
+        }
         match key {
+            Key::Enter if d.careful => return self.dialog = None,
             Key::Enter => return self.finish(acts),
             Key::Escape => return self.dialog = None,
             Key::Tab => return d.walk(if shift { -1 } else { 1 }),
@@ -384,7 +426,7 @@ impl Ui {
         c.outline(at.all, 12.0 * s, rgb(70, 82, 120));
         let line = |y: f32| Rect::new(at.all.x + 20.0 * s, at.all.y + y * s, at.all.w - 40.0 * s, 24.0 * s);
         c.text(self.font(17.0, Weight::Semibold), &d.title, line(15.0), TEXT, Align::Left);
-        c.text(self.font(14.0, Weight::Regular), &d.note, line(42.0), SUBTLE, Align::Left);
+        c.text(self.font(14.0, Weight::Regular), &d.note, line(42.0), if d.warns { WARN } else { SUBTLE }, Align::Left);
         let ready = d.is_ready();
         for (i, (l, (name, r))) in d.lines.iter_mut().zip(&at.lines).enumerate() {
             c.text(self.font(13.5, Weight::Regular), l.name, *name, SUBTLE, Align::Left);
@@ -405,8 +447,8 @@ impl Ui {
                 c.text(self.font(13.0, Weight::Regular), "different ones", Rect::new(all[4].right() + 6.0 * s, all[0].y, 120.0 * s, all[0].h), FAINT, Align::Left);
             }
         }
-        self.button(c, at.cancel, None, "Cancel", Hit::Cancel, false, false);
-        self.button(c, at.go, None, d.button, Hit::Go, true, !ready);
+        self.button(c, at.cancel, None, "Cancel", Hit::Cancel, d.careful, false);
+        self.button(c, at.go, None, d.button, Hit::Go, !d.careful, !ready);
         self.dialog = Some(d);
     }
 
