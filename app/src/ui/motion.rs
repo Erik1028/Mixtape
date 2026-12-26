@@ -31,6 +31,8 @@ pub(super) enum Thing {
     Message,
     /// The bar for several songs.
     Bar,
+    /// Files over the window.
+    Files,
     Tip,
     Stage,
     /// The settings: what is chosen at the left, and the page.
@@ -91,6 +93,7 @@ struct Seen {
     asking: bool,
     message: Option<Instant>,
     bar: bool,
+    files: bool,
     tip: bool,
     stage: bool,
     /// The page of the settings.
@@ -304,6 +307,7 @@ impl Ui {
             asking: self.is_asking(),
             message: self.message.as_ref().map(|m| m.1),
             bar: self.has_bar(),
+            files: self.files_over,
             tip: self.is_tipped(),
             stage: self.has_stage(),
             prefs: self.prefs,
@@ -394,6 +398,7 @@ impl Ui {
             (now.asking && !was.asking, Thing::Dialog, 150, softer),
             (now.message.is_some() && was.message != now.message, Thing::Message, 170, soft),
             (now.bar && !was.bar, Thing::Bar, 160, soft),
+            (now.files && !was.files, Thing::Files, 140, soft),
             (now.tip && !was.tip, Thing::Tip, 110, soft),
         ];
         opens.into_iter().filter(|o| o.0).for_each(|(_, thing, ms, way)| m.begin(thing, ms, way));

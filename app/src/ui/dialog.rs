@@ -12,6 +12,7 @@ enum What {
     Delete(ListName),
     Edit(Vec<Arc<Track>>),
     DeleteSongs(Vec<Arc<Track>>),
+    AddFolders(Vec<PathBuf>),
 }
 
 struct Line {
@@ -40,7 +41,7 @@ impl Line {
 pub(super) struct Dialog {
     place: Place,
     what: What,
-    title: String,
+    pub title: String,
     note: String,
     /// It is a warning.
     warns: bool,
@@ -102,7 +103,7 @@ impl Dialog {
     fn is_ready(&self) -> bool {
         match &self.what {
             What::NewList(_) | What::Rename(_) => !self.lines[0].field.text().trim().is_empty(),
-            What::Delete(_) | What::DeleteSongs(_) => true,
+            What::Delete(_) | What::DeleteSongs(_) | What::AddFolders(_) => true,
             // A song without a title couldn't be found on the iPod.
             What::Edit(_) => self.lines[0].name != "Title" || !self.lines[0].field.text().trim().is_empty(),
         }
@@ -116,6 +117,7 @@ impl Dialog {
             What::Rename(from) => (from.1 != name).then_some(Change::Rename(from, name)),
             What::Delete(which) => Some(Change::Delete(which)),
             What::DeleteSongs(songs) => Some(Change::DeleteSongs(songs)),
+            What::AddFolders(_) => None,
             What::Edit(songs) => {
                 let of = |name: &str| self.lines.iter().find(|l| l.name == name).and_then(Line::changed);
                 let number = |name: &str| of(name).map(|n| n.parse().unwrap_or(0));
@@ -201,6 +203,15 @@ impl Ui {
             let lines = vec![Line::new("", Some(list.1.clone()), 255)];
             self.dialog = Some(Dialog { lines, ..Dialog::new(place, What::Rename(list), "Rename playlist", "Rename") });
         }
+    }
+
+    /// Folders that songs were dragged from: are they to be music folders?
+    pub(super) fn ask_folders(&mut self, folders: Vec<PathBuf>) {
+        let (title, note) = match &folders[..] {
+            [one] => (format!("Add the folder “{}”?", Ui::folder_name(one)), "All music in it comes into the library. No file is moved."),
+            all => (format!("Add {}?", count(all.len(), "folder")), "All music in them comes into the library. No file is moved."),
+        };
+        self.dialog = Some(Dialog { note: note.into(), ..Dialog::new(None, What::AddFolders(folders), title, "Add") });
     }
 
     pub(super) fn ask_delete(&mut self, place: Place, list: ListName) {
@@ -419,6 +430,9 @@ impl Ui {
         if !self.may_change(&d.place) {
             self.dialog = Some(d);
             return;
+        }
+        if let What::AddFolders(folders) = d.what {
+            return acts.push(Act::AddFolders(folders));
         }
         let place = d.place.clone();
         acts.extend(d.change().map(|c| Act::Change(place, c)));

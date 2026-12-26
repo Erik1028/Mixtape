@@ -73,8 +73,12 @@ impl Ui {
                     None => format!("{}, {}, {}", count(songs, "song"), count(albums, "album"), count(artists, "artist")),
                 };
                 let path = folder.map_or("None yet. Everything in it is shown, folders in it too.".into(), |f| f.display().to_string());
+                let path = match self.folders.len() {
+                    0 | 1 => path,
+                    n => format!("{path}  and {} more", n - 1),
+                };
                 vec![
-                    pref("Music folder", path, Does::Button(Hit::Folder, if folder.is_some() { "Change…" } else { "Choose…" })),
+                    pref(if self.folders.len() > 1 { "Music folders" } else { "Music folder" }, path, Does::Button(Hit::Folder, if folder.is_some() { "Change…" } else { "Choose…" })),
                     pref("Songs", read, if folder.is_some() { Does::Button(Hit::Rescan, "Read again") } else { Does::Nothing }),
                     pref("Covers in the lists", "Off: lower rows, so more of them fit into the window.", Does::Switch(Hit::Covers)),
                     pref("Lyrics from the internet", "For songs that have none of their own. The artist, the title and the length go to lrclib.net, nothing else.", Does::Switch(Hit::WordsOn)),
@@ -144,7 +148,10 @@ impl Ui {
     pub(super) fn click_prefs(&mut self, hit: Hit, acts: &mut Vec<Act>) {
         match hit {
             Hit::PrefsPage(i) => self.prefs = Some(i),
-            Hit::Folder => acts.push(Act::Folder),
+            Hit::Folder => {
+                let button = self.pref_places(0, self.sheet().body).into_iter().find_map(|(.., b)| b.filter(|b| b.0 == Hit::Folder));
+                self.click_folder(button.map(|b| b.1).unwrap_or_default(), false, acts);
+            }
             Hit::Rescan if self.scanning.is_none() => acts.push(Act::Rescan),
             Hit::Converter => acts.push(Act::Converter),
             Hit::Data => acts.push(Act::Data),

@@ -55,6 +55,8 @@ enum Msg {
     Changed(Result<String, String>),
     /// Chosen, or not.
     Folder(Option<PathBuf>),
+    /// What was dropped on this iPod's page.
+    Dropped(PathBuf, Vec<Arc<Track>>),
     Converter(Option<PathBuf>),
     /// Windows ends.
     Leaving,
@@ -126,6 +128,8 @@ struct App {
     /// Since when something of the settings isn't saved; and the window may have another place since they were looked at.
     unsaved: Option<Instant>,
     moved: bool,
+    /// Files that were let go over the window; they come one by one.
+    dropped: Vec<PathBuf>,
 }
 
 /// `ipods` are folders to take for iPods, besides the drives that are some.
@@ -147,7 +151,7 @@ fn ui(settings: &Settings, library: &[Arc<Track>], lists: &Lists, size: (f32, f3
     ui.converter = copy::ffmpeg(settings.ffmpeg.as_deref());
     ui.can_convert = ui.converter.is_some();
     ui.tall = !settings.compact.unwrap_or(false);
-    ui.cards = settings.cards;
+    (ui.cards, ui.left) = (settings.cards, settings.left);
     ui.now.volume = settings.volume;
     ui.now.muted = settings.muted;
     ui.now.shuffle = settings.shuffle;
@@ -176,7 +180,7 @@ impl App {
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
             proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, past: vec![], ebbs: None,
-            mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: None, moved: false,
+            mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: None, moved: false, dropped: vec![],
         };
         app.set_volume();
         app.set_sound();
@@ -389,7 +393,7 @@ impl App {
     // ---- the files ----
 
     fn scan(&mut self) {
-        if self.settings.folders.is_empty() {
+        if self.settings.folders.is_empty() && self.library.is_empty() && self.ui.scanning.is_none() {
             return;
         }
         self.ui.scanning = Some((0, 0));
@@ -728,7 +732,7 @@ impl App {
             }
             Act::Mini => self.change_window(events),
             Act::Look => {
-                (self.settings.compact, self.settings.cards) = (Some(!self.ui.tall), self.ui.cards);
+                (self.settings.compact, self.settings.cards, self.settings.left) = (Some(!self.ui.tall), self.ui.cards, self.ui.left);
                 self.keep();
             }
             Act::Converter => self.choose_converter(),
@@ -793,6 +797,18 @@ impl App {
                 self.keep();
             }
             Act::Folder => self.choose_folder(),
+            Act::AddFolders(folders) => self.add_folders(folders),
+            Act::LeaveOut(folder) => {
+                self.settings.folders.retain(|f| *f != folder);
+                self.ui.folders = self.settings.folders.clone();
+                self.ui.say(format!("“{}” is left out; its files stay where they are", Ui::folder_name(&folder)));
+                self.save();
+                self.scan();
+            }
+            Act::Read(root, paths) => {
+                let (proxy, known) = (self.proxy.clone(), self.library.clone());
+                std::thread::spawn(move || drop(proxy.send_event(Msg::Dropped(root, library::read_these(&paths, &known)))));
+            }
             Act::Rescan => {
                 let _ = self.ask.send(Ask::LookAgain);
                 self.scan();
@@ -837,6 +853,17 @@ impl App {
                 }
             }
         }
+    }
+
+    fn add_folders(&mut self, folders: Vec<PathBuf>) {
+        let (all, n) = library::with_folders(&self.settings.folders, &folders);
+        if n == 0 {
+            return self.ui.say(if folders.len() == 1 { format!("“{}” is in the library already", Ui::folder_name(&folders[0])) } else { "They are in the library already".into() });
+        }
+        self.ui.say(if let [one] = &folders[..] { format!("Reading “{}”", Ui::folder_name(one)) } else { format!("Reading {n} {}", if n == 1 { "folder" } else { "folders" }) });
+        (self.settings.folders, self.ui.folders) = (all.clone(), all);
+        self.save();
+        self.scan();
     }
 
     fn choose_folder(&mut self) {
@@ -1239,13 +1266,14 @@ impl ApplicationHandler<Msg> for App {
             Msg::Folder(folder) => {
                 self.choosing = false;
                 if let Some(folder) = folder {
-                    self.ui.say(format!("Reading “{}”", Ui::folder_name(&folder)));
-                    self.settings.folders = vec![folder];
-                    self.ui.folders = self.settings.folders.clone();
                     self.ui.show(View::Songs);
-                    self.save();
-                    self.scan();
+                    self.add_folders(vec![folder]);
                 }
+                self.dirty = Dirty::All;
+            }
+            Msg::Dropped(root, songs) => {
+                self.ui.ask_for_files(&root, songs);
+                self.dirty = Dirty::All;
             }
             Msg::Converter(file) => {
                 self.choosing = false;
@@ -1282,6 +1310,16 @@ impl ApplicationHandler<Msg> for App {
                 self.ui.set_scale(scale_factor as f32);
                 self.dirty = Dirty::All;
             }
+            // One for each file.
+            WindowEvent::HoveredFile(_) => {
+                self.ui.hold_files(true);
+                self.dirty = Dirty::All;
+            }
+            WindowEvent::HoveredFileCancelled => {
+                self.ui.hold_files(false);
+                self.dirty = Dirty::All;
+            }
+            WindowEvent::DroppedFile(path) => self.dropped.push(path),
             WindowEvent::ModifiersChanged(keys) => {
                 self.keys = keys.state();
                 (self.ui.shift, self.ui.control) = (self.keys.shift_key(), self.keys.control_key());
@@ -1302,6 +1340,7 @@ impl ApplicationHandler<Msg> for App {
                 let icon = match self.edge() {
                     Some(e) if !self.ui.is_carrying() => e.into(),
                     _ if self.ui.is_nowhere() => CursorIcon::NoDrop,
+                    _ if matches!(self.ui.hover, Hit::ToArtist | Hit::ToAlbum) => CursorIcon::Pointer,
                     _ if matches!(self.ui.hover, Hit::Search | Hit::Field(_)) => CursorIcon::Text,
                     _ => CursorIcon::Default,
                 };
@@ -1383,6 +1422,13 @@ impl ApplicationHandler<Msg> for App {
     /// All that came is dealt with: move on, paint, and say when to look again.
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         self.fit_mini();
+        if !self.dropped.is_empty() {
+            // All of them have come by now.
+            let (dropped, mut acts) = (std::mem::take(&mut self.dropped), vec![]);
+            self.ui.drop_files(dropped, &mut acts);
+            self.dirty = Dirty::All;
+            acts.into_iter().for_each(|a| self.act(a, events));
+        }
         if std::mem::take(&mut self.moved) {
             self.remember_place();
         }
@@ -1548,6 +1594,14 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
                 ui.mouse_down((520.0 * scale, 370.0 * scale), false, &mut acts);
                 ui.mouse_moved((120.0 * scale, 284.0 * scale), &mut acts);
             }
+        }
+        "files" => ui.hold_files(true),
+        "files-dialog" => ui.drop_files(vec![data.join("Új album/one.mp3")], &mut acts),
+        "folders" => {
+            ui.folders.push("D:/Zene/Régi lemezek".into());
+            let r = (120.0 * scale, size.1 - 40.0 * scale);
+            ui.mouse_moved((r.0 + 80.0 * scale, r.1), &mut acts);
+            ui.mouse_down((r.0 + 80.0 * scale, r.1), false, &mut acts);
         }
         "search" => ui.typed("ar"),
         "nothing" => ui.typed("qqq"),

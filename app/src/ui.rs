@@ -21,6 +21,7 @@ mod carry;
 mod chosen;
 mod dialog;
 mod field;
+mod files;
 mod flyout;
 mod grid;
 mod menu;
@@ -188,6 +189,11 @@ pub enum Act {
     Shuffle,
     Repeat,
     Folder,
+    /// These too are music folders; this one isn't any more.
+    AddFolders(Vec<PathBuf>),
+    LeaveOut(PathBuf),
+    /// Read these files and folders: they are to go to this iPod.
+    Read(PathBuf, Vec<PathBuf>),
     Rescan,
     /// These songs onto the iPod there.
     Copy(PathBuf, Order),
@@ -297,6 +303,10 @@ pub enum Hit {
     MenuEdge,
     Column(u8),
     Row(usize),
+    /// On the playing card: the artist, the album, and how long the song is.
+    ToArtist,
+    ToAlbum,
+    Time,
     /// The bar for several songs: a button, and where there is none.
     Bar(u8),
     BarRoom,
@@ -415,6 +425,10 @@ pub struct Ui {
     /// Albums and artists are cards.
     pub cards: bool,
     flies: Option<Fly>,
+    /// How much is left of a song, not how long it is.
+    pub left: bool,
+    /// Where artist, album and time of the playing song were painted.
+    links: [Rect; 3],
     /// The selected card was come to by keys: it has to be seen which one it is.
     keyed: bool,
     /// How far the list was scrolled that the present page was opened from.
@@ -465,6 +479,8 @@ pub struct Ui {
     bar_spots: RefCell<Vec<(u8, Rect)>>,
     /// Songs that are dragged, or may be soon.
     carry: Option<Carry>,
+    /// Files of another program are held over the window.
+    files_over: bool,
     scroll: f32,
     target: f32,
     pub hover: Hit,
@@ -550,8 +566,8 @@ impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
         let logo = strip::in_our_color(image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8());
         Ui {
-            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, keyed: false, came_from: 0.0, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, menu: None, shift: false, control: false, copying: None, changing: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
-            query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), carry: None, scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
+            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, menu: None, shift: false, control: false, copying: None, changing: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), carry: None, files_over: false, scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo, logo_picture: None, scanning: None, folders: vec![], message: None,
         }
     }
@@ -1159,6 +1175,14 @@ impl Ui {
             Hit::Queue => self.open_flyout(Flyout::Queue),
             Hit::Art if self.mini => acts.push(Act::Mini),
             Hit::Lyrics | Hit::Art => self.open_stage(acts),
+            Hit::ToArtist | Hit::ToAlbum => {
+                self.flyout = None;
+                self.go_to_playing(hit == Hit::ToAlbum);
+            }
+            Hit::Time => {
+                self.left = !self.left;
+                acts.push(Act::Look);
+            }
             Hit::Settings => self.open_prefs(),
             Hit::Mini => acts.push(Act::Mini),
             Hit::Prefs | Hit::PrefsPage(_) | Hit::PrefsClose | Hit::Covers | Hit::Converter | Hit::Data => {}
@@ -1239,7 +1263,7 @@ impl Ui {
             Hit::Tab(i) => self.open_tab(i),
             Hit::Back => self.back(),
             Hit::Rescan => acts.push(Act::Rescan),
-            Hit::Folder => acts.push(Act::Folder),
+            Hit::Folder => self.click_folder(self.places().folder, true, acts),
             Hit::PlayAll => acts.push(Act::Play(self.there(), 0)),
             Hit::ShuffleAll => acts.push(Act::PlayShuffled(self.there())),
             Hit::ToIpod => self.ask(),
@@ -1269,12 +1293,12 @@ impl Ui {
     }
 
     fn is_on_strip(hit: Hit) -> bool {
-        matches!(hit, Hit::Strip | Hit::Shuffle | Hit::Previous | Hit::Play | Hit::Next | Hit::Repeat | Hit::Seek | Hit::Art | Hit::Volume | Hit::Mute | Hit::Minimize | Hit::Maximize | Hit::Close) || Ui::opens(hit)
+        matches!(hit, Hit::Strip | Hit::Shuffle | Hit::Previous | Hit::Play | Hit::Next | Hit::Repeat | Hit::Seek | Hit::Time | Hit::Art | Hit::Volume | Hit::Mute | Hit::Minimize | Hit::Maximize | Hit::Close) || Ui::opens(hit)
     }
 
     /// Something else comes to be seen.
     fn opens(hit: Hit) -> bool {
-        matches!(hit, Hit::Lyrics | Hit::Queue | Hit::Wand | Hit::Sound | Hit::Settings | Hit::Mini)
+        matches!(hit, Hit::Lyrics | Hit::Queue | Hit::Wand | Hit::Sound | Hit::Settings | Hit::Mini | Hit::ToArtist | Hit::ToAlbum)
     }
 
     fn open_flyout(&mut self, flyout: Flyout) {
@@ -1284,7 +1308,7 @@ impl Ui {
 
     /// Something lies over the window that may reach over the strip, too: then that can't be painted alone.
     pub fn is_covered(&self) -> bool {
-        self.is_dimmed() || self.is_tipped() || self.motion.moves(Thing::Tip)
+        self.files_over || self.is_dimmed() || self.is_tipped() || self.motion.moves(Thing::Tip)
     }
 
     /// The song's picture may be under something.
@@ -1576,6 +1600,7 @@ impl Ui {
         self.paint_message(c, &l);
         self.paint_menu(c);
         self.paint_carry(c, &l);
+        self.paint_files(c);
         self.paint_tip(c);
     }
 

@@ -17,10 +17,16 @@ pub(super) enum Pick {
     Queue,
     Album,
     Artist,
+    /// Of the playing song: the list that has it, and its words.
+    InList,
+    Lyrics,
     /// The menu becomes one of the playlists; there, one of them or a new one.
     AddTo,
     ToList(u64),
     NewList,
+    /// One more music folder; or the how manyth is not to be one any more.
+    AddFolder,
+    LeaveOut(usize),
     /// Out of the playlist.
     Remove,
     Rename,
@@ -150,6 +156,7 @@ impl Ui {
                     let mut menu = Menu::new(p, About::Playing, vec![track]);
                     self.add_lists(&mut menu);
                     self.add_places(&mut menu);
+                    menu.group(|m| m.add(Pick::Lyrics, "Lyrics", true));
                     self.menu = Some(menu);
                 } else if l.list.has(p) && self.view == View::Playlists && !self.has_stage() {
                     let mut menu = Menu::new(p, About::Nothing, vec![]);
@@ -159,6 +166,23 @@ impl Ui {
             }
         }
         self.hover = self.hit(p);
+    }
+
+    /// The button for the music folders: the first one is chosen, then it is asked what is to be done.
+    pub(super) fn click_folder(&mut self, button: Rect, up: bool, acts: &mut Vec<Act>) {
+        if self.folders.is_empty() {
+            return acts.push(Act::Folder);
+        }
+        let gap = 6.0 * self.scale;
+        let mut menu = Menu::new((button.x, if up { button.y - gap } else { button.bottom() + gap }), About::Nothing, vec![]);
+        menu.up = up;
+        menu.add(Pick::AddFolder, "Add a folder…", true);
+        menu.group(|m| {
+            for (i, folder) in self.folders.iter().enumerate() {
+                m.add(Pick::LeaveOut(i), format!("Leave out “{}”", Ui::folder_name(folder)), true);
+            }
+        });
+        self.menu = Some(menu);
     }
 
     pub(super) fn menu_of_stage(&mut self, at: (f32, f32)) {
@@ -331,6 +355,9 @@ impl Ui {
         let shelf = self.home_of(&track).map_or(&self.here, |i| &self.ipods[i].1);
         let there = |view: View, same: &dyn Fn(&Track) -> bool| (self.view != view || self.home_of(&track) != self.on) && shelf.tracks.iter().any(|t| same(t));
         menu.group(|m| {
+            if matches!(m.about, About::Playing) && shelf.tracks.iter().any(|t| t.path == track.path) {
+                m.add(Pick::InList, "Show in the list", true);
+            }
             let (album, artist) = (album_key(&track), fold(&track.album_artist));
             if !track.album.is_empty() && there(View::Album(album.clone()), &|t| album_key(t) == album) {
                 m.add(Pick::Album, "Go to album", true);
@@ -532,6 +559,21 @@ impl Ui {
             (Pick::Shuffle, _) => acts.push(Act::PlayShuffled(songs)),
             (Pick::PlayNext, _) => acts.push(Act::Queue(songs, true)),
             (Pick::Queue, _) => acts.push(Act::Queue(songs, false)),
+            (Pick::AddFolder, _) => acts.push(Act::Folder),
+            (Pick::LeaveOut(i), _) => acts.extend(self.folders.get(i).cloned().map(Act::LeaveOut)),
+            (Pick::InList, _) => {
+                // The list that is shown may have it.
+                let at = if let Rows::Songs(rows) = &self.rows { rows.iter().position(|t| t.path == songs[0].path) } else { None };
+                match at.filter(|_| !self.has_stage()) {
+                    Some(i) => {
+                        self.choose(Some(i));
+                        self.bring_up(i);
+                    }
+                    None => self.go_to(&songs[0], View::Songs),
+                }
+            }
+            (Pick::Lyrics, _) if !self.has_stage() => self.open_stage(acts),
+            (Pick::Lyrics, _) => {}
             (Pick::Album, _) => self.go_to(&songs[0], View::Album(album_key(&songs[0]))),
             (Pick::Artist, _) => self.go_to(&songs[0], View::Artist(fold(&songs[0].album_artist))),
             (Pick::Fetch, About::Ipod(root)) => self.fetch_all(&root),
@@ -542,6 +584,18 @@ impl Ui {
             (Pick::DeleteSongs, _) => self.ask_delete_songs(songs),
             (Pick::Reveal, _) => acts.push(Act::Reveal(songs[0].path.clone())),
             (Pick::Open | Pick::Eject | Pick::Rename | Pick::Delete | Pick::AddTo | Pick::ToList(_), _) => {}
+        }
+    }
+
+    /// To the artist or the album of the playing song.
+    pub(super) fn go_to_playing(&mut self, album: bool) {
+        let Some(track) = self.now.track.clone() else { return };
+        let view = if album { View::Album(album_key(&track)) } else { View::Artist(fold(&track.album_artist)) };
+        let shelf = self.home_of(&track).map_or(&self.here, |i| &self.ipods[i].1);
+        if shelf.tracks.iter().any(|t| if album { album_key(t) == album_key(&track) } else { fold(&t.album_artist) == fold(&track.album_artist) }) {
+            self.go_to(&track, view);
+        } else {
+            self.say(format!("“{}” isn't in the library any more", if album { &track.album } else { &track.artist }));
         }
     }
 

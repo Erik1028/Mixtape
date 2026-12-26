@@ -161,6 +161,39 @@ pub fn fold(s: &str) -> String {
     s.chars().flat_map(char::to_lowercase).filter(|c| !('\u{300}'..='\u{36f}').contains(c)).map(base).collect()
 }
 
+/// It is this folder, or somewhere in it. To Windows big and small letters are the same.
+pub fn is_in(path: &Path, folder: &Path) -> bool {
+    let parts = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+    parts(path).starts_with(&parts(folder))
+}
+
+/// The music folders with these, too, and how many of them are new. One that is in another one isn't needed.
+pub fn with_folders(known: &[PathBuf], new: &[PathBuf]) -> (Vec<PathBuf>, usize) {
+    let (mut all, mut n) = (known.to_vec(), 0);
+    for folder in new {
+        if all.iter().any(|k| is_in(folder, k)) {
+            continue;
+        }
+        // It comes to the place of the first one that is in it: the first of all is where an iPod's songs go.
+        let at = all.iter().position(|k| is_in(k, folder)).unwrap_or(all.len());
+        all.retain(|k| !is_in(k, folder));
+        all.insert(at.min(all.len()), folder.clone());
+        n += 1;
+    }
+    (all, n)
+}
+
+/// Something that can be played, by its name.
+pub fn is_music(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| mixtape_player::decode::ENDINGS.contains(&e.to_ascii_lowercase().as_str()))
+        && !path.file_name().unwrap_or_default().to_string_lossy().starts_with("._")
+}
+
+fn sized(path: PathBuf, meta: &std::fs::Metadata) -> (PathBuf, u64, u64) {
+    let changed = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    (path, meta.len(), changed)
+}
+
 /// All files that can be played in the folders, with size and time of change.
 fn files(folders: &[PathBuf]) -> Vec<(PathBuf, u64, u64)> {
     let mut found = vec![];
@@ -172,12 +205,8 @@ fn files(folders: &[PathBuf]) -> Vec<(PathBuf, u64, u64)> {
             let path = entry.path();
             if kind.is_dir() {
                 open.push(path);
-            } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| mixtape_player::decode::ENDINGS.contains(&e.to_ascii_lowercase().as_str()))
-                && !entry.file_name().to_string_lossy().starts_with("._")
-                && let Ok(meta) = entry.metadata()
-            {
-                let changed = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-                found.push((path, meta.len(), changed));
+            } else if is_music(&path) && let Ok(meta) = entry.metadata() {
+                found.push(sized(path, &meta));
             }
         }
     }
@@ -213,8 +242,23 @@ pub fn scan(folders: &[PathBuf], known: &[Arc<Track>], go_on: &(dyn Fn() -> bool
     // A folder that can't be opened now (its drive is not there) keeps the songs it had.
     let away: Vec<&PathBuf> = folders.iter().filter(|f| std::fs::read_dir(f).is_err()).collect();
     let mut kept: Vec<_> = known.iter().filter(|t| away.iter().any(|f| t.path.starts_with(f))).cloned().collect();
+    kept.extend(read(files(folders), known, go_on, tell)?);
+    Some(kept)
+}
+
+/// The songs among these files, and in these folders, wherever they are.
+pub fn read_these(paths: &[PathBuf], known: &[Arc<Track>]) -> Vec<Arc<Track>> {
+    let (folders, single): (Vec<PathBuf>, Vec<PathBuf>) = paths.iter().cloned().partition(|p| p.is_dir());
+    let mut all = files(&folders);
+    all.extend(single.into_iter().filter(|p| is_music(p)).filter_map(|p| std::fs::metadata(&p).ok().map(|m| sized(p, &m))));
+    all.sort();
+    all.dedup();
+    read(all, known, &|| true, &|_| {}).unwrap_or_default()
+}
+
+/// What these files are; those that are known and haven't changed aren't opened.
+fn read(files: Vec<(PathBuf, u64, u64)>, known: &[Arc<Track>], go_on: &(dyn Fn() -> bool + Sync), tell: &dyn Fn(Found)) -> Option<Vec<Arc<Track>>> {
     let known: HashMap<&Path, &Arc<Track>> = known.iter().map(|t| (t.path.as_path(), t)).collect();
-    let files = files(folders);
     let same = |f: &(PathBuf, u64, u64)| known.get(f.0.as_path()).filter(|t| (t.size, t.changed, t.stage) == (f.1, f.2, STAGE)).map(|t| Arc::clone(t));
     let songs: Vec<_> = files.iter().map(|f| Mutex::new(same(f))).collect();
     let new: Vec<usize> = (0..files.len()).filter(|i| songs[*i].lock().unwrap().is_none()).collect();
@@ -238,10 +282,7 @@ pub fn scan(folders: &[PathBuf], known: &[Arc<Track>], go_on: &(dyn Fn() -> bool
             }
         }
     });
-    go_on().then(|| {
-        kept.extend(so_far());
-        kept
-    })
+    go_on().then(so_far)
 }
 
 pub fn load(file: &Path) -> Vec<Arc<Track>> {
@@ -267,6 +308,17 @@ mod tests {
     }
 
     #[test]
+    fn folders_in_folders() {
+        let paths = |all: &[&str]| all.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert!(is_in(Path::new("C:/Zene/Új"), Path::new("c:/zene")) && is_in(Path::new("C:/ZENE/"), Path::new("C:\\zene")) && !is_in(Path::new("C:/Zenék"), Path::new("C:/Zene")) && !is_in(Path::new("C:/"), Path::new("C:/Zene")));
+        let with = |known: &[&str], new: &[&str]| with_folders(&paths(known), &paths(new));
+        assert_eq!(with(&["C:/a"], &["D:/b", "c:/A", "D:/b/c", "E:/"]), (paths(&["C:/a", "D:/b", "E:/"]), 2));
+        assert_eq!(with(&["X:/x", "C:/a/1", "D:/d", "C:/a/2"], &["C:/a"]), (paths(&["X:/x", "C:/a", "D:/d"]), 1));
+        assert_eq!(with(&[], &["C:/a/1", "C:/a"]), (paths(&["C:/a"]), 2));
+        assert!(is_music(Path::new("x/Ő.FLAC")) && !is_music(Path::new("x/._a.mp3")) && !is_music(Path::new("x/mp3")) && !is_music(Path::new("x/a.jpg")));
+    }
+
+    #[test]
     fn a_folder_is_read_once_and_then_only_what_changed() {
         let folder = std::env::temp_dir().join(format!("mixtape-library-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
@@ -279,6 +331,9 @@ mod tests {
         let titles = |t: &[Arc<Track>]| t.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
         assert_eq!(titles(&first), ["three", "two", "one"]);
 
+        let some = read_these(&[folder.join("b/c"), folder.join("one.mp3"), folder.join("cover.jpg"), folder.join("b/c/three.ogg"), folder.join("gone.mp3")], &first);
+        assert_eq!(titles(&some), ["three", "one"]);
+        assert!(Arc::ptr_eq(&some[1], &first[2]) && read_these(&[folder.join("cover.jpg")], &[]).is_empty());
         let file = folder.join("library.json");
         save(&file, &first);
         let known = load(&file);

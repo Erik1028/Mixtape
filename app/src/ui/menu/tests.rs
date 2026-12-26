@@ -158,10 +158,98 @@ fn for_albums_artists_and_the_song_that_plays() {
     assert!(ui.menu.is_none(), "nothing plays");
     ui.now.track = Some(ui.here.tracks[10].clone());
     ui.mouse_right((deck.x + 60.0, deck.y + 20.0));
-    assert_eq!(texts(&ui), ["Add to playlist", "Go to album", "Go to artist", "Show in folder"]);
+    assert_eq!(texts(&ui), ["Add to playlist", "Show in the list", "Go to album", "Go to artist", "Show in folder", "Lyrics"]);
     assert!(!ui.menu.as_ref().unwrap().items[0].line, "no line at the top");
     choose(&mut ui, "Go to album");
     assert_eq!((ui.rows.len(), title(&ui, ui.selected.unwrap())), (60, ui.here.tracks[10].title.as_str()));
+}
+
+#[test]
+fn links_on_the_playing_card() {
+    let mut ui = ui();
+    let paint = |ui: &mut Ui| {
+        let (mut pixels, mut text) = (vec![0u8; 1180 * 720 * 4], crate::text::Text::new());
+        ui.paint(&mut Canvas::new(&mut pixels, 1180, 720, &mut text).unwrap());
+    };
+    let click = |ui: &mut Ui, r: Rect| {
+        let mut acts = vec![];
+        let p = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        ui.mouse_moved(p, &mut acts);
+        ui.mouse_down(p, false, &mut acts);
+        ui.mouse_up(p, &mut acts);
+        acts
+    };
+    paint(&mut ui);
+    assert_eq!(ui.links, [Rect::default(); 3], "nothing plays");
+    let neon = ui.here.tracks.iter().find(|t| t.title == "Neon").unwrap().clone();
+    (ui.now.track, ui.now.seconds, ui.now.at) = (Some(neon.clone()), 100.0, 40.0);
+    paint(&mut ui);
+    let [artist, album, time] = ui.links;
+    let deck = ui.strip().deck;
+    assert!(artist.x == ui.strip().seek.x && artist.right() < album.x && album.right() < deck.right() && time.x > album.x && time.bottom() <= album.y + 4.0, "{artist:?} {album:?} {time:?}");
+    assert!(click(&mut ui, album).is_empty() && ui.view == View::Album(album_key(&neon)) && ui.selected == Some(1));
+    assert!(click(&mut ui, artist).is_empty() && ui.view == View::Artist(fold("Verges")) && ui.rows.len() == 3);
+    // What is left; and then again how long it is.
+    assert!(matches!(click(&mut ui, time)[..], [Act::Look]) && ui.left);
+    paint(&mut ui);
+    let time = ui.links[2];
+    assert!(matches!(click(&mut ui, time)[..], [Act::Look]) && !ui.left);
+    // The settings are closed by it; a line under the song still works right below.
+    ui.prefs = Some(0);
+    click(&mut ui, album);
+    assert!(ui.prefs.is_none() && matches!(ui.view, View::Album(_)));
+    let seek = ui.strip().seek;
+    assert_eq!(ui.hit((album.x + 5.0, seek.y + seek.h / 2.0)), Hit::Seek);
+    // Its album has gone from the library.
+    ui.set_tracks(vec![Arc::new(Track::named("a", "b", "c"))]);
+    ui.show(View::Songs);
+    click(&mut ui, album);
+    assert!(ui.view == View::Songs && ui.message.as_ref().unwrap().0.contains("“Drive”"));
+    // One without an album.
+    ui.now.track = Some(Arc::new(Track::named("a", "Somebody", "")));
+    paint(&mut ui);
+    assert!(ui.links[0].w > 0.0 && ui.links[1] == Rect::default());
+}
+
+#[test]
+fn where_the_playing_song_is() {
+    let mut ui = ui();
+    ui.show(View::Songs);
+    ui.now.track = Some(ui.here.tracks[2].clone());
+    let deck = ui.strip().deck;
+    let at = (deck.x + 60.0, deck.y + 10.0);
+    let show = |ui: &mut Ui| {
+        ui.mouse_right(at);
+        choose(ui, "Show in the list");
+        title(ui, ui.selected.unwrap()).to_string()
+    };
+    let name = ui.here.tracks[2].title.clone();
+    assert_eq!(show(&mut ui), name);
+    ui.show(View::Albums);
+    assert_eq!((show(&mut ui), &ui.view), (name.clone(), &View::Songs));
+    ui.typed("qqq");
+    assert_eq!((show(&mut ui), ui.query.as_str()), (name, ""));
+}
+
+#[test]
+fn the_music_folders() {
+    let mut ui = ui();
+    let click = |ui: &mut Ui| {
+        let (r, mut acts) = (ui.places().folder, vec![]);
+        ui.mouse_down((r.x + 5.0, r.y + 5.0), false, &mut acts);
+        ui.mouse_up((r.x + 5.0, r.y + 5.0), &mut acts);
+        acts
+    };
+    ui.folders = vec![];
+    assert!(matches!(click(&mut ui)[..], [Act::Folder]) && ui.menu.is_none());
+    ui.folders = vec!["Z:/Zene".into(), "D:/".into()];
+    assert!(click(&mut ui).is_empty());
+    assert_eq!(texts(&ui), ["Add a folder…", "Leave out “Zene”", "Leave out “D:/”"]);
+    let all = ui.menu_places(ui.menu.as_ref().unwrap()).0;
+    assert!(all.bottom() < ui.places().folder.y && all.y > 0.0);
+    assert!(matches!(&choose(&mut ui, "Leave out “Zene”")[..], [Act::LeaveOut(f)] if f == Path::new("Z:/Zene")));
+    click(&mut ui);
+    assert!(matches!(choose(&mut ui, "Add a folder…")[..], [Act::Folder]));
 }
 
 #[test]

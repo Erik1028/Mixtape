@@ -128,6 +128,9 @@ impl Ui {
             return *hit;
         }
         match () {
+            () if self.links[0].has(p) => Hit::ToArtist,
+            () if self.links[1].has(p) => Hit::ToAlbum,
+            () if self.links[2].has(p) => Hit::Time,
             () if l.seek.inset(-4.0 * s, -3.0 * s).has(p) && self.now.track.is_some() => Hit::Seek,
             () if l.volume.is_some_and(|r| r.inset(-5.0 * s, 0.0).has(p)) => Hit::Volume,
             () if l.art.has(p) && self.now.track.is_some() => Hit::Art,
@@ -156,6 +159,9 @@ impl Ui {
             Hit::Settings => "Settings",
             Hit::Mini => "Mini player",
             Hit::Eject => "Eject",
+            Hit::ToArtist => "Go to artist",
+            Hit::ToAlbum => "Go to album",
+            Hit::Time => if self.left { "Show how long it is" } else { "Show how much is left" },
             Hit::Look => if self.cards { "As a list" } else { "As covers" },
             Hit::Shift(0) => "The words come sooner",
             Hit::Shift(1) => "As they were",
@@ -171,6 +177,9 @@ impl Ui {
         let (s, l, strip) = (self.scale, self.places(), self.strip());
         let button = match self.hover {
             Hit::Art => strip.art,
+            Hit::ToArtist => self.links[0],
+            Hit::ToAlbum => self.links[1],
+            Hit::Time => self.links[2],
             Hit::Shift(_) | Hit::StageMore => self.stage_spot(self.hover),
             Hit::Eject => l.third.map(|t| t.1).unwrap_or_default(),
             Hit::ToHere => l.to_here.unwrap_or_default(),
@@ -280,6 +289,7 @@ impl Ui {
         c.round(d, 9.0 * s, DECK);
         c.outline(d, 9.0 * s, BORDER);
         self.paint_art(c);
+        self.links = Default::default();
         // In the small window there is no other place for a message.
         if let Some((message, since)) = self.message.as_ref().filter(|_| self.mini) {
             let (font, k) = (self.font(12.5, Weight::Regular), self.message_shows(*since));
@@ -295,22 +305,51 @@ impl Ui {
             return;
         }
         let (title, second) = match &self.now.track {
-            Some(t) => (t.title.as_str(), [t.artist.as_str(), t.album.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  ·  ")),
-            None => ("Nothing playing", "Pick a song to start".into()),
+            Some(t) => (t.title.as_str(), [t.artist.as_str(), t.album.as_str()]),
+            None => ("Nothing playing", ["Pick a song to start", ""]),
         };
+        let is_link = self.now.track.is_some() && !self.mini;
+        let mut links = [Rect::default(); 3];
         let at = self.seeking.unwrap_or(self.now.at);
         let small = self.font(12.5, Weight::Regular);
         let mut wide = 0.0;
         if self.now.track.is_some() {
             // In a narrow window the title needs the room more than the song's length does.
-            let time = if d.w < 250.0 * s { clock(at) } else { format!("{} / {}", clock(at), clock(self.now.seconds)) };
-            wide = c.text(small, &time, Rect::new(d.right() - 124.0 * s, d.y + 5.0 * s, 110.0 * s, 20.0 * s), SUBTLE, Align::Right) + 14.0 * s;
+            let end = if self.left { format!("-{}", clock((self.now.seconds - at).max(0.0))) } else { clock(self.now.seconds) };
+            let time = match () {
+                () if d.w >= 250.0 * s => format!("{} / {end}", clock(at)),
+                () if self.left => end,
+                () => clock(at),
+            };
+            let r = Rect::new(d.right() - 124.0 * s, d.y + 5.0 * s, 110.0 * s, 20.0 * s);
+            wide = c.text(small, &time, r, mix(SUBTLE, TEXT, self.warm(Hit::Time)), Align::Right);
+            links[2] = Rect::new(r.right() - wide, r.y, wide, r.h);
+            wide += 14.0 * s;
         }
         let x = l.seek.x;
         let k = self.motion.at(Thing::Title, 1.0);
         let rise = 7.0 * (1.0 - k) * s;
         c.text(self.font(14.0, Weight::Semibold), title, Rect::new(x, d.y + 5.0 * s + rise, l.seek.w - wide, 20.0 * s), TEXT.alpha(k), Align::Left);
-        c.text(small, &second, Rect::new(x, d.y + 23.0 * s + rise, l.seek.w, 18.0 * s), SUBTLE.alpha(k), Align::Left);
+        let mut at_x = x;
+        for (i, (text, hit)) in second.into_iter().zip([Hit::ToArtist, Hit::ToAlbum]).enumerate().filter(|(_, (text, _))| !text.is_empty()) {
+            let line = Rect::new(at_x, d.y + 23.0 * s + rise, l.seek.right() - at_x, 18.0 * s);
+            if line.w < 24.0 * s {
+                break;
+            }
+            let warm = self.warm(hit);
+            let done = c.text(small, text, line, mix(SUBTLE, TEXT, warm).alpha(k), Align::Left);
+            links[i] = Rect::new(at_x, d.y + 22.0 * s, done, 17.0 * s);
+            if warm > 0.0 {
+                c.fill(Rect::new(at_x, (line.y + 16.0 * s).round(), done, s.round().max(1.0)), TEXT.alpha(0.6 * warm * k));
+            }
+            at_x += done;
+            if i == 0 && !second[1].is_empty() {
+                at_x += c.text(small, "  ·  ", Rect::new(at_x, line.y, (l.seek.right() - at_x).max(0.0), line.h), SUBTLE.alpha(k), Align::Left);
+            }
+        }
+        if is_link {
+            self.links = links;
+        }
         let part = if self.now.seconds > 0.0 { (at / self.now.seconds).clamp(0.0, 1.0) as f32 } else { 0.0 };
         self.slider(c, l.seek, part, 5.0 * self.warm(Hit::Seek));
     }

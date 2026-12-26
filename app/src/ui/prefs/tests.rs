@@ -30,7 +30,12 @@ fn what_can_be_set() {
     let r = gear(&ui);
     assert!(click(&mut ui, r).is_empty() && ui.prefs == Some(0) && ui.is_asking());
     let r = spot(&ui, Hit::Folder);
+    let folders = std::mem::take(&mut ui.folders);
     assert!(matches!(click(&mut ui, r)[..], [Act::Folder]));
+    ui.folders = folders;
+    assert!(click(&mut ui, r).is_empty() && ui.menu_texts()[0] == "Add a folder…" && ui.prefs == Some(0));
+    ui.key(Key::Escape, &mut vec![]);
+    assert!(ui.menu.is_none() && ui.prefs == Some(0));
     let r = spot(&ui, Hit::Rescan);
     assert!(matches!(click(&mut ui, r)[..], [Act::Rescan]));
     ui.scanning = Some((3, 9));

@@ -1,0 +1,100 @@
+//! Files and folders that are dragged here from the Explorer. Not the place under the mouse decides what becomes of
+//! them, but the page that is open: this computer's library, or an iPod.
+
+use super::*;
+use crate::library::{is_in, is_music};
+
+impl Ui {
+    /// They are held over the window, or not any more.
+    pub fn hold_files(&mut self, over: bool) {
+        self.files_over = over && !self.is_asking() && !self.mini;
+        if self.files_over {
+            self.let_go();
+            (self.menu, self.flyout) = (None, None);
+        }
+    }
+
+    /// They were let go here.
+    pub fn drop_files(&mut self, paths: Vec<PathBuf>, acts: &mut Vec<Act>) {
+        self.files_over = false;
+        if self.mini {
+            return self.say("The big window takes files".into());
+        }
+        if self.is_asking() {
+            return;
+        }
+        let nothing = "There is no music in it that can be played";
+        if let Some(i) = self.on {
+            let ipod = self.ipods[i].0.clone();
+            match ipod.refuses.clone() {
+                Some(why) => self.say(why),
+                None if paths.iter().any(|p| self.ipods.iter().any(|(i, _)| is_in(p, &i.root))) => self.say("These are on an iPod already".into()),
+                None => {
+                    self.say("Reading them…".into());
+                    acts.push(Act::Read(ipod.root.clone(), paths));
+                }
+            }
+            return;
+        }
+        let (mut folders, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| p.is_dir());
+        if !folders.is_empty() {
+            return acts.push(Act::AddFolders(folders));
+        }
+        folders = files.iter().filter(|f| is_music(f)).filter_map(|f| f.parent()).map(Path::to_path_buf).collect();
+        folders.sort();
+        folders.dedup();
+        if folders.is_empty() {
+            return self.say(nothing.into());
+        }
+        folders.retain(|f| !self.folders.iter().any(|k| is_in(f, k)));
+        if folders.is_empty() {
+            return self.say("The library has it already".into());
+        }
+        // There may be much more in it than what was dragged.
+        self.ask_folders(folders);
+    }
+
+    /// The songs that were dropped on an iPod's page have been read.
+    pub fn ask_for_files(&mut self, root: &Path, songs: Vec<Arc<Track>>) {
+        self.message = None;
+        if !self.ipods.iter().any(|(i, _)| i.root == root) {
+            self.say("The iPod isn't there any more".into());
+        } else if songs.is_empty() {
+            self.say("There is no music in it that can be played".into());
+        } else if !self.is_asking() && !self.mini {
+            self.chosen = root.into();
+            self.ask_for(songs, None);
+        }
+    }
+
+    pub(super) fn paint_files(&self, c: &mut Canvas) {
+        if !self.files_over {
+            return;
+        }
+        let s = self.scale;
+        let refuses = self.ipod().and_then(|i| i.refuses.clone());
+        let (title, note) = match (self.ipod(), &refuses) {
+            (_, Some(why)) => ("Not to this iPod".into(), why.clone()),
+            (Some(i), _) => (format!("Drop to copy to “{}”", i.name), "Before that you'll be asked".into()),
+            _ => ("Drop to add to the library".into(), "A folder with all that is in it, or songs".into()),
+        };
+        let k = self.motion.at(Thing::Files, 1.0);
+        let (w, h) = ((440.0 * s).min(self.size.0 - 64.0 * s).round(), (210.0 * s).min(self.size.1 - 48.0 * s).round());
+        let r = Rect::new(((self.size.0 - w) / 2.0).round(), ((self.size.1 - h) / 2.0).round(), w, h);
+        c.fill(c.whole(), rgb(5, 8, 16).alpha(0.72 * k));
+        c.veiled(r, k, 8.0 * (1.0 - k) * s, |c| {
+            let color = if refuses.is_some() { WARN } else { ACCENT };
+            c.round(r, 22.0 * s, mix(PANEL, color, 0.10));
+            c.dashed(r.inset(2.0 * s, 2.0 * s), 20.0 * s, 2.5 * s, color);
+            let top = r.y + (h - 134.0 * s) / 2.0;
+            let round = Rect::new(r.x, top, r.w, 52.0 * s);
+            c.circle(r.x + r.w / 2.0, top + 26.0 * s, 26.0 * s, color);
+            c.icon(if refuses.is_some() { Icon::Close } else { Icon::Down }, round, 26.0 * s, WHITE);
+            c.text(self.font(19.0, Weight::Semibold), &title, Rect::new(r.x + 20.0 * s, top + 66.0 * s, r.w - 40.0 * s, 30.0 * s), TEXT, Align::Centre);
+            c.text(self.font(13.5, Weight::Regular), &note, Rect::new(r.x + 20.0 * s, top + 100.0 * s, r.w - 40.0 * s, 24.0 * s), SUBTLE, Align::Centre);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests;

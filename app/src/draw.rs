@@ -144,6 +144,14 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// A thicker one, of short pieces.
+    pub fn dashed(&mut self, r: Rect, radius: f32, width: f32, c: Color) {
+        if let Some(path) = rounded(r, radius) {
+            let stroke = Stroke { width, dash: tiny_skia::StrokeDash::new(vec![4.0 * width, 3.0 * width], 0.0), ..Stroke::default() };
+            self.pixels.stroke_path(&path, &paint(c), &stroke, Transform::from_translate(0.0, self.lower), None);
+        }
+    }
+
     pub fn circle(&mut self, x: f32, y: f32, radius: f32, c: Color) {
         if let Some(path) = PathBuilder::from_circle(x, y, radius) {
             self.pixels.fill_path(&path, &paint(c), FillRule::Winding, Transform::from_translate(0.0, self.lower), None);
