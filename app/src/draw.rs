@@ -581,7 +581,7 @@ pub fn fitted(from: &Pixmap, size: u32, radius: f32, light: f32) -> Option<Pixma
             for (n, to) in to.iter_mut().enumerate() {
                 let mixed = |line: &[u8]| line[left * 4 + n] as u32 * (256 - on) + line[right * 4 + n] as u32 * on;
                 let color = (mixed(above) * (256 - down) + mixed(under) * down + (1 << 15)) >> 16;
-                *to = if n == 3 { color } else { color + ((255 - color) * light >> 8) } as u8;
+                *to = if n == 3 { color } else { color + (((255 - color) * light) >> 8) } as u8;
             }
         }
     }

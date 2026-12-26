@@ -693,6 +693,13 @@ impl Ui {
         self.sorted(self.here.tracks.clone())
     }
 
+    /// A few other songs of the same album.
+    pub fn album_of(&self, track: &Track) -> Vec<Arc<Track>> {
+        let shelf = self.home_of(track).map_or(&self.here, |i| &self.ipods[i].1);
+        let same = |t: &&Arc<Track>| t.album == track.album && t.album_artist == track.album_artist && t.path != track.path && !t.gone;
+        shelf.tracks.iter().filter(same).filter(|_| !track.album.is_empty()).take(6).cloned().collect()
+    }
+
     /// What is shown.
     pub fn page(&self) -> (Option<usize>, View) {
         (self.on, self.view.clone())

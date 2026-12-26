@@ -182,6 +182,7 @@ fn links_on_the_playing_card() {
     paint(&mut ui);
     assert_eq!(ui.links, [Rect::default(); 3], "nothing plays");
     let neon = ui.here.tracks.iter().find(|t| t.title == "Neon").unwrap().clone();
+    assert_eq!(ui.album_of(&neon).iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Exit"]);
     (ui.now.track, ui.now.seconds, ui.now.at) = (Some(neon.clone()), 100.0, 40.0);
     paint(&mut ui);
     let [artist, album, time] = ui.links;

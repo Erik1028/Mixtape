@@ -262,9 +262,10 @@ impl App {
         }
         self.ui.now.track = Some(track.clone());
         self.name_windows(&title(Some(&track)));
-        let proxy = self.proxy.clone();
+        let (proxy, others) = (self.proxy.clone(), self.ui.album_of(&track));
         std::thread::spawn(move || {
-            let cover = cover::find(&track);
+            // In the lists it has that of its album as well.
+            let cover = cover::find(&track).or_else(|| others.iter().find_map(|t| cover::find(t)));
             let _ = proxy.send_event(Msg::Cover(track.path.clone(), cover));
         });
         self.show_queue();

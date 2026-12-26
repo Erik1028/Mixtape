@@ -76,7 +76,7 @@ impl Ui {
         let (title, note) = match (self.ipod(), &refuses) {
             (_, Some(why)) => ("Not to this iPod".into(), why.clone()),
             (Some(i), _) => (format!("Drop to copy to “{}”", i.name), "Before that you'll be asked".into()),
-            _ => ("Drop to add to the library".into(), "A folder with all that is in it, or songs".into()),
+            _ => ("Drop to add to the library".into(), "Folders or songs".into()),
         };
         let k = self.motion.at(Thing::Files, 1.0);
         let (w, h) = ((440.0 * s).min(self.size.0 - 64.0 * s).round(), (210.0 * s).min(self.size.1 - 48.0 * s).round());
