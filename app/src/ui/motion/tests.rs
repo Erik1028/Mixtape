@@ -259,11 +259,13 @@ fn whatever_is_done() {
         Arc::new(ipod)
     };
     ui.set_ipods(vec![ipod("Y", 30), ipod("X", 0)]);
+    let list = |pid: u64, songs: &[Arc<Track>]| crate::ipod::List { pid, name: format!("List {pid}"), songs: songs.to_vec(), ..Default::default() };
+    ui.set_lists(vec![list(1, &songs[..40]), list(2, &[songs[3].clone(), songs[3].clone()]), list(3, &[])]);
     let words = parse(&(0..30).map(|i| format!("[00:{:02}.00]Some words that are sung, and rather many of them {i}\n", i * 2)).collect::<String>(), 100.0).unwrap();
     let big = [(860.0, 480.0), (1180.0, 720.0), (1400.0, 900.0), (1000.0, 520.0)];
     let mut now = ui.motion.clock;
     let mut held = false;
-    let (mut minis, mut stages, mut sheets) = (0, 0, 0);
+    let (mut minis, mut stages, mut sheets, mut bars, mut carries) = (0, 0, 0, 0, 0);
     let mut last = vec![];
     for step in 0..steps {
         let mut acts = vec![];
@@ -272,6 +274,7 @@ fn whatever_is_done() {
         let p = if any(4) == 0 { let t = ui.strip(); middle(t.tools.iter().chain(&t.buttons).nth(any(12) % (t.tools.len() + 5)).unwrap().1) } else { p };
         let what = any(20);
         last.push((what, p));
+        (ui.shift, ui.control) = (any(5) == 0, any(5) == 0);
         match what {
             0..=6 if !held => {
                 ui.mouse_moved(p, &mut acts);
@@ -299,7 +302,8 @@ fn whatever_is_done() {
                 (ui.waiting, ui.coming, ui.heard) = (songs[..any(5)].to_vec(), songs[5..5 + any(30)].to_vec(), songs[40..40 + any(9)].to_vec());
             }
             17 if any(4) == 0 => ui.set_words([Answer::Found(words.clone()), Answer::Nothing, Answer::NotAsked, Answer::Unheard][any(4)].clone(), 0.3),
-            18 if any(4) == 0 => match any(4) {
+            18 if any(4) == 0 => match any(5) {
+                4 => ui.set_lists(vec![list(1, &songs[..any(50)]), list(2, &songs[any(50)..])]),
                 0 => ui.set_ipods([vec![], vec![ipod("Y", 30)], vec![ipod("Y", 12), ipod("X", 3)]][any(3)].clone()),
                 1 => ui.set_tracks(songs[..any(61)].to_vec()),
                 2 => ui.copying = (any(2) == 0).then_some(Progress { to: None, root: "Y:/".into(), done: 1, of: 3, title: "s".into(), stopping: false }),
@@ -323,6 +327,7 @@ fn whatever_is_done() {
                     ui.set_mini(to);
                     ui.size = if to { ([640.0, 680.0, 980.0][any(3)], STRIP) } else { big[any(4)] };
                 }
+                Act::Change(None, Change::Order(_, songs, _) | Change::Remove(_, songs)) => assert!(!songs.is_empty()),
                 Act::Play(songs, i) => assert!(i < songs.len(), "{last:?}"),
                 Act::Volume(v) => ui.now.volume = Some(v).filter(|v| (0.0..=1.0).contains(v)).unwrap(),
                 Act::Seek(at) => assert!((-0.001..=105.1).contains(&at), "{at}"),
@@ -335,6 +340,9 @@ fn whatever_is_done() {
         }
         (stages, sheets) = (stages + ui.has_stage() as usize, sheets + ui.prefs.is_some() as usize);
         assert!(ui.selected.is_none_or(|i| i < ui.rows.len()) && ui.scroll >= 0.0 && ui.scroll <= ui.most_scroll().max(ui.scroll.min(1e6)));
+        let (rows, at) = (&ui.several, ui.selected);
+        assert!(rows.len() != 1 && rows.iter().all(|i| *i < ui.rows.len()) && (rows.is_empty() || at.is_some_and(|i| rows.contains(&i))), "{at:?} {rows:?} {:?}", &last[last.len().saturating_sub(6)..]);
+        (bars, carries) = (bars + ui.has_bar() as usize, carries + ui.is_carrying() as usize);
         assert!(!(ui.mini && (ui.is_asking() || ui.menu.is_some())), "{:?}", &last[last.len().saturating_sub(6)..]);
         if step % 16 == 0 {
             let (w, h) = (ui.size.0 as u32, ui.size.1 as u32);
@@ -345,5 +353,5 @@ fn whatever_is_done() {
             }
         }
     }
-    assert!(minis > steps / 400 && stages > steps / 100 && sheets > steps / 100, "{minis} {stages} {sheets}");
+    assert!(minis > steps / 400 && stages > steps / 100 && sheets > steps / 100 && bars > steps / 200 && carries > steps / 400, "{minis} {stages} {sheets} {bars} {carries}");
 }

@@ -346,8 +346,9 @@ pub enum Icon {
     /// An arrow into a tray.
     Down,
     Back,
-    /// There is more behind it.
+    /// There is more behind it, or under it.
     More,
+    Unfold,
     Minimize,
     Maximize,
     Restore,
@@ -529,6 +530,7 @@ impl Icon {
             }
             Icon::Back => shape(&mut l, &[(10.0, 3.0), (5.0, 8.0), (10.0, 13.0)], false),
             Icon::More => shape(&mut l, &[(6.0, 3.0), (11.0, 8.0), (6.0, 13.0)], false),
+            Icon::Unfold => shape(&mut l, &[(3.0, 5.5), (8.0, 10.5), (13.0, 5.5)], false),
             Icon::Minimize => shape(&mut l, &[(2.6, 8.0), (13.4, 8.0)], false),
             Icon::Maximize => rect(&mut l, 3.0, 3.0, 10.0, 10.0),
             Icon::Restore => {

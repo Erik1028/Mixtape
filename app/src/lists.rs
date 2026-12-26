@@ -110,11 +110,19 @@ impl Lists {
                 all[i].songs.extend(new);
                 done
             }
-            Change::Remove(from, song, which) => {
+            Change::Remove(from, songs) => {
                 let i = place(all, from)?;
-                let at = all[i].songs.iter().enumerate().filter(|(_, p)| **p == song.path).nth(*which).map(|(at, _)| at);
-                all[i].songs.remove(at.ok_or_else(|| change::not_in(song, &from.1))?);
-                change::removed(song, &from.1)
+                let gone = change::places(&all[i].songs, songs, |t| Some(t.path.clone()));
+                if gone.is_empty() {
+                    return Err(change::not_in(songs, &from.1));
+                }
+                all[i].songs = change::without(&all[i].songs, &gone);
+                change::removed(songs, gone.len(), &from.1)
+            }
+            Change::Order(which, songs, before) => {
+                let i = place(all, which)?;
+                all[i].songs = change::ordered(&all[i].songs, songs, before, |t| Some(t.path.clone())).ok_or_else(|| change::not_in(songs, &which.1))?;
+                change::reordered(&which.1)
             }
             Change::Rename(from, name) => {
                 let i = place(all, from)?;
@@ -155,8 +163,14 @@ mod tests {
         assert_eq!(lists.apply(&Change::Add(first.clone(), all[..3].to_vec())).unwrap(), "1 song was added to “Autóba”");
         assert_eq!(lists.apply(&Change::NewList("Új".into(), vec![all[3].clone(), all[3].clone()])).unwrap(), "“Új” was made, with 1 song");
         assert_eq!((titles(&lists, 0).as_str(), titles(&lists, 1).as_str()), ("213", "4"));
-        lists.apply(&Change::Remove(first.clone(), all[1].clone(), 0)).unwrap();
-        assert!(lists.apply(&Change::Remove(first.clone(), all[1].clone(), 0)).is_err() && lists.apply(&Change::Edit(all.clone(), Default::default())).is_err());
+        // Another order; the file that isn't there now stays in the list.
+        for (moved, before, now) in [(2, Some(0), "231"), (1, None, "312"), (0, Some(2), "132"), (1, Some(0), "213")] {
+            assert_eq!(lists.apply(&Change::Order(first.clone(), vec![(all[moved].clone(), 0)], before.map(|i: usize| (all[i].clone(), 0)))).unwrap(), "“Autóba” is in its new order");
+            assert_eq!((titles(&lists, 0).as_str(), lists.show(&all)[0].lost), (now, 1));
+        }
+        assert!(lists.apply(&Change::Order(first.clone(), vec![(all[3].clone(), 0)], None)).is_err());
+        lists.apply(&Change::Remove(first.clone(), vec![(all[1].clone(), 0)])).unwrap();
+        assert!(lists.apply(&Change::Remove(first.clone(), vec![(all[1].clone(), 0)])).is_err() && lists.apply(&Change::Edit(all.clone(), Default::default())).is_err());
         lists.apply(&Change::Rename(first.clone(), "Haza".into())).unwrap();
         // The same after the next start, those that are lost as well.
         let mut again = Lists::load(&folder, &other);

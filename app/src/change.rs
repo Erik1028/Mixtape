@@ -36,7 +36,9 @@ pub enum Change {
     NewList(String, Vec<Arc<Track>>),
     Add(ListName, Vec<Arc<Track>>),
     /// A song may be in a list several times: which of them, from 0.
-    Remove(ListName, Arc<Track>, usize),
+    Remove(ListName, Vec<(Arc<Track>, usize)>),
+    /// These come before that one, or to the end.
+    Order(ListName, Vec<(Arc<Track>, usize)>, Option<(Arc<Track>, usize)>),
     Rename(ListName, String),
     Delete(ListName),
     Edit(Vec<Arc<Track>>, Edit),
@@ -112,18 +114,33 @@ fn apply(root: &Path, change: &Change, data: &Path) -> Result<String, String> {
             db.add_to_playlist(to.0, &new);
             added(songs, new.len(), &to.1)
         }
-        Change::Remove(from, song, which) => {
-            let mut all = list(from)?.tracks.clone();
-            let id = ids(&library, std::slice::from_ref(song))?[0];
-            let places: Vec<usize> = (0..all.len()).filter(|i| all[*i] == id).collect();
-            let at = *places.get(*which).ok_or_else(|| not_in(song, &from.1))?;
-            if places.len() == 1 {
-                db.remove_from_playlist(from.0, &HashSet::from([id]));
-            } else {
-                all.remove(at);
-                db.set_playlist(from.0, &all);
+        Change::Remove(from, songs) => {
+            let all = &list(from)?.tracks;
+            let find = finder(&library);
+            let gone = places(all, songs, |t| find(t));
+            if gone.is_empty() {
+                return Err(not_in(songs, &from.1));
             }
-            removed(song, &from.1)
+            let rest: Vec<u32> = without(all, &gone);
+            let ids: HashSet<u32> = gone.iter().map(|i| all[*i]).collect();
+            if rest.iter().any(|id| ids.contains(id)) {
+                db.set_playlist(from.0, &rest);
+            } else {
+                db.remove_from_playlist(from.0, &ids);
+            }
+            removed(songs, gone.len(), &from.1)
+        }
+        Change::Order(which, songs, before) => {
+            let all = &list(which)?.tracks;
+            let find = finder(&library);
+            let new = ordered(all, songs, before, |t| find(t)).ok_or_else(|| not_in(songs, &which.1))?;
+            if all.iter().collect::<HashSet<_>>().len() == all.len() {
+                // So each entry keeps what the iPod or iTunes noted there.
+                db.reorder_playlist(which.0, &new);
+            } else {
+                db.set_playlist(which.0, &new);
+            }
+            reordered(&which.1)
         }
         Change::Rename(from, name) => {
             list(from)?;
@@ -169,8 +186,37 @@ pub fn gone(list: &str) -> String {
     format!("The playlist “{list}” isn't there any more")
 }
 
-pub fn not_in(song: &Track, list: &str) -> String {
-    format!("“{}” isn't in “{list}” any more", song.title)
+pub fn not_in(songs: &[(Arc<Track>, usize)], list: &str) -> String {
+    if let [(one, _)] = songs { format!("“{}” isn't in “{list}” any more", one.title) } else { format!("They aren't in “{list}” any more") }
+}
+
+/// Where these songs are in a list, in its order; those that aren't there any more are left out.
+pub fn places<T: PartialEq>(all: &[T], songs: &[(Arc<Track>, usize)], name: impl Fn(&Track) -> Option<T>) -> Vec<usize> {
+    let place = |(song, which): &(Arc<Track>, usize)| {
+        let name = name(song)?;
+        all.iter().enumerate().filter(|(_, t)| **t == name).nth(*which).map(|(i, _)| i)
+    };
+    let mut places: Vec<usize> = songs.iter().filter_map(place).collect();
+    places.sort_unstable();
+    places.dedup();
+    places
+}
+
+pub fn without<T: Clone>(all: &[T], gone: &[usize]) -> Vec<T> {
+    all.iter().enumerate().filter(|(i, _)| gone.binary_search(i).is_err()).map(|(_, t)| t.clone()).collect()
+}
+
+/// The list with these songs before that one, or at its end. None if they aren't there any more.
+pub fn ordered<T: PartialEq + Clone>(all: &[T], songs: &[(Arc<Track>, usize)], before: &Option<(Arc<Track>, usize)>, name: impl Fn(&Track) -> Option<T>) -> Option<Vec<T>> {
+    let moved = places(all, songs, &name);
+    let before = match before {
+        Some(one) => *places(all, std::slice::from_ref(one), &name).first()?,
+        None => all.len(),
+    };
+    let at = (0..before).filter(|i| moved.binary_search(i).is_err()).count();
+    let mut new = without(all, &moved);
+    new.splice(at..at, moved.iter().map(|i| all[*i].clone()));
+    (!moved.is_empty()).then_some(new)
 }
 
 pub fn made(list: &str, songs: usize) -> String {
@@ -188,8 +234,12 @@ pub fn added(songs: &[Arc<Track>], new: usize, list: &str) -> String {
     }
 }
 
-pub fn removed(song: &Track, list: &str) -> String {
-    format!("“{}” was taken out of “{list}”", song.title)
+pub fn removed(songs: &[(Arc<Track>, usize)], n: usize, list: &str) -> String {
+    if let [(one, _)] = songs { format!("“{}” was taken out of “{list}”", one.title) } else { format!("{} {} taken out of “{list}”", count(n), if n == 1 { "was" } else { "were" }) }
+}
+
+pub fn reordered(list: &str) -> String {
+    format!("“{list}” is in its new order")
 }
 
 pub fn renamed(from: &str, to: &str) -> String {
@@ -243,6 +293,23 @@ mod tests {
     }
 
     #[test]
+    fn a_song_that_is_there_twice() {
+        let song = |i: usize| Arc::new(Track::named(&i.to_string(), "a", "b"));
+        let name = |t: &Track| t.title.parse::<usize>().ok();
+        let all = [1, 2, 1, 3, 1];
+        let of = |songs: &[(usize, usize)]| songs.iter().map(|(i, which)| (song(*i), *which)).collect::<Vec<_>>();
+        assert_eq!(places(&all, &of(&[(1, 2), (2, 0), (1, 0), (1, 3), (4, 0)]), name), [0, 1, 4]);
+        assert_eq!(without(&all, &[0, 4]), [2, 1, 3]);
+        let order = |songs: &[(usize, usize)], before: Option<(usize, usize)>| ordered(&all, &of(songs), &before.map(|b| of(&[b])[0].clone()), name);
+        assert_eq!(order(&[(1, 1)], Some((2, 0))).unwrap(), [1, 1, 2, 3, 1]);
+        assert_eq!(order(&[(3, 0)], Some((1, 0))).unwrap(), [3, 1, 2, 1, 1]);
+        assert_eq!(order(&[(1, 0), (1, 1)], None).unwrap(), [2, 3, 1, 1, 1]);
+        // Before one of themselves is where that one is.
+        assert_eq!(order(&[(1, 0), (3, 0)], Some((3, 0))).unwrap(), [2, 1, 1, 3, 1]);
+        assert!(order(&[(4, 0)], None).is_none() && order(&[(1, 0)], Some((4, 0))).is_none());
+    }
+
+    #[test]
     fn songs_and_playlists_are_changed() {
         let root = made("all");
         let look = || ipod::look(&root, &root).unwrap();
@@ -260,8 +327,20 @@ mod tests {
         assert_eq!(apply(Change::Add(one.clone(), songs[1..4].to_vec())).unwrap(), "2 songs were added to “Őszi”");
         assert_eq!(apply(Change::Add(one.clone(), songs[..1].to_vec())).unwrap(), format!("“{}” is in “Őszi” already", songs[0].title));
         assert_eq!(apply(Change::Add(two.clone(), songs[4..].to_vec())).unwrap(), format!("“{}” was added to “Üres”", songs[4].title));
-        apply(Change::Remove(one.clone(), songs[1].clone(), 0)).unwrap();
-        assert!(apply(Change::Remove(one.clone(), songs[1].clone(), 0)).unwrap_err().contains("any more"));
+        apply(Change::Remove(one.clone(), vec![(songs[1].clone(), 0)])).unwrap();
+        assert!(apply(Change::Remove(one.clone(), vec![(songs[1].clone(), 0)])).unwrap_err().contains("any more"));
+        // Another order, and there and back again; then several out at once, of which one isn't there.
+        let order = |moved: &[usize], before: Option<usize>| {
+            apply(Change::Order(one.clone(), moved.iter().map(|i| (songs[*i].clone(), 0)).collect(), before.map(|i| (songs[i].clone(), 0)))).map(|_| titles(&look().playlists[0]))
+        };
+        let named = |all: &[usize]| all.iter().map(|i| songs[*i].title.clone()).collect::<Vec<_>>();
+        assert_eq!(order(&[3], Some(0)).unwrap(), named(&[3, 0, 2]));
+        assert_eq!(order(&[3, 0], None).unwrap(), named(&[2, 3, 0]));
+        assert!(order(&[4], None).is_err() && order(&[2], Some(4)).is_err());
+        assert_eq!(order(&[2], None).unwrap(), named(&[3, 0, 2]));
+        assert_eq!(apply(Change::Remove(one.clone(), vec![(songs[2].clone(), 0), (songs[1].clone(), 0), (songs[3].clone(), 0)])).unwrap(), "2 songs were taken out of “Őszi”");
+        assert_eq!(titles(&look().playlists[0]), named(&[0]));
+        apply(Change::Add(one.clone(), songs[2..4].to_vec())).unwrap();
         apply(Change::Rename(one.clone(), "Tavaszi".into())).unwrap();
         let now = look();
         assert_eq!((now.playlists[0].name.as_str(), titles(&now.playlists[0])), ("Tavaszi", [0, 2, 3].map(|i| songs[i].title.clone()).to_vec()));

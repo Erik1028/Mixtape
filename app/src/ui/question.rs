@@ -14,7 +14,7 @@ pub(super) struct Question {
     /// The folder of this computer that songs of the iPod go to; None if they go to the iPod.
     home: Option<PathBuf>,
     /// What is selected in the list, if that isn't all of it; and what it is.
-    pub one: Option<(Offer, &'static str)>,
+    pub one: Option<(Offer, String)>,
     pub all: Offer,
     lines: Vec<Say>,
 }
@@ -373,11 +373,15 @@ impl Ui {
     fn ask_of_list(&mut self, ipod: Arc<Ipod>, home: Option<PathBuf>) {
         let to = home.as_deref();
         let one = self.selected.filter(|_| self.rows.len() > 1);
+        let several = self.several.len();
         let (one, all) = match &self.rows {
             Rows::Songs(songs) => {
                 // What a search has left of a playlist isn't the playlist.
                 let list = if let View::Playlist(key) = &self.view && self.query.trim().is_empty() { Some(key.as_str()) } else { None };
-                let one = one.and_then(|i| songs.get(i)).map(|t| (self.offer(&ipod, to, vec![t.clone()], None), "Only this song", t.title.clone()));
+                let one = one.and_then(|i| songs.get(i)).map(|t| match several {
+                    0 => (self.offer(&ipod, to, vec![t.clone()], None), "Only this song".to_string(), format!("“{}”", t.title)),
+                    n => (self.offer(&ipod, to, self.chosen_songs(), None), format!("Only these {n}"), format!("{n} songs")),
+                });
                 (one, self.offer(&ipod, to, songs.clone(), list))
             }
             Rows::Groups(groups) => {
@@ -387,7 +391,7 @@ impl Ui {
                     _ => ("Only this artist", false),
                 };
                 let of_group = |g: &Group| self.songs_in(&self.inside(&g.key));
-                let one = one.and_then(|i| groups.get(i)).map(|g| (self.offer(&ipod, to, of_group(g), are_lists.then_some(&g.key)), name, g.name.clone()));
+                let one = one.and_then(|i| groups.get(i)).map(|g| (self.offer(&ipod, to, of_group(g), are_lists.then_some(&g.key)), name.to_string(), format!("“{}”", g.name)));
                 let lists: Vec<&List> = if are_lists { groups.iter().filter_map(|g| self.list(&g.key)).collect() } else { vec![] };
                 (one, self.offer_with(&ipod, to, groups.iter().flat_map(of_group).collect(), &lists))
             }
@@ -395,10 +399,10 @@ impl Ui {
         self.put_question(ipod, home, one.filter(|o| o.0.is_any()), all);
     }
 
-    fn put_question(&mut self, ipod: Arc<Ipod>, home: Option<PathBuf>, one: Option<(Offer, &'static str, String)>, all: Offer) {
+    fn put_question(&mut self, ipod: Arc<Ipod>, home: Option<PathBuf>, one: Option<(Offer, String, String)>, all: Offer) {
         let mut lines = home.as_ref().map_or_else(|| all.lines(&ipod), |folder| all.lines_home(folder));
         if let Some((_, _, name)) = one.as_ref().filter(|o| o.0.is_good()) {
-            lines.push((format!("Selected: “{name}”"), false));
+            lines.push((format!("Selected: {name}"), false));
         }
         self.question = Some(Question { ipod, home, one: one.map(|(offer, what, _)| (offer, what)), all, lines });
     }

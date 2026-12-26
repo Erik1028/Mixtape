@@ -1,5 +1,6 @@
 //! The menu of the right mouse button: for a song, an album, an artist, a playlist, the song that plays, and an iPod.
 
+use super::chosen::Out;
 use super::*;
 
 const WIDTH: f32 = 236.0;
@@ -20,8 +21,8 @@ pub(super) enum Pick {
     AddTo,
     ToList(u64),
     NewList,
-    /// Out of the playlist: the song may be in it several times.
-    Remove(usize),
+    /// Out of the playlist.
+    Remove,
     Rename,
     Delete,
     Edit,
@@ -50,6 +51,8 @@ struct Item {
 /// What it was opened for. Rows may move while it is open.
 enum About {
     Song(usize),
+    /// The songs that are selected.
+    Several,
     Group(String),
     Playing,
     Ipod(PathBuf),
@@ -62,13 +65,17 @@ pub(super) struct Menu {
     items: Vec<Item>,
     about: About,
     songs: Vec<Arc<Track>>,
+    /// Songs may be in a playlist several times: which of them these are.
+    whiches: Vec<usize>,
+    /// It ends at its place and stands above it.
+    up: bool,
     /// The first item that is seen, if there are more than fit.
     first: usize,
 }
 
 impl Menu {
     fn new(at: (f32, f32), about: About, songs: Vec<Arc<Track>>) -> Menu {
-        Menu { at, items: vec![], about, songs, first: 0 }
+        Menu { at, items: vec![], about, songs, whiches: vec![], up: false, first: 0 }
     }
 
     fn add(&mut self, pick: Pick, text: impl Into<String>, on: bool) {
@@ -106,6 +113,7 @@ impl Ui {
 
     /// The right button.
     pub fn mouse_right(&mut self, p: (f32, f32)) {
+        self.let_go();
         if self.is_asking() || self.mini || self.held != Hit::None {
             return;
         }
@@ -123,7 +131,9 @@ impl Ui {
         }
         match self.hit(p) {
             Hit::Row(i) => {
-                self.selected = Some(i);
+                if !self.several.contains(&i) {
+                    self.choose(Some(i));
+                }
                 self.open_menu(p, i);
             }
             Hit::Ipod(i) => {
@@ -180,9 +190,16 @@ impl Ui {
 
     fn open_menu(&mut self, at: (f32, f32), row: usize) {
         let mut menu = match &self.rows {
+            Rows::Songs(_) if self.several.contains(&row) => {
+                let mut menu = Menu::new(at, About::Several, self.chosen_songs());
+                menu.whiches = self.whiches(&self.chosen_rows());
+                menu.add(Pick::Play, "Play", menu.songs.iter().any(|t| !t.gone));
+                menu
+            }
             Rows::Songs(songs) => {
                 let Some(track) = songs.get(row) else { return };
                 let mut menu = Menu::new(at, About::Song(row), vec![track.clone()]);
+                menu.whiches = self.whiches(&[row]);
                 menu.add(Pick::Play, "Play", !track.gone);
                 menu
             }
@@ -204,11 +221,8 @@ impl Ui {
         menu.add(Pick::Queue, "Add to queue", any);
         menu.group(|m| {
             self.add_lists(m);
-            if let About::Song(row) = m.about
-                && let View::Playlist(key) = &self.view
-                && self.list(key).is_some_and(|l| !l.fixed)
-            {
-                m.add(Pick::Remove(self.which(row)), "Remove from this playlist", true);
+            if self.out() == Some(Out::Remove) {
+                m.add(Pick::Remove, "Remove from this playlist", true);
             }
             if self.view == View::Playlists && let About::Group(key) = &m.about && self.list(key).is_some_and(|l| l.pid != 0) {
                 m.add(Pick::Rename, "Rename…", true);
@@ -227,13 +241,18 @@ impl Ui {
         if self.view != View::Playlists && menu.songs.first().is_some_and(|t| t.more.is_some()) {
             menu.group(|m| m.add(Pick::DeleteSongs, "Delete from the iPod…", true));
         }
+        if matches!(menu.about, About::Several) {
+            let n = menu.songs.len();
+            menu.items.iter_mut().filter(|i| i.on && i.pick != Pick::AddTo).for_each(|i| i.text += &format!("   ({n})"));
+        }
         self.menu = Some(menu);
     }
 
-    /// How often the song of this row is above it.
-    fn which(&self, row: usize) -> usize {
-        let Rows::Songs(songs) = &self.rows else { return 0 };
-        songs[..row].iter().filter(|t| t.path == songs[row].path).count()
+    /// Which playlist are these songs for? `up`: it stands above this place.
+    pub(super) fn menu_of_lists(&mut self, at: (f32, f32), up: bool, songs: Vec<Arc<Track>>) {
+        if self.may_change(&self.place_of(&songs)) {
+            self.ask_list(Menu { up, ..Menu::new(at, About::Several, songs) });
+        }
     }
 
     fn add_lists(&self, menu: &mut Menu) {
@@ -261,19 +280,19 @@ impl Ui {
     }
 
     /// Where these songs are.
-    fn place_of(&self, songs: &[Arc<Track>]) -> Place {
+    pub(super) fn place_of(&self, songs: &[Arc<Track>]) -> Place {
         songs.first().map_or(self.place(), |t| self.home_of(t).map(|i| self.ipods[i].0.root.clone()))
     }
 
-    /// The selected song out of its playlist; or the selected playlist, after a question.
+    /// The selected songs out of their playlist, or off the iPod after a question; or the selected playlist.
     pub(super) fn delete(&mut self, acts: &mut Vec<Act>) {
         let Some(row) = self.selected else { return };
         match (&self.view, &self.rows) {
-            (View::Playlist(key), Rows::Songs(songs)) if let Some(song) = songs.get(row) => {
+            (View::Playlist(key), Rows::Songs(songs)) if row < songs.len() => {
                 let list = self.list(key).filter(|l| !l.fixed).map(|l| (l.pid, l.name.clone()));
                 if let Some(list) = list {
-                    let change = Change::Remove(list, song.clone(), self.which(row));
-                    self.change(self.place(), change, acts);
+                    let songs = self.chosen_songs().into_iter().zip(self.whiches(&self.chosen_rows())).collect();
+                    self.change(self.place(), Change::Remove(list, songs), acts);
                 }
             }
             (View::Playlists, Rows::Groups(groups)) => {
@@ -281,16 +300,16 @@ impl Ui {
                     self.ask_delete(self.place(), list);
                 }
             }
-            (_, Rows::Songs(songs)) => self.ask_delete_songs(songs.get(row).cloned().into_iter().collect()),
+            (_, Rows::Songs(_)) => self.ask_delete_songs(self.chosen_songs()),
             (_, Rows::Groups(groups)) => self.ask_delete_songs(groups.get(row).map_or(vec![], |g| self.songs_in(&self.inside(&g.key)))),
         }
     }
 
     /// The name of the selected playlist, or what the iPod says of the selected song.
     pub(super) fn edit(&mut self) {
-        let Some(row) = self.selected else { return };
+        let Some(row) = self.selected.filter(|i| *i < self.rows.len()) else { return };
         match &self.rows {
-            Rows::Songs(songs) if let Some(song) = songs.get(row).cloned() => self.ask_info(vec![song]),
+            Rows::Songs(_) => self.ask_info(self.chosen_songs()),
             Rows::Groups(groups) if self.view == View::Playlists && let Some(list) = groups.get(row).and_then(|g| self.list_name(&g.key)) => self.ask_name(self.place(), list),
             _ => {}
         }
@@ -370,7 +389,7 @@ impl Ui {
         let h = h.min(room.1 - 2.0 * near);
         let x = menu.at.0.min(room.0 - w - near).max(near);
         // Above the mouse if there is no room under it.
-        let y = if menu.at.1 + h + near <= room.1 { menu.at.1 } else { menu.at.1 - h }.min(room.1 - h - near).max(near);
+        let y = if menu.at.1 + h + near <= room.1 && !menu.up { menu.at.1 } else { menu.at.1 - h }.min(room.1 - h - near).max(near);
         let all = Rect::new(x.round(), y.round(), w, h);
         let mut top = all.y + s(EDGE);
         let items = menu.items.iter().enumerate().map(|(i, item)| {
@@ -463,7 +482,10 @@ impl Ui {
             let change = Change::Add((pid, item.text.clone()), menu.songs.clone());
             return self.change(self.place_of(&menu.songs), change, acts);
         }
-        let songs = menu.songs;
+        let mut songs = menu.songs;
+        if matches!(menu.about, About::Several) && matches!(item.pick, Pick::Play | Pick::PlayNext | Pick::Queue) {
+            songs.retain(|t| !t.gone);
+        }
         match (item.pick, menu.about) {
             (Pick::WordsAgain, _) => {
                 self.no_words();
@@ -476,9 +498,9 @@ impl Ui {
                 acts.push(Act::Online);
             }
             (Pick::NewList, _) => self.ask_new_list(self.place_of(&songs), songs),
-            (Pick::Remove(which), _) => {
+            (Pick::Remove, _) => {
                 if let View::Playlist(key) = &self.view && let Some(list) = self.list_name(key) {
-                    self.change(self.place(), Change::Remove(list, songs[0].clone(), which), acts);
+                    self.change(self.place(), Change::Remove(list, songs.into_iter().zip(menu.whiches).collect()), acts);
                 }
             }
             (Pick::Rename, About::Group(key)) if let Some(list) = self.list_name(&key) => self.ask_name(self.place(), list),
@@ -529,7 +551,7 @@ impl Ui {
         self.typing = false;
         self.turn(view);
         if let Rows::Songs(songs) = &self.rows && let Some(i) = songs.iter().position(|t| t.path == track.path) {
-            self.selected = Some(i);
+            self.choose(Some(i));
             self.bring_up(i);
             self.scroll = self.target;
         }

@@ -348,10 +348,10 @@ fn in_a_playlist_and_among_them() {
     ui.key(Key::Enter, &mut acts);
     assert!(ui.is_inside() && ui.rows.len() == 3 && matches!(&ui.view, View::Playlist(k) if k == "1"));
     ui.mouse_right(row(&ui, 2));
-    assert!(matches!(&choose(&mut ui, "Remove from this playlist")[..], [Act::Change(None, Change::Remove((1, _), song, 1))] if song.title == title(&ui, 0)));
+    assert!(matches!(&choose(&mut ui, "Remove from this playlist")[..], [Act::Change(None, Change::Remove((1, _), songs))] if songs.len() == 1 && songs[0].0.title == title(&ui, 0) && songs[0].1 == 1));
     ui.selected = Some(1);
     ui.key(Key::Delete, &mut acts);
-    assert!(matches!(&acts[..], [Act::Change(None, Change::Remove((1, _), song, 0))] if song.title == title(&ui, 1)));
+    assert!(matches!(&acts[..], [Act::Change(None, Change::Remove((1, _), songs))] if songs.len() == 1 && songs[0].0.title == title(&ui, 1) && songs[0].1 == 0));
     // While searching "Delete" isn't for the list; and in no other list is there anything to take out.
     ui.typing = true;
     ui.key(Key::Delete, &mut acts);

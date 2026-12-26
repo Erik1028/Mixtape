@@ -11,12 +11,14 @@ use crate::settings::Sound;
 use crate::text::{Font, Weight};
 use image::RgbaImage;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 
+mod carry;
+mod chosen;
 mod dialog;
 mod field;
 mod flyout;
@@ -30,6 +32,7 @@ mod queue;
 mod stage;
 mod strip;
 mod thumbs;
+use carry::Carry;
 use dialog::Dialog;
 pub use flyout::{Flyout, SLEEPS};
 use flyout::PRESETS;
@@ -60,6 +63,7 @@ const TEXT: Color = rgb(242, 242, 243);
 const SUBTLE: Color = rgb(168, 172, 176);
 const FAINT: Color = rgb(138, 143, 152);
 const WARN: Color = rgb(240, 160, 90);
+const BAD: Color = rgb(244, 122, 122);
 
 const ROW: f32 = 28.0;
 /// With covers.
@@ -144,6 +148,8 @@ pub enum Act {
     PlayShuffled(Vec<Arc<Track>>),
     /// Heard after the present song: before those that wait already, or after them.
     Queue(Vec<Arc<Track>>, bool),
+    /// The same, before the how manyth of those that wait.
+    QueueAt(Vec<Arc<Track>>, usize),
     /// Nothing waits any more; or one of those that wait doesn't; or it comes to another place among them.
     QueueClear,
     QueueDrop(usize),
@@ -291,6 +297,9 @@ pub enum Hit {
     MenuEdge,
     Column(u8),
     Row(usize),
+    /// The bar for several songs: a button, and where there is none.
+    Bar(u8),
+    BarRoom,
     Scrollbar,
 }
 
@@ -449,6 +458,13 @@ pub struct Ui {
     query: String,
     typing: bool,
     selected: Option<usize>,
+    /// All that are selected, if they are several songs; `selected` is one of them. And where a range begins.
+    several: BTreeSet<usize>,
+    anchor: Option<usize>,
+    /// Where the bar for them and its buttons were painted.
+    bar_spots: RefCell<Vec<(u8, Rect)>>,
+    /// Songs that are dragged, or may be soon.
+    carry: Option<Carry>,
     scroll: f32,
     target: f32,
     pub hover: Hit,
@@ -535,7 +551,7 @@ impl Ui {
         let logo = strip::in_our_color(image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8());
         Ui {
             scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, keyed: false, came_from: 0.0, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, menu: None, shift: false, control: false, copying: None, changing: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
-            query: String::new(), typing: false, selected: None, scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
+            query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), carry: None, scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo, logo_picture: None, scanning: None, folders: vec![], message: None,
         }
     }
@@ -567,7 +583,8 @@ impl Ui {
             _ => false,
         };
         if gone {
-            (self.view, self.selected) = (self.tab(), None);
+            self.view = self.tab();
+            self.choose(None);
         }
     }
 
@@ -604,6 +621,7 @@ impl Ui {
         self.ipods = ipods.into_iter().map(shelf).collect();
         self.thumbs.borrow_mut().look_again();
         self.leaving = None;
+        self.let_go();
         self.check_dialog();
         self.hover = Hit::None;
         let Some(shown) = shown else { return };
@@ -711,7 +729,12 @@ impl Ui {
 
     /// Build the list again; `stay` where it is, with the same row selected.
     fn refill(&mut self, stay: bool) {
+        // Rows that are dragged would be others now.
+        self.let_go();
         let selected = self.selected.and_then(|i| self.name_of(i).map(|name| (i, name)));
+        let rows = if stay && !self.several.is_empty() { self.chosen_rows() } else { vec![] };
+        let several: Vec<(PathBuf, usize)> = rows.iter().zip(self.whiches(&rows)).filter_map(|(i, which)| Some((self.name_of(*i)?, which))).collect();
+        let first = rows.first().copied();
         let words: Vec<String> = fold(&self.query).split_whitespace().map(String::from).collect();
         let found = |s: &str| words.iter().all(|w| s.contains(w.as_str()));
         self.rows = match &self.view {
@@ -725,7 +748,18 @@ impl Ui {
             }
             v => Rows::Groups(groups(&self.shelf().tracks, *v == View::Albums).into_iter().filter(|g| found(&fold(&format!("{} {}", g.name, g.second)))).collect()),
         };
-        if stay {
+        if stay && !several.is_empty() {
+            let now: BTreeSet<usize> = self.find_again(&several).into_iter().flatten().collect();
+            let at = rows.iter().position(|i| Some(*i) == self.selected).and_then(|n| self.find_again(&several[n..=n])[0]);
+            // All were taken out: what is at their place now.
+            let at = at.or(now.first().copied()).or(first.map(|i| i.min(self.rows.len().wrapping_sub(1)))).filter(|i| *i < self.rows.len());
+            self.choose(at);
+            if now.len() > 1 {
+                self.several = now;
+            }
+            self.target = self.target.min(self.most_scroll());
+            self.scroll = self.scroll.min(self.most_scroll());
+        } else if stay {
             // The same row; or where the same thing is now; or, where something can be taken out, what has taken its place.
             self.selected = selected.and_then(|(i, name)| {
                 let is = |i: &usize| self.name_of(*i).as_ref() == Some(&name);
@@ -735,7 +769,8 @@ impl Ui {
             self.target = self.target.min(self.most_scroll());
             self.scroll = self.scroll.min(self.most_scroll());
         } else {
-            (self.selected, self.scroll, self.target) = (None, 0.0, 0.0);
+            self.choose(None);
+            (self.scroll, self.target) = (0.0, 0.0);
         }
     }
 
@@ -835,7 +870,7 @@ impl Ui {
         let wide = (line.w / tabs.max(1.0)).min(s(122.0)).floor();
         let tabs = (0..tabs as usize).map(|i| Rect::new(line.x + i as f32 * wide, line.y, wide - s(4.0), s(30.0))).collect();
         let captions = Rect::new(line.x, line.bottom(), line.w, if self.is_grid() { 0.0 } else { s(34.0) });
-        let list = Rect::new(captions.x, captions.bottom(), captions.w, card.bottom() - s(if self.copying.is_some() { 62.0 } else { 10.0 }) - captions.bottom());
+        let list = Rect::new(captions.x, captions.bottom(), captions.w, card.bottom() - s(if self.copying.is_some() { 62.0 } else { 10.0 }) - if self.has_bar() { s(chosen::ROOM) } else { 0.0 } - captions.bottom());
         let copying = self.copying.as_ref().map(|_| Rect::new(card.x + s(16.0), card.bottom() - s(54.0), card.w - s(32.0), s(44.0)));
         let stop = Rect::new(card.right() - s(96.0), card.bottom() - s(47.0), s(74.0), s(30.0));
         let lead = s(if self.tall { 58.0 } else { 34.0 });
@@ -972,6 +1007,9 @@ impl Ui {
         if l.copying.is_some_and(|r| r.has(p)) {
             return if l.stop.has(p) { Hit::StopCopying } else { Hit::None };
         }
+        if let Some(hit) = self.bar_hit(p) {
+            return hit;
+        }
         let songs = matches!(&self.rows, Rows::Songs(s) if s.iter().any(|t| !t.gone));
         if l.play_all.has(p) && songs {
             return Hit::PlayAll;
@@ -1030,6 +1068,7 @@ impl Ui {
             }
             Hit::Volume => acts.extend(self.strip().volume.map(|line| Act::Volume(((p.0 - line.x) / line.w).clamp(0.0, 1.0)))),
             Hit::Waits(_) => self.drag_queue(p),
+            Hit::Row(_) => return self.drag_songs(p),
             Hit::Scrollbar => {
                 if let Some(handle) = self.handle(l.list) {
                     let part = (p.1 - self.grip - l.list.y) / (l.list.h - handle.h);
@@ -1163,15 +1202,27 @@ impl Ui {
             }
             // It opens when the button is let go on it.
             Hit::Row(i) if self.is_grid() => {
-                self.selected = Some(i);
-                self.held = hit;
+                self.choose(Some(i));
+                self.take(i, p, false);
             }
             Hit::Row(i) => {
-                self.selected = Some(i);
+                let many = matches!(self.rows, Rows::Songs(_));
+                // One of several may be the one they are dragged by: they stay selected until the button is let go.
+                let waits = !double && !self.shift && !self.control && self.several.contains(&i);
+                match () {
+                    () if many && self.shift => self.choose_to(i, self.control),
+                    () if many && self.control => self.choose_too(i),
+                    () if waits => {}
+                    () => self.choose(Some(i)),
+                }
                 if double {
                     self.open(i, acts);
+                } else if self.is_chosen(i) {
+                    self.take(i, p, waits);
                 }
             }
+            Hit::Bar(which) => self.click_bar(which, acts),
+            Hit::BarRoom => {}
             Hit::Strip => acts.push(if !double { Act::DragWindow } else if self.mini { Act::Mini } else { Act::Maximize }),
             Hit::Shuffle => acts.push(Act::Shuffle),
             Hit::Previous => acts.push(Act::Step(false)),
@@ -1271,6 +1322,8 @@ impl Ui {
         let held = std::mem::take(&mut self.held);
         self.pressed = Hit::None;
         self.drop_queue(acts);
+        let carried = self.is_carrying();
+        self.drop_songs(acts);
         if let Some(at) = self.seeking.take() {
             self.now.at = at;
             acts.push(Act::Seek(at));
@@ -1282,7 +1335,7 @@ impl Ui {
                 Hit::Maximize => acts.push(Act::Maximize),
                 // The big one comes back; the music goes on.
                 Hit::Close => acts.push(if self.mini { Act::Mini } else { Act::Close }),
-                Hit::Row(i) if self.is_grid() => {
+                Hit::Row(i) if self.is_grid() && !carried => {
                     self.open(i, acts);
                     self.hover = self.hit(p);
                 }
@@ -1337,6 +1390,9 @@ impl Ui {
         if self.mini {
             return self.mini_key(key, acts);
         }
+        if key == Key::Escape && self.let_go() {
+            return;
+        }
         let list = self.places().list;
         let page = if self.is_grid() {
             let g = self.grid(list);
@@ -1376,6 +1432,7 @@ impl Ui {
                     self.open(i, acts);
                 }
             }
+            Key::Escape if !self.several.is_empty() => self.choose(self.selected),
             Key::Escape if !self.query.is_empty() => {
                 self.query.clear();
                 self.refill(false);
@@ -1396,7 +1453,8 @@ impl Ui {
             Key::Menu => self.menu_by_key(),
             Key::Delete if !self.typing => self.delete(acts),
             Key::Edit => self.edit(),
-            Key::Tab | Key::Delete | Key::All | Key::Copy | Key::Cut => {}
+            Key::All => self.choose_all(),
+            Key::Tab | Key::Delete | Key::Copy | Key::Cut => {}
         }
     }
 
@@ -1406,7 +1464,11 @@ impl Ui {
             return;
         }
         let i = self.selected.map_or(if by > last { last } else { 0 }, |i| (i as isize + by).clamp(0, last)) as usize;
-        self.selected = Some(i);
+        if self.shift && matches!(self.rows, Rows::Songs(_)) {
+            self.choose_to(i, false);
+        } else {
+            self.choose(Some(i));
+        }
         self.keyed = true;
         self.bring_up(i);
     }
@@ -1470,7 +1532,7 @@ impl Ui {
         let before = std::mem::take(&mut self.came_from);
         self.turn_to(self.on, view, true);
         if let Rows::Groups(groups) = &self.rows && let Some(i) = groups.iter().position(|g| g.key == key) {
-            self.selected = Some(i);
+            self.choose(Some(i));
             (self.scroll, self.target) = (before, before);
             self.bring_up(i);
             self.scroll = self.target;
@@ -1513,6 +1575,7 @@ impl Ui {
         }
         self.paint_message(c, &l);
         self.paint_menu(c);
+        self.paint_carry(c, &l);
         self.paint_tip(c);
     }
 
@@ -1557,6 +1620,7 @@ impl Ui {
         }
         c.clip = all;
         self.paint_empty(c, l);
+        self.paint_bar(c, l);
         if let Some(handle) = self.handle(l.list) {
             let on = self.held == Hit::Scrollbar || self.hover == Hit::Scrollbar;
             c.round(handle, 3.5 * s, if on { FAINT } else { rgb(58, 66, 92) });
@@ -1581,7 +1645,7 @@ impl Ui {
                     (&g.name, &g.second, count(g.songs, "song"), clock(g.seconds), false)
                 }
             };
-            if self.selected == Some(i) {
+            if self.is_chosen(i) {
                 c.round(row, 5.0 * s, ACCENT.alpha(0.22));
                 c.round(Rect::new(row.x, row.y + 2.0 * s, 4.0 * s, h - 4.0 * s), 2.0 * s, BRIGHT);
             } else if self.hover == Hit::Row(i) {
@@ -1688,7 +1752,14 @@ impl Ui {
             m => format!("  ·  {} hr", (m + 30) / 60),
         };
         let reading = self.scanning.filter(|_| self.on.is_none()).map(|(n, of)| if of == 0 { "  ·  reading…".into() } else { format!("  ·  reading, {n} of {of}") });
-        let second = device.map_or(n + &reading.unwrap_or(long), |d| about(d));
+        let second = if self.has_bar() {
+            let songs = self.chosen_songs();
+            let minutes = (songs.iter().map(|t| t.seconds).sum::<f64>() / 60.0).round().max(1.0) as u64;
+            let long = if minutes < 60 { format!("{minutes} min") } else { format!("{} hr {} min", minutes / 60, minutes % 60) };
+            format!("{} selected  ·  {long}  ·  {}", songs.len(), bytes(songs.iter().map(|t| t.size()).sum::<u64>().max(1_000_000)))
+        } else {
+            device.map_or(n + &reading.unwrap_or(long), |d| about(d))
+        };
         c.text(self.font(13.0, Weight::Regular), &second, Rect::new(x, l.card.y + 33.0 * s + rise, room, 20.0 * s), SUBTLE.alpha(k), Align::Left);
         if let Rows::Songs(songs) = &self.rows {
             let off = songs.iter().all(|t| t.gone);
@@ -1911,7 +1982,7 @@ impl Ui {
         let s = self.scale;
         let font = self.font(13.5, Weight::Regular);
         let wide = (c.text.width(font, message) as f32 + 32.0 * s).min(l.card.w - 40.0 * s);
-        let r = Rect::new((l.card.x + (l.card.w - wide) / 2.0).round(), l.card.bottom() - if l.copying.is_some() { 106.0 } else { 54.0 } * s, wide, 36.0 * s);
+        let r = Rect::new((l.card.x + (l.card.w - wide) / 2.0).round(), l.card.bottom() - (if l.copying.is_some() { 106.0 } else { 54.0 } + if self.has_bar() { chosen::ROOM } else { 0.0 }) * s, wide, 36.0 * s);
         let k = self.message_shows(*since);
         c.veiled(r, k, 10.0 * (1.0 - self.motion.at(Thing::Message, 1.0)) * s, |c| {
             c.round(r, 9.0 * s, PANEL);

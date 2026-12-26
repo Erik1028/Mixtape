@@ -167,9 +167,15 @@ impl Queue {
         (self.at, self.heard) = (place, heard);
     }
 
-    /// Hear these after the present song: before those that were wished for already, or after them. A song that waits
-    /// already isn't heard twice. There must be a present one.
+    /// Before all of those, or after them.
+    #[cfg(test)]
     pub fn add(&mut self, songs: Vec<Arc<Track>>, first: bool) -> Vec<Do> {
+        self.add_at(songs, first.then_some(0))
+    }
+
+    /// Hear these before the how manyth of the songs that were wished for already; None is after them all, and then
+    /// those that wait already stay where they are. No song waits twice. There must be a present one.
+    pub fn add_at(&mut self, songs: Vec<Arc<Track>>, before: Option<usize>) -> Vec<Do> {
         if self.order.is_empty() {
             return vec![];
         }
@@ -179,7 +185,8 @@ impl Queue {
         let known: Vec<Option<usize>> = songs.iter().map(|t| waiting.iter().copied().find(|i| self.list[*i].path == t.path)).collect();
         let fresh: Vec<_> = songs.into_iter().zip(&known).filter(|(_, k)| k.is_none()).map(|(t, _)| t).collect();
         // In the list they come to the same place, for when shuffle is turned off later.
-        let place = waiting.last().filter(|_| !first).unwrap_or(&self.order[self.at]) + 1;
+        let above = before.unwrap_or(waiting.len()).min(waiting.len());
+        let place = above.checked_sub(1).map_or(self.order[self.at], |i| waiting[i]) + 1;
         let n = fresh.len();
         let shift = |i: usize| if i >= place { i + n } else { i };
         self.list.splice(place..place, fresh);
@@ -187,9 +194,9 @@ impl Queue {
         self.bad = self.bad.iter().map(|i| shift(*i)).collect();
         let mut new = place..;
         let mut seen = HashSet::new();
-        let mut added: Vec<usize> = known.into_iter().filter_map(|k| k.map_or_else(|| new.next(), |i| first.then(|| shift(i)))).filter(|i| seen.insert(*i)).collect();
+        let mut added: Vec<usize> = known.into_iter().filter_map(|k| k.map_or_else(|| new.next(), |i| before.map(|_| shift(i)))).filter(|i| seen.insert(*i)).collect();
+        let at = waiting[..above].iter().filter(|i| !seen.contains(i)).count();
         waiting.retain(|i| !seen.contains(i));
-        let at = if first { 0 } else { waiting.len() };
         waiting.splice(at..at, added.drain(..));
         self.until = after + waiting.len();
         self.order.append(&mut waiting);
@@ -534,6 +541,18 @@ mod tests {
         f.over();
         wish(&mut f, &[102], false);
         assert_eq!(f.rest(20), "100 101 102 1 2 3");
+        // Between two of them; one that waits already moves there, wherever it was.
+        let between = |numbers: &[usize], before: usize| {
+            let mut f = Fake::new(false, Repeat::Off, &[]);
+            f.play(3, 0);
+            wish(&mut f, &[100, 101, 102], false);
+            let all = f.queue.add_at(numbers.iter().map(|i| Arc::new(Track::named(&i.to_string(), "a", "b"))).collect(), Some(before));
+            f.does(all);
+            f.rest(20)
+        };
+        assert_eq!(between(&[103, 104], 1), "0 100 103 104 101 102 1 2");
+        assert_eq!(between(&[100, 103], 2), "0 101 100 103 102 1 2");
+        assert_eq!((between(&[102], 0), between(&[100], 3), between(&[103], 9)), ("0 102 100 101 1 2".into(), "0 101 102 100 1 2".into(), "0 100 101 102 103 1 2".into()));
         // Back and forward again; and at the end of the list, around.
         let mut f = Fake::new(false, Repeat::All, &[]);
         f.play(3, 1);

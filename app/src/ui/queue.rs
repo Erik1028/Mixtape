@@ -17,7 +17,7 @@ pub(super) struct Drag {
 }
 
 /// One thing in it, from above.
-enum Entry<'a> {
+pub(super) enum Entry<'a> {
     Caption(&'static str),
     Plays(&'a Arc<Track>),
     /// It was wished for; or it just comes; or it was heard. With its place there.
@@ -113,7 +113,7 @@ impl Ui {
     }
 
     /// Each entry with where it is.
-    fn queue_rows(&self, all: Rect) -> Vec<(Entry<'_>, Rect)> {
+    pub(super) fn queue_rows(&self, all: Rect) -> Vec<(Entry<'_>, Rect)> {
         let (s, list) = (self.scale, self.queue_list(all));
         let mut y = list.y - self.queue_scroll.0;
         self.entries().into_iter().map(|e| {
@@ -145,7 +145,7 @@ impl Ui {
     }
 
     /// Where a song that is dragged would come to be: before the one that is there now.
-    fn drop_place(&self, all: Rect, y: f32) -> usize {
+    pub(super) fn drop_place(&self, all: Rect, y: f32) -> usize {
         let rows = self.queue_rows(all);
         rows.iter().filter(|(e, r)| matches!(e, Entry::Song(Hit::Waits(_), _)) && r.y + r.h / 2.0 < y).count()
     }
@@ -268,12 +268,25 @@ impl Ui {
             }
         }
         if let Some(drag) = drag {
-            // Between which two it would come.
-            let to = self.drop_place(all, drag.y);
-            let rows: Vec<Rect> = self.queue_rows(all).iter().filter(|(e, _)| matches!(e, Entry::Song(Hit::Waits(_), _))).map(|e| e.1).collect();
-            if let Some(y) = rows.get(to).map(|r| r.y).or(rows.last().map(|r| r.bottom())) {
-                c.round(Rect::new(list.x + 6.0 * s, y - s, list.w - 12.0 * s, 2.0 * s), s, BRIGHT);
-            }
+            self.paint_between(c, all, self.drop_place(all, drag.y));
+        }
+    }
+
+    /// Between which two of those that wait a song would come. False if none waits.
+    fn paint_between(&self, c: &mut Canvas, all: Rect, to: usize) -> bool {
+        let (s, list) = (self.scale, self.queue_list(all));
+        let rows: Vec<Rect> = self.queue_rows(all).iter().filter(|(e, _)| matches!(e, Entry::Song(Hit::Waits(_), _))).map(|e| e.1).collect();
+        let y = rows.get(to).map(|r| r.y).or(rows.last().map(|r| r.bottom()));
+        if let Some(y) = y {
+            c.round(Rect::new(list.x + 6.0 * s, y.clamp(list.y, list.bottom()) - s, list.w - 12.0 * s, 2.0 * s), s, BRIGHT);
+        }
+        y.is_some()
+    }
+
+    /// Songs from the list are held over it.
+    pub(super) fn paint_queue_goal(&self, c: &mut Canvas, to: usize) {
+        if let Some(all) = self.queue_room() && !self.paint_between(c, all, to) {
+            c.outline(all.inset(2.0 * self.scale, 2.0 * self.scale), 9.0 * self.scale, BRIGHT);
         }
     }
 }

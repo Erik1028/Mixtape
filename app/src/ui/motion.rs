@@ -29,6 +29,8 @@ pub(super) enum Thing {
     Menu,
     Dialog,
     Message,
+    /// The bar for several songs.
+    Bar,
     Tip,
     Stage,
     /// The settings: what is chosen at the left, and the page.
@@ -88,6 +90,7 @@ struct Seen {
     menu: bool,
     asking: bool,
     message: Option<Instant>,
+    bar: bool,
     tip: bool,
     stage: bool,
     /// The page of the settings.
@@ -158,6 +161,7 @@ pub(super) struct Page {
     pub view: View,
     pub rows: Rows,
     pub selected: Option<usize>,
+    pub several: BTreeSet<usize>,
     pub scroll: f32,
     /// To the right: that is the way back.
     pub back: bool,
@@ -195,6 +199,12 @@ impl Ui {
             // What is under the mouse now is something else.
             if self.held == Hit::None && self.menu.is_none() && matches!(self.hover, Hit::Row(_) | Hit::None) && self.mouse.0 >= 0.0 {
                 self.hover = self.hit(self.mouse);
+            }
+        }
+        if self.is_carrying() {
+            again.push(FRAME);
+            if self.scroll_along(passed) {
+                dirty = Dirty::All;
             }
         }
         // The mouse rests on a button.
@@ -293,6 +303,7 @@ impl Ui {
             menu: self.menu.is_some(),
             asking: self.is_asking(),
             message: self.message.as_ref().map(|m| m.1),
+            bar: self.has_bar(),
             tip: self.is_tipped(),
             stage: self.has_stage(),
             prefs: self.prefs,
@@ -382,6 +393,7 @@ impl Ui {
             (now.menu && !was.menu, Thing::Menu, 120, soft),
             (now.asking && !was.asking, Thing::Dialog, 150, softer),
             (now.message.is_some() && was.message != now.message, Thing::Message, 170, soft),
+            (now.bar && !was.bar, Thing::Bar, 160, soft),
             (now.tip && !was.tip, Thing::Tip, 110, soft),
         ];
         opens.into_iter().filter(|o| o.0).for_each(|(_, thing, ms, way)| m.begin(thing, ms, way));
@@ -403,7 +415,7 @@ impl Ui {
             return;
         }
         let rows = std::mem::replace(&mut self.rows, Rows::Songs(vec![]));
-        self.leaving = Some(Page { on: self.on, view: self.view.clone(), rows, selected: self.selected, scroll: self.scroll, back, picture: None });
+        self.leaving = Some(Page { on: self.on, view: self.view.clone(), rows, selected: self.selected, several: std::mem::take(&mut self.several), scroll: self.scroll, back, picture: None });
     }
 
     fn change_page(&mut self, page: &mut Page) {
@@ -411,6 +423,7 @@ impl Ui {
         std::mem::swap(&mut self.view, &mut page.view);
         std::mem::swap(&mut self.rows, &mut page.rows);
         std::mem::swap(&mut self.selected, &mut page.selected);
+        std::mem::swap(&mut self.several, &mut page.several);
         std::mem::swap(&mut self.scroll, &mut page.scroll);
     }
 

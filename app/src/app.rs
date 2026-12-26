@@ -217,7 +217,8 @@ impl App {
         self.ui.now.playing = true;
     }
 
-    fn add_to_queue(&mut self, songs: Vec<Arc<Track>>, first: bool) {
+    fn add_to_queue(&mut self, songs: Vec<Arc<Track>>, before: Option<usize>) {
+        let first = before == Some(0);
         if self.queue.current().is_none() {
             return self.play(songs, 0);
         }
@@ -228,7 +229,7 @@ impl App {
             (all, true) => format!("{} songs play next", all.len()),
             (all, false) => format!("{} songs were added to the queue", all.len()),
         });
-        let all = self.queue.add(songs, first);
+        let all = self.queue.add_at(songs, before);
         self.does(all);
     }
 
@@ -538,6 +539,10 @@ impl App {
             // Closing it now, nobody would read why.
             self.closing = false;
         }
+        if done.is_err() {
+            // It may show already what didn't come to be.
+            self.ui.show_again();
+        }
         let (Ok(said) | Err(said)) = done;
         self.ui.say(said);
         self.next_change();
@@ -664,7 +669,8 @@ impl App {
                 let any = (self.heard.elapsed().as_nanos() as usize ^ self.clicked.0.elapsed().as_nanos() as usize) % songs.len().max(1);
                 self.play(songs, any);
             }
-            Act::Queue(songs, first) => self.add_to_queue(songs, first),
+            Act::Queue(songs, first) => self.add_to_queue(songs, first.then_some(0)),
+            Act::QueueAt(songs, place) => self.add_to_queue(songs, Some(place)),
             Act::QueueClear => {
                 let all = self.queue.drop_waiting(None);
                 self.does(all);
@@ -1294,9 +1300,10 @@ impl ApplicationHandler<Msg> for App {
                     self.dirty = Dirty::All;
                 }
                 let icon = match self.edge() {
-                    Some(e) => e.into(),
-                    None if matches!(self.ui.hover, Hit::Search | Hit::Field(_)) => CursorIcon::Text,
-                    None => CursorIcon::Default,
+                    Some(e) if !self.ui.is_carrying() => e.into(),
+                    _ if self.ui.is_nowhere() => CursorIcon::NoDrop,
+                    _ if matches!(self.ui.hover, Hit::Search | Hit::Field(_)) => CursorIcon::Text,
+                    _ => CursorIcon::Default,
                 };
                 if let Some((window, _)) = self.shown() {
                     window.set_cursor(icon);
@@ -1323,7 +1330,9 @@ impl ApplicationHandler<Msg> for App {
                     let _ = window.drag_resize_window(edge);
                 } else {
                     let again = |(at, (x, y)): (Instant, (f32, f32))| (self.mouse.0 - x).abs() < 5.0 && (self.mouse.1 - y).abs() < 5.0 && at.elapsed() < Duration::from_millis(500);
-                    let double = again(self.clicked);
+                    // Another one is selected by that.
+                    let picks = self.keys.shift_key() || self.keys.control_key();
+                    let double = again(self.clicked) && !picks;
                     let at = self.clicked.0;
                     // The other half of a double click on an item of the menu, or on a button that asks something or answers it:
                     // it isn't meant for the row under it, much less for an answer that has come up there.
@@ -1337,7 +1346,7 @@ impl ApplicationHandler<Msg> for App {
                     let (menu, item) = (self.ui.has_menu(), self.ui.is_item(self.mouse));
                     self.ui.mouse_down(self.mouse, double, &mut acts);
                     let is_done = item || asks != self.ui.is_asking();
-                    if menu || is_done {
+                    if menu || is_done || picks {
                         self.clicked.1 = (-99.0, -99.0);
                     }
                     if is_done {
@@ -1350,7 +1359,7 @@ impl ApplicationHandler<Msg> for App {
                 self.dirty = Dirty::All;
             }
             WindowEvent::Focused(false) => {
-                if self.ui.close_menu() {
+                if self.ui.let_go() | self.ui.close_menu() {
                     self.dirty = Dirty::All;
                 }
             }
@@ -1524,6 +1533,21 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
             ui.show(View::Albums);
             ui.key(Key::Down, &mut acts);
             ui.key(Key::Enter, &mut acts);
+        }
+        "several" | "several-list" | "carry" => {
+            if page == "several-list" {
+                ui.show(View::Playlists);
+                (0..2).for_each(|_| ui.key(Key::Down, &mut acts));
+                ui.key(Key::Enter, &mut acts);
+            }
+            (0..3).for_each(|_| ui.key(Key::Down, &mut acts));
+            ui.shift = true;
+            (0..3).for_each(|_| ui.key(Key::Down, &mut acts));
+            ui.shift = false;
+            if page == "carry" {
+                ui.mouse_down((520.0 * scale, 370.0 * scale), false, &mut acts);
+                ui.mouse_moved((120.0 * scale, 284.0 * scale), &mut acts);
+            }
         }
         "search" => ui.typed("ar"),
         "nothing" => ui.typed("qqq"),
