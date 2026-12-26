@@ -1,13 +1,13 @@
 //! A song's file as stereo samples.
 
 use std::fs::File;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase};
 
@@ -132,8 +132,63 @@ impl Source {
     }
 }
 
+/// A file from behind the tag that many songs begin with. Letters and pictures may look like the beginning of a sound:
+/// "All" in one kind of tag is a fine beginning of an MP1.
+struct Behind {
+    file: File,
+    start: u64,
+}
+
+impl Behind {
+    fn tag(mut file: File) -> std::io::Result<Behind> {
+        let long = file.metadata()?.len();
+        let mut start = 0;
+        // Now and then there are two of them.
+        loop {
+            let mut head = [0; 10];
+            file.seek(SeekFrom::Start(start))?;
+            let is_tag = file.read_exact(&mut head).is_ok() && head.starts_with(b"ID3") && head[6..].iter().all(|b| *b < 0x80);
+            let size = head[6..].iter().fold(0, |n, b| n << 7 | *b as u64) + if head[5] & 0x10 != 0 { 20 } else { 10 };
+            if !is_tag || start + size >= long {
+                break;
+            }
+            start += size;
+        }
+        file.seek(SeekFrom::Start(start))?;
+        Ok(Behind { file, start })
+    }
+}
+
+impl Read for Behind {
+    fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+        self.file.read(to)
+    }
+}
+
+impl Seek for Behind {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let to = if let SeekFrom::Start(n) = to { SeekFrom::Start(n.saturating_add(self.start)) } else { to };
+        let at = self.file.seek(to)?;
+        if at < self.start {
+            self.file.seek(SeekFrom::Start(self.start))?;
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        Ok(at - self.start)
+    }
+}
+
+impl MediaSource for Behind {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.file.metadata().ok().map(|m| m.len().saturating_sub(self.start))
+    }
+}
+
 fn reader(path: &Path) -> Result<Box<dyn FormatReader>, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
+    let file = File::open(path).and_then(Behind::tag).map_err(|e| e.to_string())?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(ending) = path.extension().and_then(|e| e.to_str()) {

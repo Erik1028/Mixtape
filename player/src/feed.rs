@@ -3,8 +3,32 @@
 
 use crate::eq::{BANDS, Eq, Limiter};
 use rtrb::Consumer;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
+
+/// Seconds that it takes to get quiet for good.
+pub const EBB: f32 = 5.0;
+/// So many samples are kept for the picture.
+pub const HEARD: usize = 1024;
+
+pub struct Heard {
+    samples: [AtomicU32; HEARD],
+    at: AtomicUsize,
+}
+
+impl Default for Heard {
+    fn default() -> Heard {
+        Heard { samples: std::array::from_fn(|_| AtomicU32::new(0)), at: AtomicUsize::new(0) }
+    }
+}
+
+impl Heard {
+    /// The oldest first. If some are written meanwhile, no harm is done.
+    pub fn last(&self) -> [f32; HEARD] {
+        let at = self.at.load(Relaxed);
+        std::array::from_fn(|i| f32::from_bits(self.samples[(at + i) % HEARD].load(Relaxed)))
+    }
+}
 
 /// Samples decoded ahead, and how many of them were played.
 pub struct Ring {
@@ -19,6 +43,12 @@ pub struct Controls {
     volume: AtomicU32,
     /// The equalizer, in dB; all 0 when it is off.
     eq: [AtomicU32; BANDS],
+    /// Both channels the same.
+    mono: AtomicBool,
+    /// It gets quieter and quieter, until nothing is left.
+    ebb: AtomicBool,
+    /// What was heard last, before the volume, for a picture of it.
+    pub heard: Heard,
     /// Another ring to go on with: after a jump, or another song.
     next: Mutex<Option<Ring>>,
     has_next: AtomicBool,
@@ -35,6 +65,14 @@ impl Controls {
 
     pub fn set_eq(&self, db: [f32; BANDS]) {
         self.eq.iter().zip(db).for_each(|(to, db)| to.store(db.clamp(-crate::eq::MOST, crate::eq::MOST).to_bits(), Relaxed));
+    }
+
+    pub fn set_mono(&self, mono: bool) {
+        self.mono.store(mono, Relaxed);
+    }
+
+    pub fn set_ebb(&self, ebb: bool) {
+        self.ebb.store(ebb, Relaxed);
     }
 
     pub fn go_on_with(&self, ring: Ring) {
@@ -57,6 +95,10 @@ pub struct Feed {
     gain: f32,
     /// 1 normally; goes to 0 before the ring is exchanged and back after.
     edge: f32,
+    /// How much of both channels is the same.
+    mono: f32,
+    /// 1 normally; goes to 0 in some seconds.
+    ebb: f32,
     eq: Eq,
     limiter: Limiter,
     /// The ring before this one, until there is a safe moment to free it.
@@ -65,7 +107,7 @@ pub struct Feed {
 
 impl Feed {
     pub fn new(controls: Arc<Controls>) -> Feed {
-        Feed { controls, ring: None, gain: 0.0, edge: 0.0, eq: Eq::new(), limiter: Limiter::new(), old: None }
+        Feed { controls, ring: None, gain: 0.0, edge: 0.0, mono: 0.0, ebb: 1.0, eq: Eq::new(), limiter: Limiter::new(), old: None }
     }
 
     /// A new output begins from silence.
@@ -88,6 +130,9 @@ impl Feed {
         let edge_step = 1.0 / (rate as f32 * 0.005);
         let eq: [f32; BANDS] = std::array::from_fn(|i| f32::from_bits(self.controls.eq[i].load(Relaxed)));
         self.eq.at_rate(rate);
+        let mono = self.controls.mono.load(Relaxed) as u8 as f32;
+        let (ebb, ebb_step) = if self.controls.ebb.load(Relaxed) { (0.0, 1.0 / (rate as f32 * EBB)) } else { (1.0, step) };
+        let mut heard = self.controls.heard.at.load(Relaxed);
         let mut played = 0;
         for frame in out.chunks_mut(channels) {
             let swap = self.controls.has_next.load(Relaxed);
@@ -96,6 +141,8 @@ impl Feed {
             }
             self.edge = if swap && self.controls.has_next.load(Relaxed) { (self.edge - edge_step).max(0.0) } else { (self.edge + edge_step).min(1.0) };
             self.gain += (volume - self.gain).clamp(-step, step);
+            self.mono += (mono - self.mono).clamp(-step, step);
+            self.ebb += (ebb - self.ebb).clamp(-ebb_step, ebb_step);
             // Paused and quiet: the song stands still.
             let sample = if playing || self.gain > 0.0 {
                 let sample = self.ring.as_mut().and_then(|r| r.samples.pop().ok());
@@ -105,7 +152,11 @@ impl Feed {
                 [0.0; 2]
             };
             frame.fill(0.0);
-            let gain = self.gain * self.edge;
+            let middle = (sample[0] + sample[1]) * 0.5;
+            self.controls.heard.samples[heard % HEARD].store(middle.to_bits(), Relaxed);
+            heard += 1;
+            let sample = sample.map(|s| s + (middle - s) * self.mono);
+            let gain = self.gain * self.edge * self.ebb;
             let sample = self.limiter.pass(sample.map(|s| s * gain), rate);
             match frame {
                 [one] => *one = (sample[0] + sample[1]) * 0.5,
@@ -114,6 +165,7 @@ impl Feed {
             }
         }
         self.count(played);
+        self.controls.heard.at.store(heard, Relaxed);
         self.controls.silent.store(!playing && self.gain == 0.0, Relaxed);
     }
 

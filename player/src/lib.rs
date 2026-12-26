@@ -2,6 +2,7 @@
 //! does through events. The sound output is Windows' default one; if that goes away, the player finds the new one and
 //! goes on where it was.
 
+mod bars;
 pub mod decode;
 mod engine;
 pub mod eq;
@@ -9,6 +10,7 @@ mod feed;
 pub mod level;
 pub mod output;
 mod resample;
+pub use feed::EBB;
 #[cfg(test)]
 mod tests;
 
@@ -142,6 +144,22 @@ impl Player {
     /// The equalizer's bands in dB (see [`eq`]), or None for off.
     pub fn set_eq(&self, bands: Option<[f32; eq::BANDS]>) {
         self.controls.set_eq(bands.unwrap_or_default());
+    }
+
+    /// Both channels the same.
+    pub fn set_mono(&self, mono: bool) {
+        self.controls.set_mono(mono);
+    }
+
+    /// Get quieter and quieter: after [`EBB`] seconds nothing is heard, but the song goes on until it is paused. False
+    /// brings the sound back.
+    pub fn set_ebb(&self, ebb: bool) {
+        self.controls.set_ebb(ebb);
+    }
+
+    /// How strong the tones are now, from low to high, 0 to 1 each.
+    pub fn bars<const N: usize>(&self) -> [f32; N] {
+        bars::bars(&self.controls.heard.last())
     }
 
     pub fn position(&self) -> Position {

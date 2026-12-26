@@ -572,3 +572,62 @@ fn the_equalizer_is_heard_at_once() {
     b.listen(1.0);
     assert!((height(&b, 2.4) - 0.5).abs() < 0.003, "{}", height(&b, 2.4));
 }
+
+/// MP3 frames of silence: 26 ms each.
+fn mp3(frames: usize) -> Vec<u8> {
+    (0..frames).flat_map(|_| [0xff, 0xfb, 0x90, 0].into_iter().chain([0; 413])).collect()
+}
+
+#[test]
+fn a_tag_before_the_sound_is_no_sound() {
+    let b = Bench::new("tag", 44100);
+    // Letters that are the head of an MP1 frame, which would be 136 bytes long: the next one is just there.
+    let mut tag = b"ID3\x03\0\0\0\0\x0a\x40".to_vec();
+    (0..9).for_each(|_| tag.extend([0xff, 0xfe, b'A', 0].into_iter().chain([0; 132])));
+    tag.resize(10 + (10 << 7 | 0x40), 0);
+    let write = |id: u64, parts: &[&[u8]]| {
+        let path = b.folder.join(format!("{id}.mp3"));
+        std::fs::write(&path, parts.concat()).unwrap();
+        path
+    };
+    let sound = mp3(80);
+    let (plain, tagged, twice) = (write(1, &[&sound]), write(2, &[&tag, &sound]), write(3, &[&tag, &tag, &sound]));
+    let read = |path: &std::path::Path, at: f64| {
+        let mut source = crate::decode::Source::open(path, at).unwrap();
+        let mut frames = vec![];
+        while source.read(&mut frames).unwrap() {}
+        frames.len()
+    };
+    assert_eq!((read(&tagged, 0.0), read(&twice, 0.0)), (read(&plain, 0.0), read(&plain, 0.0)));
+    assert!(read(&plain, 0.0) > 79 * 1152 && read(&tagged, 1.0) == read(&plain, 1.0) && read(&tagged, 1.0) < read(&plain, 0.0));
+    assert_eq!((crate::decode::same_sound(&plain, &tagged), crate::decode::same_sound(&plain, &twice)), (Ok(true), Ok(true)));
+    // A tag that says it is longer than the file is none.
+    let cut = write(4, &[&tag[..600]]);
+    assert!(crate::decode::same_sound(&plain, &cut) != Ok(true));
+}
+
+#[test]
+fn one_channel_for_both_ears_and_getting_quiet() {
+    let mut b = Bench::new("mono", 48000);
+    let song = b.song(1, 48000, 0.0, 30.0);
+    // Nothing in the right ear.
+    let mut bytes = std::fs::read(&song.path).unwrap();
+    let start = bytes.len() - 30 * 48000 * 8;
+    bytes[start..].as_chunks_mut::<8>().0.iter_mut().for_each(|f| f[4..].fill(0));
+    std::fs::write(&song.path, bytes).unwrap();
+    b.play(&song, 0.0, None);
+    b.listen(1.0);
+    b.player.set_mono(true);
+    b.listen(1.0);
+    let bars = b.player.bars::<4>();
+    assert!(bars[1] > 0.2 && bars[1] > bars[3], "{bars:?}");
+    b.player.set_mono(false);
+    b.player.set_ebb(true);
+    b.listen(6.0);
+    b.player.set_ebb(false);
+    b.listen(1.0);
+    let all = [0.5, 1.5, 4.5, 7.5, 8.5].map(|at| height(&b, at));
+    let near = |a: f32, b: f32| (a - b).abs() < 0.03;
+    assert!(near(all[0], 0.5) && near(all[1], 0.25) && near(all[2], 0.25) && all[3] == 0.0 && near(all[4], 0.5), "{all:?}");
+    assert!(b.biggest_step() < 0.05, "it clicks: {}", b.biggest_step());
+}
