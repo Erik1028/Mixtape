@@ -9,7 +9,9 @@ use mixtape_player::{Player, Song};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-fn all(path: &str, at: f64) -> Result<(Vec<[f32; 2]>, u32, Option<f64>), String> {
+type Sound = (Vec<[f32; 2]>, u32, Option<f64>);
+
+fn all(path: &str, at: f64) -> Result<Sound, String> {
     let mut source = Source::open(Path::new(path), at)?;
     let mut out = vec![];
     while source.read(&mut out)? {}

@@ -42,10 +42,10 @@ impl Source {
             hint.with_extension(ending);
         }
         let probe = symphonia::default::get_probe();
-        let format = probe.probe(&hint, stream, FormatOptions::default(), MetadataOptions::default()).map_err(|e| e.to_string())?;
-        let track = format.default_track(TrackType::Audio).ok_or("there is no sound in this file")?;
-        let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("this kind of sound is not known")?;
-        let decoder = symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).map_err(|e| e.to_string())?;
+        let format = probe.probe(&hint, stream, FormatOptions::default(), MetadataOptions::default()).map_err(plain)?;
+        let track = format.default_track(TrackType::Audio).ok_or("there is no sound in it")?;
+        let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("this kind of sound isn't known")?;
+        let decoder = symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).map_err(plain)?;
         let length = track.time_base.zip(track.duration).and_then(|(base, d)| base.calc_duration(d));
         let by_frames = track.num_frames.zip(params.sample_rate).map(|(n, rate)| n as f64 / rate as f64);
         let mut source = Source {
@@ -65,7 +65,7 @@ impl Source {
         let mut first = vec![];
         while first.is_empty() && source.read(&mut first)? {}
         if first.is_empty() && at <= 0.0 {
-            return Err("there is no sound in this file".into());
+            return Err("there is no sound in it".into());
         }
         source.first = first;
         Ok(source)
@@ -131,6 +131,16 @@ impl Source {
                 return Ok(true);
             }
         }
+    }
+}
+
+/// Why a file can't be opened, for people.
+fn plain(e: Error) -> String {
+    match e {
+        Error::Unsupported(_) => "it is damaged, or of a kind that isn't known".into(),
+        Error::IoError(e) if e.kind() == ErrorKind::UnexpectedEof => "it is cut short".into(),
+        Error::IoError(e) => e.to_string(),
+        _ => "it is damaged".into(),
     }
 }
 

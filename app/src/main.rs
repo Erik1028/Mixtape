@@ -1,0 +1,48 @@
+//! Mixtape, written in Rust: a window over the music folder and a player.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod cover;
+mod draw;
+mod library;
+mod once;
+mod queue;
+mod settings;
+mod text;
+mod ui;
+
+use settings::Settings;
+use std::path::PathBuf;
+
+/// `--data-dir <folder>`  settings and library somewhere else, and nothing taken from the other Mixtape
+/// `--folder <folder>`    the music folder, for this time
+/// `--away`               the window far from all screens and without the keyboard, for tests
+/// `--render <file.png> <width> <height> <scale> <page>`  a picture of the window instead of the window
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let after = |name: &str, n: usize| args.iter().position(|a| a == name).and_then(|i| args.get(i + n));
+    let (data, other) = match after("--data-dir", 1) {
+        Some(folder) => (PathBuf::from(folder), PathBuf::new()),
+        None => (settings::base().join("Mixtape-rust"), settings::base().join("Mixtape").join("settings.json")),
+    };
+    // Without a console nobody would see why it stopped.
+    let log = data.join("crash.txt");
+    std::panic::set_hook(Box::new(move |why| {
+        let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let from = std::backtrace::Backtrace::force_capture();
+        settings::write(&log, format!("{when} {}\n{why}\n{from}\n", env!("CARGO_PKG_VERSION")).as_bytes());
+    }));
+    let mut settings = Settings::load(&data, &other);
+    if let Some(folder) = after("--folder", 1) {
+        settings.folders = vec![folder.into()];
+    }
+    if let Some(file) = after("--render", 1) {
+        let number = |n: usize, or: f32| after("--render", n).and_then(|v| v.parse().ok()).unwrap_or(or);
+        app::render(&settings, &data, file.as_ref(), (number(2, 1180.0), number(3, 720.0)), number(4, 1.0), after("--render", 5).map_or("songs", |p| p));
+        return;
+    }
+    // Two of them would play over each other.
+    let away = args.iter().any(|a| a == "--away");
+    let Some(_only) = once::Only::new(&data, !away) else { return };
+    app::run(settings, data, away);
+}

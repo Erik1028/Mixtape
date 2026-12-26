@@ -1,0 +1,1141 @@
+//! What is in the window: where it is, how it looks, and what a click or a key means. It knows no window and no
+//! player; what they must do is returned as [`Act`]s.
+
+use crate::draw::{Align, Canvas, Color, Icon, Rect, picture, rgb};
+use crate::library::{Track, fold};
+use crate::queue::Repeat;
+use crate::text::{Font, Weight};
+use image::RgbaImage;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tiny_skia::Pixmap;
+
+// Mixtape's Midnight, with the blue accent.
+const TOP: Color = rgb(9, 14, 28);
+const BOTTOM: Color = rgb(13, 28, 54);
+const RAIL: Color = rgb(13, 16, 32);
+const CARD: Color = rgb(19, 24, 43);
+const PANEL: Color = rgb(32, 40, 64);
+const HOVER: Color = rgb(28, 35, 58);
+const LINE: Color = rgb(30, 37, 60);
+const BORDER: Color = rgb(38, 47, 76);
+const ACCENT: Color = rgb(42, 130, 246);
+const BRIGHT: Color = rgb(96, 165, 250);
+const TEXT: Color = rgb(242, 242, 243);
+const SUBTLE: Color = rgb(168, 172, 176);
+const FAINT: Color = rgb(138, 143, 152);
+
+const ROW: f32 = 28.0;
+/// The strip at the top, with the buttons and the song.
+pub const STRIP: f32 = 78.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum View {
+    Songs,
+    Albums,
+    Artists,
+    /// One of them, by its key.
+    Album(String),
+    Artist(String),
+}
+
+/// An album or an artist in a list.
+pub struct Group {
+    key: String,
+    name: String,
+    second: String,
+    songs: usize,
+    seconds: f64,
+}
+
+enum Rows {
+    Songs(Vec<Arc<Track>>),
+    Groups(Vec<Group>),
+}
+
+impl Rows {
+    fn len(&self) -> usize {
+        match self {
+            Rows::Songs(s) => s.len(),
+            Rows::Groups(g) => g.len(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Act {
+    Play(Vec<Arc<Track>>, usize),
+    /// The whole list, in any order.
+    PlayShuffled(Vec<Arc<Track>>),
+    Toggle,
+    Step(bool),
+    Seek(f64),
+    Volume(f32),
+    Mute,
+    Shuffle,
+    Repeat,
+    Folder,
+    Rescan,
+    DragWindow,
+    Minimize,
+    Maximize,
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Hit {
+    #[default]
+    None,
+    /// The strip where there is nothing else: the window hangs on it.
+    Strip,
+    Shuffle,
+    Previous,
+    Play,
+    Next,
+    Repeat,
+    Seek,
+    Mute,
+    Volume,
+    Minimize,
+    Maximize,
+    Close,
+    Search,
+    ClearSearch,
+    Nav(u8),
+    Rescan,
+    Folder,
+    Back,
+    PlayAll,
+    ShuffleAll,
+    Column(u8),
+    Row(usize),
+    Scrollbar,
+}
+
+/// Keys that mean something here, letters apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Key {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    Enter,
+    Escape,
+    Backspace,
+    Space,
+    Left,
+    Right,
+    Find,
+}
+
+/// What the strip shows of the player.
+#[derive(Clone, Default)]
+pub struct Now {
+    pub track: Option<Arc<Track>>,
+    pub playing: bool,
+    pub at: f64,
+    pub seconds: f64,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    pub volume: f32,
+    pub muted: bool,
+}
+
+struct Places {
+    strip: Rect,
+    logo: Rect,
+    buttons: [(Hit, Rect); 5],
+    deck: Rect,
+    seek: Rect,
+    mute: Rect,
+    volume: Rect,
+    window: [(Hit, Rect); 3],
+    rail: Rect,
+    search: Rect,
+    nav: [Rect; 3],
+    cover: Option<Rect>,
+    rescan: Rect,
+    folder: Rect,
+    card: Rect,
+    art: Rect,
+    play_all: Rect,
+    shuffle_all: Rect,
+    captions: Rect,
+    list: Rect,
+    columns: [Rect; 4],
+}
+
+pub struct Ui {
+    pub scale: f32,
+    pub size: (f32, f32),
+    pub maximized: bool,
+    pub now: Now,
+    tracks: Vec<Arc<Track>>,
+    counts: [usize; 3],
+    view: View,
+    rows: Rows,
+    pub sort: (u8, bool),
+    query: String,
+    typing: bool,
+    selected: Option<usize>,
+    scroll: f32,
+    target: f32,
+    pub hover: Hit,
+    held: Hit,
+    /// Where in the scrollbar's handle it was taken.
+    grip: f32,
+    seeking: Option<f64>,
+    cover: Option<RgbaImage>,
+    pictures: Option<(Pixmap, Pixmap)>,
+    logo: RgbaImage,
+    logo_picture: Option<Pixmap>,
+    /// Files read so far, of how many.
+    pub scanning: Option<(usize, usize)>,
+    pub has_folder: bool,
+    message: Option<(String, Instant)>,
+}
+
+fn album_key(t: &Track) -> String {
+    format!("{}\u{1}{}", fold(&t.album), fold(&t.album_artist))
+}
+
+pub fn clock(seconds: f64) -> String {
+    let s = seconds.max(0.0) as u64;
+    if s < 3600 { format!("{}:{:02}", s / 60, s % 60) } else { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) }
+}
+
+fn count(n: usize, one: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+}
+
+impl Ui {
+    pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
+        let logo = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8();
+        Ui {
+            scale, size, maximized: false, now: Now::default(), tracks: vec![], counts: [0; 3], view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            query: String::new(), typing: false, selected: None, scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, grip: 0.0, seeking: None,
+            cover: None, pictures: None, logo, logo_picture: None, scanning: None, has_folder: false, message: None,
+        }
+    }
+
+    // ---- what is shown ----
+
+    pub fn set_tracks(&mut self, tracks: Vec<Arc<Track>>) {
+        self.tracks = tracks;
+        self.counts = [self.tracks.len(), self.groups(true).len(), self.groups(false).len()];
+        self.refill(true);
+    }
+
+    pub fn set_cover(&mut self, cover: Option<RgbaImage>) {
+        (self.cover, self.pictures) = (cover, None);
+    }
+
+    pub fn say(&mut self, message: String) {
+        self.message = Some((message, Instant::now()));
+    }
+
+    /// The songs as listed under "All songs".
+    pub fn all_songs(&self) -> Vec<Arc<Track>> {
+        self.sorted(self.tracks.clone())
+    }
+
+    pub fn show(&mut self, view: View) {
+        self.view = view;
+        self.refill(false);
+    }
+
+    fn sorted(&self, mut songs: Vec<Arc<Track>>) -> Vec<Arc<Track>> {
+        let (column, backwards) = self.sort;
+        match column {
+            0 => songs.sort_by_cached_key(|t| (fold(&t.title), fold(&t.artist))),
+            1 => songs.sort_by_cached_key(|t| (fold(&t.artist), fold(&t.album), t.place, fold(&t.title))),
+            2 => songs.sort_by_cached_key(|t| (album_key(t), t.place, fold(&t.title))),
+            _ => songs.sort_by_cached_key(|t| (t.seconds * 10.0) as u64),
+        }
+        if backwards {
+            songs.reverse();
+        }
+        songs
+    }
+
+    fn groups(&self, albums: bool) -> Vec<Group> {
+        let mut all: BTreeMap<String, (Group, Vec<&str>)> = BTreeMap::new();
+        for t in &self.tracks {
+            let (name, second, key) = if albums { (&t.album, &t.album_artist, album_key(t)) } else { (&t.album_artist, &t.album, fold(&t.album_artist)) };
+            if name.is_empty() {
+                continue;
+            }
+            let (g, seen) = all.entry(key.clone()).or_insert_with(|| (Group { key, name: name.clone(), second: second.clone(), songs: 0, seconds: 0.0 }, vec![]));
+            g.songs += 1;
+            g.seconds += t.seconds;
+            if !albums && !seen.contains(&second.as_str()) {
+                seen.push(second);
+            }
+        }
+        let named = |(mut g, seen): (Group, Vec<&str>)| {
+            if !albums {
+                g.second = count(seen.len(), "album");
+            }
+            g
+        };
+        all.into_values().map(named).collect()
+    }
+
+    /// Build the list again; `stay` where it is, with the same row selected.
+    fn refill(&mut self, stay: bool) {
+        let selected = self.selected.and_then(|i| if let Rows::Songs(s) = &self.rows { s.get(i).map(|t| t.path.clone()) } else { None });
+        let words: Vec<String> = fold(&self.query).split_whitespace().map(String::from).collect();
+        let found = |s: &str| words.iter().all(|w| s.contains(w.as_str()));
+        let songs = |keep: &dyn Fn(&Track) -> bool| self.tracks.iter().filter(|t| keep(t) && found(&t.words)).cloned().collect::<Vec<_>>();
+        self.rows = match &self.view {
+            View::Songs => Rows::Songs(self.sorted(songs(&|_| true))),
+            View::Album(key) => {
+                let mut songs = songs(&|t| album_key(t) == *key);
+                songs.sort_by_cached_key(|t| (t.place, fold(&t.title)));
+                Rows::Songs(songs)
+            }
+            View::Artist(key) => {
+                let mut songs = songs(&|t| fold(&t.album_artist) == *key);
+                songs.sort_by_cached_key(|t| (fold(&t.album), t.place, fold(&t.title)));
+                Rows::Songs(songs)
+            }
+            v => Rows::Groups(self.groups(*v == View::Albums).into_iter().filter(|g| found(&fold(&format!("{} {}", g.name, g.second)))).collect()),
+        };
+        if stay {
+            self.selected = selected.and_then(|p| if let Rows::Songs(s) = &self.rows { s.iter().position(|t| t.path == p) } else { None });
+            self.target = self.target.min(self.most_scroll());
+            self.scroll = self.scroll.min(self.most_scroll());
+        } else {
+            (self.selected, self.scroll, self.target) = (None, 0.0, 0.0);
+        }
+    }
+
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = scale;
+        (self.pictures, self.logo_picture) = (None, None);
+        self.settle();
+    }
+
+    /// The window has another size: stay inside the list. The big picture may have another place, too.
+    pub fn settle(&mut self) {
+        self.target = self.target.clamp(0.0, self.most_scroll());
+        self.scroll = self.target;
+    }
+
+    // ---- where things are ----
+
+    fn places(&self) -> Places {
+        let s = |v: f32| (v * self.scale).round();
+        let (w, h) = self.size;
+        let m = s(14.0);
+        let strip = Rect::new(0.0, 0.0, w, s(STRIP));
+        let middle = strip.h / 2.0;
+        let round = |x: f32, d: f32| Rect::new(x, (middle - s(d) / 2.0).round(), s(d), s(d));
+        let logo = Rect::new(s(22.0), 0.0, s(118.0), strip.h);
+        let mut x = s(152.0);
+        let buttons = [(Hit::Shuffle, 32.0), (Hit::Previous, 34.0), (Hit::Play, 40.0), (Hit::Next, 34.0), (Hit::Repeat, 32.0)].map(|(hit, d)| {
+            let r = round(x, d);
+            x += r.w + s(3.0);
+            (hit, r)
+        });
+        let close = w - s(14.0) - s(38.0);
+        let window = [(Hit::Minimize, 2.0), (Hit::Maximize, 1.0), (Hit::Close, 0.0)].map(|(hit, n)| (hit, Rect::new(close - n * s(38.0), middle - s(17.0), s(38.0), s(34.0))));
+        let volume = Rect::new(window[0].1.x - s(20.0) - s(86.0), middle - s(12.0), s(86.0), s(24.0));
+        let mute = Rect::new(volume.x - s(38.0), middle - s(16.0), s(32.0), s(32.0));
+        let (left, right) = (x + s(16.0), mute.x - s(16.0));
+        let wide = (right - left).min(s(620.0));
+        let deck = Rect::new(((left + right - wide) / 2.0).round(), s(11.0), wide, strip.h - s(22.0));
+        let seek = Rect::new(deck.x + s(62.0), deck.bottom() - s(15.0), deck.w - s(76.0), s(14.0));
+
+        let rail = Rect::new(m, strip.bottom(), s(222.0), h - strip.bottom() - m);
+        let inside = rail.inset(s(12.0), s(12.0));
+        let search = Rect::new(inside.x, inside.y, inside.w, s(34.0));
+        let nav = [0.0, 1.0, 2.0].map(|i| Rect::new(inside.x, search.bottom() + s(42.0) + i * s(34.0), inside.w, s(30.0)));
+        let half = (inside.w - s(8.0)) / 2.0;
+        let rescan = Rect::new(inside.x, inside.bottom() - s(30.0), half.floor(), s(30.0));
+        let folder = Rect::new(inside.right() - half.floor(), rescan.y, half.floor(), s(30.0));
+        let cover = Rect::new(inside.x, rescan.y - s(12.0) - inside.w, inside.w, inside.w);
+        let cover = (cover.y > nav[2].bottom() + s(14.0)).then_some(cover);
+
+        let card = Rect::new(rail.right() + m, rail.y, w - rail.right() - 2.0 * m, rail.h);
+        let art = Rect::new(card.x + s(20.0), card.y + s(10.0), s(42.0), s(42.0));
+        let button = |n: f32| Rect::new(card.right() - s(20.0) - n * s(96.0) - (n - 1.0) * s(10.0), card.y + s(15.0), s(96.0), s(32.0));
+        let captions = Rect::new(card.x + s(16.0), card.y + s(62.0), card.w - s(32.0), s(34.0));
+        let list = Rect::new(captions.x, captions.bottom(), captions.w, card.bottom() - s(10.0) - captions.bottom());
+        let room = captions.w - s(34.0) - s(16.0) - s(64.0);
+        let mut x = captions.x + s(34.0);
+        let columns = [0.38, 0.27, 0.35, 0.0].map(|part| {
+            let r = Rect::new(x, captions.y, if part == 0.0 { s(64.0) } else { (room * part).floor() }, captions.h);
+            x += r.w;
+            r
+        });
+        Places { strip, logo, buttons, deck, seek, mute, volume, window, rail, search, nav, cover, rescan, folder, card, art, play_all: button(2.0), shuffle_all: button(1.0), captions, list, columns }
+    }
+
+    fn row_height(&self) -> f32 {
+        (ROW * self.scale).round()
+    }
+
+    fn most_scroll(&self) -> f32 {
+        (self.rows.len() as f32 * self.row_height() - self.places().list.h).max(0.0)
+    }
+
+    /// The scrollbar's handle, if there is more than fits.
+    fn handle(&self, list: Rect) -> Option<Rect> {
+        let all = self.rows.len() as f32 * self.row_height();
+        let s = self.scale;
+        let long = (list.h * list.h / all).max(36.0 * s);
+        (all > list.h).then(|| Rect::new(list.right() + 3.0 * s, list.y + (list.h - long) * self.scroll / self.most_scroll(), 7.0 * s, long))
+    }
+
+    fn hit(&self, p: (f32, f32)) -> Hit {
+        let l = self.places();
+        let s = self.scale;
+        if l.strip.has(p) {
+            for (hit, r) in l.buttons.iter().chain(&l.window) {
+                if r.has(p) {
+                    return *hit;
+                }
+            }
+            return match () {
+                () if l.seek.inset(-4.0 * s, -3.0 * s).has(p) && self.now.track.is_some() => Hit::Seek,
+                () if l.volume.inset(-6.0 * s, 0.0).has(p) => Hit::Volume,
+                () if l.mute.has(p) => Hit::Mute,
+                () => Hit::Strip,
+            };
+        }
+        if l.rail.has(p) {
+            let clear = Rect::new(l.search.right() - l.search.h, l.search.y, l.search.h, l.search.h);
+            return match () {
+                () if clear.has(p) && !self.query.is_empty() => Hit::ClearSearch,
+                () if l.search.has(p) => Hit::Search,
+                () if l.rescan.has(p) && self.has_folder => Hit::Rescan,
+                () if l.folder.has(p) => Hit::Folder,
+                () => l.nav.iter().position(|r| r.has(p)).map_or(Hit::None, |i| Hit::Nav(i as u8)),
+            };
+        }
+        if !l.card.has(p) {
+            return Hit::None;
+        }
+        let songs = matches!(&self.rows, Rows::Songs(s) if !s.is_empty());
+        if l.play_all.has(p) && songs {
+            return Hit::PlayAll;
+        }
+        if l.shuffle_all.has(p) && songs {
+            return Hit::ShuffleAll;
+        }
+        if l.art.has(p) && matches!(self.view, View::Album(_) | View::Artist(_)) {
+            return Hit::Back;
+        }
+        if l.captions.has(p) && self.view == View::Songs && songs {
+            return l.columns.iter().position(|r| r.has(p)).map_or(Hit::None, |i| Hit::Column(i as u8));
+        }
+        if self.handle(l.list).is_some() && p.0 >= l.list.right() - 2.0 * s && p.1 >= l.list.y {
+            return Hit::Scrollbar;
+        }
+        let row = ((p.1 - l.list.y + self.scroll) / self.row_height()) as usize;
+        if l.list.has(p) && row < self.rows.len() { Hit::Row(row) } else { Hit::None }
+    }
+
+    // ---- the mouse ----
+
+    /// True if something looks different now.
+    pub fn mouse_moved(&mut self, p: (f32, f32), acts: &mut Vec<Act>) -> bool {
+        if self.held != Hit::None {
+            return self.dragged(p, acts);
+        }
+        let hit = self.hit(p);
+        std::mem::replace(&mut self.hover, hit) != hit
+    }
+
+    pub fn mouse_left(&mut self) -> bool {
+        self.held == Hit::None && std::mem::take(&mut self.hover) != Hit::None
+    }
+
+    fn dragged(&mut self, p: (f32, f32), acts: &mut Vec<Act>) -> bool {
+        let l = self.places();
+        match self.held {
+            Hit::Seek => self.seeking = Some(((p.0 - l.seek.x) / l.seek.w).clamp(0.0, 1.0) as f64 * self.now.seconds),
+            Hit::Volume => acts.push(Act::Volume(((p.0 - l.volume.x) / l.volume.w).clamp(0.0, 1.0))),
+            Hit::Scrollbar => {
+                if let Some(handle) = self.handle(l.list) {
+                    let part = (p.1 - self.grip - l.list.y) / (l.list.h - handle.h);
+                    self.scroll = part.clamp(0.0, 1.0) * self.most_scroll();
+                    self.target = self.scroll;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn mouse_down(&mut self, p: (f32, f32), double: bool, acts: &mut Vec<Act>) {
+        let hit = self.hit(p);
+        self.hover = hit;
+        self.typing = matches!(hit, Hit::Search | Hit::ClearSearch) || self.typing && matches!(hit, Hit::Strip);
+        match hit {
+            Hit::Seek | Hit::Volume => {
+                self.held = hit;
+                self.dragged(p, acts);
+            }
+            Hit::Scrollbar => {
+                let list = self.places().list;
+                if let Some(handle) = self.handle(list) {
+                    // Beside the handle: it comes to the mouse.
+                    self.grip = if p.1 >= handle.y && p.1 < handle.bottom() { p.1 - handle.y } else { handle.h / 2.0 };
+                    self.held = hit;
+                    self.dragged(p, acts);
+                }
+            }
+            Hit::Row(i) => {
+                self.selected = Some(i);
+                if double {
+                    self.open(i, acts);
+                }
+            }
+            Hit::Strip => acts.push(if double { Act::Maximize } else { Act::DragWindow }),
+            Hit::Shuffle => acts.push(Act::Shuffle),
+            Hit::Previous => acts.push(Act::Step(false)),
+            Hit::Next => acts.push(Act::Step(true)),
+            Hit::Play => self.play_or_pause(acts),
+            Hit::Repeat => acts.push(Act::Repeat),
+            Hit::Mute => acts.push(Act::Mute),
+            Hit::ClearSearch => {
+                self.query.clear();
+                self.refill(false);
+            }
+            Hit::Nav(i) => self.show([View::Songs, View::Albums, View::Artists][i as usize].clone()),
+            Hit::Back => self.back(),
+            Hit::Rescan => acts.push(Act::Rescan),
+            Hit::Folder => acts.push(Act::Folder),
+            Hit::PlayAll | Hit::ShuffleAll => {
+                if let Rows::Songs(songs) = &self.rows {
+                    acts.push(if hit == Hit::PlayAll { Act::Play(songs.clone(), 0) } else { Act::PlayShuffled(songs.clone()) });
+                }
+            }
+            Hit::Column(i) => {
+                self.sort = (i, self.sort.0 == i && !self.sort.1);
+                self.refill(true);
+            }
+            // These wait until the button is let go, still there.
+            Hit::Minimize | Hit::Maximize | Hit::Close => self.held = hit,
+            Hit::Search | Hit::None => {}
+        }
+    }
+
+    pub fn mouse_up(&mut self, p: (f32, f32), acts: &mut Vec<Act>) {
+        let held = std::mem::take(&mut self.held);
+        if let Some(at) = self.seeking.take() {
+            self.now.at = at;
+            acts.push(Act::Seek(at));
+        }
+        self.hover = self.hit(p);
+        if self.hover == held {
+            match held {
+                Hit::Minimize => acts.push(Act::Minimize),
+                Hit::Maximize => acts.push(Act::Maximize),
+                Hit::Close => acts.push(Act::Close),
+                _ => {}
+            }
+        }
+    }
+
+    /// Up is positive, in steps of the wheel.
+    pub fn wheel(&mut self, steps: f32, acts: &mut Vec<Act>) {
+        if matches!(self.hover, Hit::Volume | Hit::Mute) {
+            acts.push(Act::Volume((self.now.volume + steps * 0.04).clamp(0.0, 1.0)));
+        } else {
+            self.target = (self.target - steps * 3.0 * self.row_height()).clamp(0.0, self.most_scroll());
+        }
+    }
+
+    // ---- the keyboard ----
+
+    pub fn typed(&mut self, text: &str) {
+        let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        if !text.is_empty() {
+            self.typing = true;
+            self.query += &text;
+            self.refill(false);
+        }
+    }
+
+    pub fn key(&mut self, key: Key, acts: &mut Vec<Act>) {
+        let page = (self.places().list.h / self.row_height()) as isize - 1;
+        match key {
+            Key::Up => self.select(-1),
+            Key::Down => self.select(1),
+            Key::PageUp => self.select(-page),
+            Key::PageDown => self.select(page),
+            Key::Home => self.select(isize::MIN / 2),
+            Key::End => self.select(isize::MAX / 2),
+            Key::Enter => {
+                if let Some(i) = self.selected.or((self.typing && self.rows.len() > 0).then_some(0)) {
+                    self.open(i, acts);
+                }
+            }
+            Key::Escape if !self.query.is_empty() => {
+                self.query.clear();
+                self.refill(false);
+            }
+            Key::Escape if self.typing => self.typing = false,
+            Key::Escape => self.back(),
+            Key::Backspace if self.typing => {
+                if self.query.pop().is_some() {
+                    self.refill(false);
+                }
+            }
+            Key::Backspace => self.back(),
+            Key::Space if self.typing && !self.query.is_empty() => self.typed(" "),
+            Key::Space => self.play_or_pause(acts),
+            Key::Left => acts.push(Act::Seek((self.now.at - 5.0).max(0.0))),
+            Key::Right => acts.push(Act::Seek(self.now.at + 5.0)),
+            Key::Find => self.typing = true,
+        }
+    }
+
+    fn select(&mut self, by: isize) {
+        let last = self.rows.len() as isize - 1;
+        if last < 0 {
+            return;
+        }
+        let i = self.selected.map_or(if by > last { last } else { 0 }, |i| (i as isize + by).clamp(0, last)) as usize;
+        self.selected = Some(i);
+        self.bring_up(i);
+    }
+
+    /// Scroll as little as it takes to see a row.
+    fn bring_up(&mut self, i: usize) {
+        let (h, room) = (self.row_height(), self.places().list.h);
+        let top = i as f32 * h;
+        self.target = self.target.clamp((top + h - room).max(0.0), top.max(0.0)).min(self.most_scroll());
+    }
+
+    fn play_or_pause(&self, acts: &mut Vec<Act>) {
+        match (&self.now.track, &self.rows) {
+            (None, Rows::Songs(songs)) if !songs.is_empty() => acts.push(Act::Play(songs.clone(), self.selected.unwrap_or(0))),
+            (None, _) => {}
+            _ => acts.push(Act::Toggle),
+        }
+    }
+
+    fn open(&mut self, i: usize, acts: &mut Vec<Act>) {
+        match &self.rows {
+            Rows::Songs(songs) => acts.push(Act::Play(songs.clone(), i)),
+            Rows::Groups(groups) => {
+                let Some(key) = groups.get(i).map(|g| g.key.clone()) else { return };
+                self.query.clear();
+                self.typing = false;
+                self.show(if self.view == View::Albums { View::Album(key) } else { View::Artist(key) });
+            }
+        }
+    }
+
+    fn back(&mut self) {
+        let (view, key) = match &self.view {
+            View::Album(key) => (View::Albums, key.clone()),
+            View::Artist(key) => (View::Artists, key.clone()),
+            _ => return,
+        };
+        self.show(view);
+        if let Rows::Groups(groups) = &self.rows && let Some(i) = groups.iter().position(|g| g.key == key) {
+            self.selected = Some(i);
+            self.bring_up(i);
+            self.scroll = self.target;
+        }
+    }
+
+    // ---- movement ----
+
+    /// Move what moves. When to look again, if there is something.
+    pub fn step(&mut self, passed: Duration) -> Option<Duration> {
+        let away = self.target - self.scroll;
+        if away.abs() < 0.5 {
+            self.scroll = self.target;
+        } else {
+            self.scroll += away * (1.0 - (-passed.as_secs_f32().min(0.05) * 20.0).exp());
+            return Some(Duration::from_millis(8));
+        }
+        let (_, since) = self.message.as_ref()?;
+        let left = Duration::from_secs(6).checked_sub(since.elapsed());
+        if left.is_none() {
+            self.message = None;
+        }
+        Some(left.unwrap_or(Duration::ZERO))
+    }
+
+    pub fn is_scrolling(&self) -> bool {
+        self.scroll != self.target
+    }
+
+    // ---- the look ----
+
+    fn font(&self, size: f32, weight: Weight) -> Font {
+        Font((size * self.scale).round() as i32, weight)
+    }
+
+    pub fn paint(&mut self, c: &mut Canvas) {
+        let l = self.places();
+        c.shade(c.whole(), TOP, BOTTOM);
+        self.paint_list(c, &l);
+        self.paint_head(c, &l);
+        self.paint_rail(c, &l);
+        self.paint_strip(c);
+        self.paint_message(c, &l);
+    }
+
+    fn paint_list(&self, c: &mut Canvas, l: &Places) {
+        let s = self.scale;
+        c.round(l.card, 10.0 * s, CARD);
+        let all = c.clip;
+        c.clip = l.list;
+        let h = self.row_height();
+        let (bold, plain) = (self.font(14.0, Weight::Semibold), self.font(14.0, Weight::Regular));
+        let first = (self.scroll / h) as usize;
+        for i in first..self.rows.len().min(first + (l.list.h / h) as usize + 2) {
+            let row = Rect::new(l.list.x, (l.list.y + i as f32 * h - self.scroll).round(), l.list.w, h);
+            let cell = |n: usize| Rect::new(l.columns[n].x, row.y, l.columns[n].w - 16.0 * s, h);
+            let time = Rect::new(l.columns[3].x, row.y, l.columns[3].w - 10.0 * s, h);
+            let (one, two, three, right, current) = match &self.rows {
+                Rows::Songs(songs) => {
+                    let t = &songs[i];
+                    let current = self.now.track.as_ref().is_some_and(|n| n.path == t.path);
+                    (&t.title, &t.artist, t.album.clone(), clock(t.seconds), current)
+                }
+                Rows::Groups(groups) => {
+                    let g = &groups[i];
+                    (&g.name, &g.second, count(g.songs, "song"), clock(g.seconds), false)
+                }
+            };
+            if self.selected == Some(i) {
+                c.round(row, 5.0 * s, ACCENT.alpha(0.22));
+                c.round(Rect::new(row.x, row.y + 2.0 * s, 4.0 * s, h - 4.0 * s), 2.0 * s, BRIGHT);
+            } else if self.hover == Hit::Row(i) {
+                c.round(row, 5.0 * s, HOVER);
+            } else {
+                c.fill(Rect::new(row.x, row.bottom() - 1.0, row.w, 1.0), LINE.alpha(0.6));
+            }
+            if current && row.y >= l.list.y - h / 2.0 {
+                c.icon(if self.now.playing { Icon::Speaker } else { Icon::Pause }, Rect::new(row.x + 8.0 * s, row.y, 20.0 * s, h), 13.0 * s, BRIGHT);
+            }
+            c.text(bold, one, cell(0), if current { BRIGHT } else { TEXT }, Align::Left);
+            c.text(plain, two, cell(1), SUBTLE, Align::Left);
+            c.text(plain, &three, cell(2), SUBTLE, Align::Left);
+            c.text(plain, &right, time, SUBTLE, Align::Right);
+        }
+        c.clip = all;
+        if self.rows.len() == 0 {
+            let (big, small) = if !self.query.is_empty() {
+                ("Nothing found".to_string(), "Try fewer letters.".to_string())
+            } else if self.scanning.is_some() {
+                ("Reading your music…".into(), String::new())
+            } else if self.has_folder {
+                ("No songs here".into(), "The music folder has none that can be played.".into())
+            } else {
+                ("Where is your music?".into(), "Choose its folder with the button at the bottom left.".into())
+            };
+            let middle = l.list.y + l.list.h * 0.4;
+            c.text(self.font(18.0, Weight::Semibold), &big, Rect::new(l.list.x, middle, l.list.w, 26.0 * s), TEXT, Align::Centre);
+            c.text(self.font(14.0, Weight::Regular), &small, Rect::new(l.list.x, middle + 28.0 * s, l.list.w, 22.0 * s), SUBTLE, Align::Centre);
+        }
+        if let Some(handle) = self.handle(l.list) {
+            let on = self.held == Hit::Scrollbar || self.hover == Hit::Scrollbar;
+            c.round(handle, 3.5 * s, if on { FAINT } else { rgb(58, 66, 92) });
+        }
+    }
+
+    /// Over the top of the list: the rows go under it.
+    fn paint_head(&self, c: &mut Canvas, l: &Places) {
+        let s = self.scale;
+        c.fill(Rect::new(l.card.x, l.card.y + 10.0 * s, l.card.w, l.captions.bottom() - l.card.y - 10.0 * s), CARD);
+        let inside = matches!(self.view, View::Album(_) | View::Artist(_));
+        let (icon, title) = match &self.view {
+            View::Songs => (Icon::Note, "All songs".to_string()),
+            View::Albums => (Icon::Disc, "Albums".into()),
+            View::Artists => (Icon::Person, "Artists".into()),
+            View::Album(key) => (Icon::Back, self.tracks.iter().find(|t| album_key(t) == *key).map(|t| t.album.clone()).unwrap_or_default()),
+            View::Artist(key) => (Icon::Back, self.tracks.iter().find(|t| fold(&t.album_artist) == *key).map(|t| t.album_artist.clone()).unwrap_or_default()),
+        };
+        c.round(l.art, 6.0 * s, if self.hover == Hit::Back { BORDER } else { PANEL });
+        c.icon(icon, l.art, 20.0 * s, if inside { TEXT } else { BRIGHT });
+        let x = l.art.right() + 14.0 * s;
+        let room = l.play_all.x - 16.0 * s - x;
+        c.text(self.font(20.0, Weight::Semibold), &title, Rect::new(x, l.card.y + 6.0 * s, room, 28.0 * s), TEXT, Align::Left);
+        let (n, seconds) = match &self.rows {
+            Rows::Songs(songs) => (count(songs.len(), "song"), songs.iter().map(|t| t.seconds).sum::<f64>()),
+            Rows::Groups(g) => (count(g.len(), if self.view == View::Albums { "album" } else { "artist" }), 0.0),
+        };
+        let long = match (seconds / 60.0).round() as u64 {
+            0 => String::new(),
+            m if m < 60 => format!("  ·  {m} min"),
+            m => format!("  ·  {} hr", (m + 30) / 60),
+        };
+        let reading = self.scanning.map(|(n, of)| if of == 0 { "  ·  reading…".into() } else { format!("  ·  reading, {n} of {of}") });
+        c.text(self.font(13.0, Weight::Regular), &(n + &reading.unwrap_or(long)), Rect::new(x, l.card.y + 33.0 * s, room, 20.0 * s), SUBTLE, Align::Left);
+        if let Rows::Songs(songs) = &self.rows {
+            let off = songs.is_empty();
+            self.button(c, l.play_all, Some(Icon::Play), "Play", Hit::PlayAll, !off, off);
+            self.button(c, l.shuffle_all, Some(Icon::Shuffle), "Shuffle", Hit::ShuffleAll, false, off);
+        }
+        c.fill(Rect::new(l.card.x, l.captions.y - 1.0, l.card.w, 1.0), LINE);
+        c.fill(Rect::new(l.captions.x, l.captions.bottom() - 1.0, l.captions.w, 1.0), BORDER);
+        let captions = match (&self.rows, &self.view) {
+            (Rows::Songs(_), _) => ["SONG", "ARTIST", "ALBUM", "TIME"],
+            (_, View::Albums) => ["ALBUM", "ARTIST", "SONGS", "TIME"],
+            _ => ["ARTIST", "ALBUMS", "SONGS", "TIME"],
+        };
+        for (i, caption) in captions.iter().enumerate() {
+            let mut caption = caption.to_string();
+            if self.view == View::Songs && self.sort.0 as usize == i {
+                caption += if self.sort.1 { "  ↓" } else { "  ↑" };
+            }
+            let r = l.columns[i];
+            let r = Rect::new(r.x, r.y, r.w - 10.0 * s, r.h);
+            let color = if self.hover == Hit::Column(i as u8) { TEXT } else { FAINT };
+            c.text(self.font(12.0, Weight::Regular), &caption, r, color, if i == 3 { Align::Right } else { Align::Left });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn button(&self, c: &mut Canvas, r: Rect, icon: Option<Icon>, text: &str, hit: Hit, strong: bool, off: bool) {
+        let s = self.scale;
+        let on = self.hover == hit;
+        let (back, line, front) = match (strong, off) {
+            (_, true) => (PANEL.alpha(0.4), LINE, FAINT),
+            (true, _) => (ACCENT.alpha(if on { 0.42 } else { 0.28 }), ACCENT.alpha(0.6), rgb(150, 196, 255)),
+            _ => (if on { BORDER } else { PANEL }, rgb(52, 62, 94), TEXT),
+        };
+        c.round(r, 7.0 * s, back);
+        c.outline(r, 7.0 * s, line);
+        let font = self.font(13.5, Weight::Semibold);
+        let gap = if icon.is_some() { 20.0 * s } else { 0.0 };
+        let wide = c.text.width(font, text) as f32 + gap;
+        let x = r.x + ((r.w - wide) / 2.0).max(4.0 * s);
+        if let Some(icon) = icon {
+            c.icon(icon, Rect::new(x, r.y, 13.0 * s, r.h), 12.0 * s, front);
+        }
+        c.text(font, text, Rect::new(x + gap, r.y, r.right() - x - gap - 2.0 * s, r.h), front, Align::Left);
+    }
+
+    fn paint_rail(&mut self, c: &mut Canvas, l: &Places) {
+        let s = self.scale;
+        c.round(l.rail, 10.0 * s, RAIL);
+        c.round(l.search, 8.0 * s, CARD);
+        c.outline(l.search, 8.0 * s, if self.typing { ACCENT } else { BORDER });
+        c.icon(Icon::Search, Rect::new(l.search.x, l.search.y, l.search.h, l.search.h), 14.0 * s, SUBTLE);
+        let field = Rect::new(l.search.x + l.search.h, l.search.y, l.search.w - 2.0 * l.search.h + 6.0 * s, l.search.h);
+        let font = self.font(14.0, Weight::Regular);
+        if self.query.is_empty() && !self.typing {
+            c.text(font, "Search", field, FAINT, Align::Left);
+        } else {
+            // The end is what is being typed: cut the beginning.
+            let mut shown = self.query.as_str();
+            while c.text.width(font, shown) as f32 > field.w - 3.0 * s {
+                let mut rest = shown.chars();
+                rest.next();
+                shown = rest.as_str();
+            }
+            let wide = if shown.is_empty() { 0.0 } else { c.text.width(font, shown) as f32 };
+            c.text(font, shown, field, TEXT, Align::Left);
+            if self.typing {
+                c.fill(Rect::new((field.x + wide + 1.0 * s).round(), field.y + 9.0 * s, s.max(1.0).round(), field.h - 18.0 * s), BRIGHT);
+            }
+        }
+        if !self.query.is_empty() {
+            let r = Rect::new(l.search.right() - l.search.h, l.search.y, l.search.h, l.search.h);
+            c.icon(Icon::Clear, r, 14.0 * s, if self.hover == Hit::ClearSearch { TEXT } else { SUBTLE });
+        }
+        c.text(self.font(12.0, Weight::Regular), "LIBRARY", Rect::new(l.nav[0].x + 8.0 * s, l.nav[0].y - 26.0 * s, 120.0 * s, 20.0 * s), FAINT, Align::Left);
+        let chosen = match self.view {
+            View::Songs => 0,
+            View::Albums | View::Album(_) => 1,
+            View::Artists | View::Artist(_) => 2,
+        };
+        for (i, (icon, name)) in [(Icon::Note, "All songs"), (Icon::Disc, "Albums"), (Icon::Person, "Artists")].into_iter().enumerate() {
+            let r = l.nav[i];
+            if chosen == i {
+                c.round(r, 7.0 * s, ACCENT.alpha(0.22));
+                c.round(Rect::new(r.x, r.y + 6.0 * s, 3.0 * s, r.h - 12.0 * s), 1.5 * s, BRIGHT);
+            } else if self.hover == Hit::Nav(i as u8) {
+                c.round(r, 7.0 * s, HOVER);
+            }
+            let tile = Rect::new(r.x + 9.0 * s, (r.y + (r.h - 19.0 * s) / 2.0).round(), 19.0 * s, 19.0 * s);
+            c.round(tile, 5.0 * s, ACCENT);
+            c.icon(icon, tile, 12.0 * s, rgb(255, 255, 255));
+            c.text(font, name, Rect::new(r.x + 40.0 * s, r.y, r.w - 90.0 * s, r.h), TEXT, Align::Left);
+            c.text(self.font(12.5, Weight::Regular), &self.counts[i].to_string(), Rect::new(r.right() - 60.0 * s, r.y, 50.0 * s, r.h), FAINT, Align::Right);
+        }
+        self.make_pictures();
+        if let (Some(r), Some((_, big))) = (l.cover, &self.pictures) {
+            c.image(big, r.x, r.y);
+        }
+        self.button(c, l.rescan, None, "Rescan", Hit::Rescan, false, !self.has_folder);
+        self.button(c, l.folder, None, "Folder…", Hit::Folder, !self.has_folder, false);
+    }
+
+    fn make_pictures(&mut self) {
+        let s = self.scale;
+        if let (None, Some(cover)) = (&self.pictures, &self.cover) {
+            let l = self.places();
+            let make = |size: f32, radius| picture(cover, size as u32, radius);
+            self.pictures = make(44.0 * s, 5.0 * s).zip(make(l.search.w, 8.0 * s));
+        }
+    }
+
+    /// The strip at the top. It is painted alone when only the time has moved.
+    pub fn paint_strip(&mut self, c: &mut Canvas) {
+        let l = self.places();
+        let s = self.scale;
+        c.shade(l.strip, TOP, BOTTOM);
+        if self.logo_picture.is_none() {
+            self.logo_picture = picture(&self.logo, (22.0 * s).round() as u32, 0.0);
+        }
+        if let Some(logo) = &self.logo_picture {
+            c.image(logo, l.logo.x, (l.strip.h - logo.height() as f32) / 2.0);
+        }
+        c.text(self.font(20.0, Weight::Semibold), "Mixtape", Rect::new(l.logo.x + 30.0 * s, 0.0, l.logo.w - 30.0 * s, l.strip.h), TEXT, Align::Left);
+        for (hit, r) in &l.buttons {
+            let on = self.hover == *hit;
+            let (icon, size, color) = match hit {
+                Hit::Shuffle => (Icon::Shuffle, 15.0, if self.now.shuffle { BRIGHT } else { FAINT }),
+                Hit::Previous => (Icon::Previous, 15.0, SUBTLE),
+                Hit::Play => (if self.now.playing { Icon::Pause } else { Icon::Play }, 16.0, TEXT),
+                Hit::Next => (Icon::Next, 15.0, SUBTLE),
+                _ => (if self.now.repeat == Repeat::One { Icon::RepeatOne } else { Icon::Repeat }, 15.0, if self.now.repeat == Repeat::Off { FAINT } else { BRIGHT }),
+            };
+            if *hit == Hit::Play {
+                c.circle(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0, if on { rgb(72, 80, 106) } else { rgb(50, 57, 80) });
+            } else if on {
+                c.round(*r, 7.0 * s, HOVER);
+            }
+            // A triangle's middle is not the middle of its box.
+            let r = if icon == Icon::Play { Rect::new(r.x + 0.8 * s, r.y, r.w, r.h) } else { *r };
+            c.icon(icon, r, size * s, if on && color == SUBTLE { TEXT } else { color });
+        }
+        self.paint_deck(c, &l);
+
+        let quiet = self.now.muted || self.now.volume == 0.0;
+        if self.hover == Hit::Mute {
+            c.round(l.mute, 7.0 * s, HOVER);
+        }
+        c.icon(if quiet { Icon::Muted } else { Icon::Speaker }, l.mute, 17.0 * s, if quiet { FAINT } else { SUBTLE });
+        let on = self.hover == Hit::Volume || self.held == Hit::Volume;
+        self.slider(c, l.volume, if self.now.muted { 0.0 } else { self.now.volume }, if on { 6.0 } else { 5.0 });
+
+        for (hit, r) in &l.window {
+            let on = self.hover == *hit;
+            if on {
+                c.round(*r, 7.0 * s, if *hit == Hit::Close { rgb(196, 43, 48) } else { HOVER });
+            }
+            let icon = match hit {
+                Hit::Minimize => Icon::Minimize,
+                Hit::Maximize if self.maximized => Icon::Restore,
+                Hit::Maximize => Icon::Maximize,
+                _ => Icon::Close,
+            };
+            c.icon(icon, *r, 14.0 * s, if on { TEXT } else { SUBTLE });
+        }
+    }
+
+    fn paint_deck(&mut self, c: &mut Canvas, l: &Places) {
+        let s = self.scale;
+        let d = l.deck;
+        c.round(d, 9.0 * s, rgb(23, 29, 50));
+        c.outline(d, 9.0 * s, BORDER);
+        self.make_pictures();
+        let art = Rect::new(d.x + 6.0 * s, d.y + 6.0 * s, 44.0 * s, 44.0 * s);
+        match &self.pictures {
+            Some((small, _)) => c.image(small, art.x, art.y),
+            None => {
+                c.round(art, 5.0 * s, PANEL);
+                c.icon(Icon::Note, art, 22.0 * s, FAINT);
+            }
+        }
+        let (title, second) = match &self.now.track {
+            Some(t) => (t.title.as_str(), [t.artist.as_str(), t.album.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  ·  ")),
+            None => ("Nothing playing", "Pick a song to start".into()),
+        };
+        let at = self.seeking.unwrap_or(self.now.at);
+        let small = self.font(12.5, Weight::Regular);
+        let mut wide = 0.0;
+        if self.now.track.is_some() {
+            let time = format!("{} / {}", clock(at), clock(self.now.seconds));
+            wide = c.text(small, &time, Rect::new(d.right() - 124.0 * s, d.y + 5.0 * s, 110.0 * s, 20.0 * s), SUBTLE, Align::Right) + 14.0 * s;
+        }
+        let x = l.seek.x;
+        c.text(self.font(14.0, Weight::Semibold), title, Rect::new(x, d.y + 5.0 * s, l.seek.w - wide, 20.0 * s), TEXT, Align::Left);
+        c.text(small, &second, Rect::new(x, d.y + 23.0 * s, l.seek.w, 18.0 * s), SUBTLE, Align::Left);
+        let on = self.hover == Hit::Seek || self.held == Hit::Seek;
+        let part = if self.now.seconds > 0.0 { (at / self.now.seconds).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        self.slider(c, l.seek, part, if on { 5.0 } else { 0.0 });
+    }
+
+    fn slider(&self, c: &mut Canvas, r: Rect, part: f32, knob: f32) {
+        let s = self.scale;
+        let h = (3.0 * s).round();
+        let line = Rect::new(r.x, (r.y + (r.h - h) / 2.0).round(), r.w, h);
+        c.round(line, h / 2.0, rgb(62, 71, 100));
+        c.round(Rect::new(line.x, line.y, r.w * part, h), h / 2.0, ACCENT);
+        if knob > 0.0 {
+            c.circle(line.x + r.w * part, line.y + h / 2.0, knob * s, rgb(255, 255, 255));
+        }
+    }
+
+    fn paint_message(&self, c: &mut Canvas, l: &Places) {
+        let Some((message, _)) = &self.message else { return };
+        let s = self.scale;
+        let font = self.font(13.5, Weight::Regular);
+        let wide = (c.text.width(font, message) as f32 + 32.0 * s).min(l.card.w - 40.0 * s);
+        let r = Rect::new((l.card.x + (l.card.w - wide) / 2.0).round(), l.card.bottom() - 54.0 * s, wide, 36.0 * s);
+        c.round(r, 9.0 * s, PANEL);
+        c.outline(r, 9.0 * s, rgb(70, 82, 120));
+        c.text(font, message, r.inset(15.0 * s, 0.0), TEXT, Align::Centre);
+    }
+
+    /// The folder's name, for a message.
+    pub fn folder_name(folder: &Path) -> String {
+        folder.file_name().map_or(folder.to_string_lossy(), |n| n.to_string_lossy()).into_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ui() -> Ui {
+        let mut ui = Ui::new(1.0, (1180.0, 720.0), (1, false));
+        let song = |t: &str, a: &str, l: &str| Arc::new(Track::named(t, a, l));
+        let mut all = vec![song("Őszi séta", "Árvíz", "Kék"), song("neon", "Verges", "Drive"), song("Exit", "Verges", "Drive"), song("Rain", "Verges", "Late"), song("Zöld", "Árvíz", "Kék")];
+        all.extend((0..60).map(|i| song(&format!("s{i:02}"), "Mono", "Static")));
+        ui.set_tracks(all);
+        ui
+    }
+
+    fn titles(ui: &Ui) -> Vec<&str> {
+        match &ui.rows {
+            Rows::Songs(s) => s.iter().map(|t| t.title.as_str()).collect(),
+            Rows::Groups(g) => g.iter().map(|g| g.name.as_str()).collect(),
+        }
+    }
+
+    fn middle(r: Rect) -> (f32, f32) {
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    }
+
+    fn row(ui: &Ui, i: usize) -> (f32, f32) {
+        let l = ui.places().list;
+        (l.x + 100.0, l.y + ROW * (i as f32 + 0.5))
+    }
+
+    #[test]
+    fn a_double_click_plays_the_list_as_it_is_seen() {
+        let mut ui = ui();
+        let mut acts = vec![];
+        assert_eq!(titles(&ui)[..2], ["Őszi séta", "Zöld"]);
+        let p = row(&ui, 1);
+        ui.mouse_down(p, false, &mut acts);
+        assert!(acts.is_empty() && ui.selected == Some(1));
+        ui.mouse_down(p, true, &mut acts);
+        assert!(matches!(&acts[..], [Act::Play(songs, 1)] if songs.len() == 65 && songs[1].title == "Zöld"));
+        // The same caption twice: backwards. The selected song stays selected.
+        let caption = middle(ui.places().columns[0]);
+        (0..2).for_each(|_| ui.mouse_down(caption, false, &mut acts));
+        assert_eq!((titles(&ui)[0], ui.sort, ui.selected), ("Zöld", (0, true), Some(0)));
+    }
+
+    #[test]
+    fn searching_and_the_way_back() {
+        let mut ui = ui();
+        let mut acts = vec![];
+        "ARVIZ kek".chars().for_each(|c| if c == ' ' { ui.key(Key::Space, &mut acts) } else { ui.typed(&c.to_string()) });
+        assert_eq!(titles(&ui), ["Őszi séta", "Zöld"]);
+        ui.key(Key::Enter, &mut acts);
+        assert!(matches!(&acts[..], [Act::Play(songs, 0)] if songs.len() == 2));
+        ui.key(Key::Backspace, &mut acts);
+        ui.key(Key::Escape, &mut acts);
+        assert_eq!(titles(&ui).len(), 65);
+
+        ui.show(View::Artists);
+        assert_eq!(titles(&ui), ["Árvíz", "Mono", "Verges"]);
+        ui.key(Key::End, &mut acts);
+        ui.key(Key::Enter, &mut acts);
+        assert_eq!(titles(&ui), ["Exit", "neon", "Rain"]);
+        let art = middle(ui.places().art);
+        ui.mouse_down(art, false, &mut acts);
+        assert_eq!((titles(&ui).len(), ui.selected, acts.len()), (3, Some(2), 1));
+    }
+
+    #[test]
+    fn scrolling_stays_inside() {
+        let mut ui = ui();
+        let mut acts = vec![];
+        ui.key(Key::End, &mut acts);
+        let most = ui.most_scroll();
+        assert!(ui.selected == Some(64) && ui.target == most && most > 0.0);
+        ui.wheel(-50.0, &mut acts);
+        assert_eq!(ui.target, most);
+        while ui.step(Duration::from_millis(10)).is_some() {}
+        assert_eq!(ui.scroll, most);
+        // The handle, taken and moved to the very top.
+        let l = ui.places().list;
+        let handle = middle(ui.handle(l).unwrap());
+        ui.mouse_down(handle, false, &mut acts);
+        ui.mouse_moved((handle.0 - 300.0, 0.0), &mut acts);
+        ui.mouse_up((0.0, 0.0), &mut acts);
+        assert_eq!((ui.scroll, ui.target), (0.0, 0.0));
+        ui.size.1 = 3000.0;
+        ui.settle();
+        assert!(ui.most_scroll() == 0.0 && ui.handle(ui.places().list).is_none() && acts.is_empty());
+    }
+
+    #[test]
+    fn the_strip() {
+        let mut ui = ui();
+        let mut acts = vec![];
+        let l = ui.places();
+        ui.mouse_down(middle(l.seek), false, &mut acts); // nothing to seek in yet: the window is dragged
+        assert!(matches!(acts.pop(), Some(Act::DragWindow)));
+        ui.now.track = Some(ui.tracks[0].clone());
+        ui.now.seconds = 200.0;
+        ui.mouse_down(middle(l.seek), false, &mut acts);
+        ui.mouse_moved((l.seek.right() + 50.0, 300.0), &mut acts);
+        assert!(acts.is_empty());
+        ui.mouse_up((0.0, 0.0), &mut acts);
+        assert!(matches!(acts.pop(), Some(Act::Seek(at)) if at == 200.0));
+        ui.mouse_down((l.volume.x, l.volume.y + 10.0), false, &mut acts);
+        ui.mouse_up((0.0, 0.0), &mut acts);
+        assert!(matches!(acts.pop(), Some(Act::Volume(v)) if v == 0.0));
+        // Closing: only if the button is let go where it was pressed.
+        let close = middle(l.window[2].1);
+        ui.mouse_down(close, false, &mut acts);
+        ui.mouse_up((300.0, 300.0), &mut acts);
+        assert!(acts.is_empty());
+        ui.mouse_down(close, false, &mut acts);
+        ui.mouse_up(close, &mut acts);
+        assert!(matches!(acts.pop(), Some(Act::Close)));
+    }
+
+    #[test]
+    fn nothing_lies_over_another_in_any_size() {
+        for (w, h, scale) in [(860.0, 480.0, 1.0), (1180.0, 720.0, 1.0), (1936.0, 1048.0, 1.0), (1290.0, 720.0, 1.5), (1720.0, 960.0, 2.0)] {
+            let mut ui = ui();
+            (ui.size, ui.scale) = ((w, h), scale);
+            let l = ui.places();
+            let strip: Vec<Rect> = [l.logo].into_iter().chain(l.buttons.map(|b| b.1)).chain([l.deck, l.mute, l.volume]).chain(l.window.map(|b| b.1)).collect();
+            assert!(strip.windows(2).all(|p| p[0].right() <= p[1].x + 0.5) && strip.iter().all(|r| r.w > 0.0) && l.deck.w >= 150.0 * scale, "{w} {h} {scale}: {strip:?}");
+            let rail: Vec<Rect> = [l.search].into_iter().chain(l.nav).chain(l.cover).chain([l.rescan]).collect();
+            assert!(rail.windows(2).all(|p| p[0].bottom() < p[1].y) && l.rescan.right() < l.folder.x, "{w} {h} {scale}: {rail:?}");
+            assert!(l.card.right() < w && l.card.bottom() < h && l.list.h > 100.0 * scale && l.columns[3].right() <= l.list.right() + 0.5);
+            assert!(l.art.right() + 80.0 * scale < l.play_all.x);
+        }
+    }
+
+    #[test]
+    fn times() {
+        assert_eq!([clock(0.0), clock(59.9), clock(600.0), clock(3661.0), clock(-1.0)], ["0:00", "0:59", "10:00", "1:01:01", "0:00"]);
+    }
+}

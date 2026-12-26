@@ -1,0 +1,143 @@
+//! Letters, drawn by Windows itself (GDI) with the user's own font smoothing, so that they look as sharp as in any
+//! other program. Every piece of text is drawn once, white on black, and kept as a mask to colour in.
+#![allow(unsafe_code)]
+
+use std::collections::HashMap;
+use windows::Win32::Foundation::{RECT, SIZE};
+use windows::Win32::Graphics::Gdi::*;
+use windows::core::PCWSTR;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Weight {
+    Regular,
+    Semibold,
+}
+
+/// Size (of the letters' box, in pixels) and weight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Font(pub i32, pub Weight);
+
+/// How much of each pixel's red, green and blue a text covers.
+pub struct Mask {
+    pub width: usize,
+    pub height: usize,
+    pub cover: Box<[[u8; 3]]>,
+    used: u32,
+}
+
+pub struct Text {
+    dc: HDC,
+    bitmap: HBITMAP,
+    bits: *mut u32,
+    fonts: HashMap<Font, HFONT>,
+    masks: HashMap<(Font, i32, String), Mask>,
+    frame: u32,
+}
+
+/// The biggest text there can be.
+const WIDTH: i32 = 2048;
+const HEIGHT: i32 = 128;
+/// Masks kept; more are only there while they are on screen.
+const KEPT: usize = 700;
+
+impl Text {
+    pub fn new() -> Text {
+        let header = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: WIDTH, biHeight: -HEIGHT, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let info = BITMAPINFO { bmiHeader: header, ..Default::default() };
+        let mut bits = std::ptr::null_mut();
+        // SAFETY: plain GDI calls; `bits` belongs to the bitmap, which lives as long as `self`.
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).expect("a bitmap for text");
+            SelectObject(dc, bitmap.into());
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, windows::Win32::Foundation::COLORREF(0xffffff));
+            Text { dc, bitmap, bits: bits.cast(), fonts: HashMap::new(), masks: HashMap::new(), frame: 0 }
+        }
+    }
+
+    fn choose(&mut self, font: Font) {
+        let made = self.fonts.entry(font).or_insert_with(|| {
+            let (name, weight) = match font.1 {
+                Weight::Regular => ("Segoe UI", 400),
+                Weight::Semibold => ("Segoe UI Semibold", 600),
+            };
+            let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            // SAFETY: the name ends with a zero and outlives the call.
+            unsafe {
+                CreateFontW(-font.0, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, 0, PCWSTR(name.as_ptr()))
+            }
+        });
+        // SAFETY: both handles are ours.
+        unsafe { SelectObject(self.dc, (*made).into()) };
+    }
+
+    pub fn width(&mut self, font: Font, text: &str) -> i32 {
+        self.choose(font);
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let mut size = SIZE::default();
+        // SAFETY: `size` is written during the call only.
+        let _ = unsafe { GetTextExtentPoint32W(self.dc, &wide, &mut size) };
+        size.cx
+    }
+
+    /// The text, cut off with three dots if it is wider than `max`.
+    pub fn mask(&mut self, font: Font, text: &str, max: i32) -> &Mask {
+        let max = max.clamp(0, WIDTH);
+        let key = (font, max, text.to_string());
+        if !self.masks.contains_key(&key) {
+            let mask = self.draw(font, text, max);
+            self.masks.insert(key.clone(), mask);
+        }
+        let mask = self.masks.get_mut(&key).expect("just put there");
+        mask.used = self.frame;
+        mask
+    }
+
+    fn draw(&mut self, font: Font, text: &str, max: i32) -> Mask {
+        self.choose(font);
+        // Nothing longer fits; a line's end inside a title is a space.
+        let mut wide: Vec<u16> = text.encode_utf16().take(1000).map(|c| if c < 32 { 32 } else { c }).collect();
+        let mut size = SIZE::default();
+        // SAFETY: GDI draws inside the bitmap, whose size the rectangle keeps to; it is read after GdiFlush.
+        unsafe {
+            let _ = GetTextExtentPoint32W(self.dc, &wide, &mut size);
+            // Slanted ends may reach out a little.
+            let (width, height) = ((size.cx + 2).min(max), size.cy.min(HEIGHT));
+            let mut all = RECT { left: 0, top: 0, right: width, bottom: height };
+            FillRect(self.dc, &all, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+            all.right = size.cx.min(max);
+            if !wide.is_empty() {
+                // DrawText may measure a pixel more: dots only for what really doesn't fit.
+                DrawTextW(self.dc, &mut wide, &mut all, DT_SINGLELINE | DT_NOPREFIX | if size.cx <= max { DT_NOCLIP } else { DT_END_ELLIPSIS });
+            }
+            let _ = GdiFlush();
+            let pixels = std::slice::from_raw_parts(self.bits, (WIDTH * HEIGHT) as usize);
+            let rows = pixels.as_chunks::<{ WIDTH as usize }>().0.iter().take(height as usize);
+            let cover = rows.flat_map(|r| &r[..width as usize]).map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+            Mask { width: width as usize, height: height as usize, cover, used: self.frame }
+        }
+    }
+
+    /// After a frame: forget what wasn't on it, when there is a lot.
+    pub fn frame_done(&mut self) {
+        if self.masks.len() > KEPT {
+            let frame = self.frame;
+            self.masks.retain(|_, m| m.used == frame);
+        }
+        self.frame += 1;
+    }
+}
+
+impl Drop for Text {
+    fn drop(&mut self) {
+        // SAFETY: all of these are ours, and nothing uses them after this.
+        unsafe {
+            let _ = DeleteDC(self.dc);
+            let _ = DeleteObject(self.bitmap.into());
+            for font in self.fonts.values() {
+                let _ = DeleteObject((*font).into());
+            }
+        }
+    }
+}

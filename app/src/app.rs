@@ -1,0 +1,633 @@
+//! The window, and everything between it, the player and the files.
+
+use crate::draw::Canvas;
+use crate::library::{self, Found, Scanner, Track};
+use crate::queue::{Do, Queue, Repeat};
+use crate::settings::Settings;
+use crate::text::Text;
+use crate::ui::{Act, Hit, Key, STRIP, Ui, View};
+use crate::{cover, once};
+use image::RgbaImage;
+use mixtape_player::output::Speakers;
+use mixtape_player::{Event, Player};
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
+use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowId};
+
+/// From the other threads.
+enum Msg {
+    Player(Event),
+    Found(Found),
+    Cover(PathBuf, Option<RgbaImage>),
+    /// Chosen, or not.
+    Folder(Option<PathBuf>),
+}
+
+/// What must be painted again.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Dirty {
+    No,
+    Strip,
+    All,
+}
+
+type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
+
+struct App {
+    proxy: EventLoopProxy<Msg>,
+    data: PathBuf,
+    settings: Settings,
+    ui: Ui,
+    text: Text,
+    player: Player,
+    queue: Queue,
+    scanner: Scanner,
+    library: Vec<Arc<Track>>,
+    window: Option<(Rc<Window>, Surface)>,
+    dirty: Dirty,
+    stepped: Instant,
+    mouse: (f32, f32),
+    clicked: (Instant, (f32, f32)),
+    keys: ModifiersState,
+    choosing: bool,
+    /// For tests: where nobody is disturbed.
+    away: bool,
+}
+
+pub fn run(settings: Settings, data: PathBuf, away: bool) {
+    let events = EventLoop::<Msg>::with_user_event().build().expect("an event loop");
+    let proxy = events.create_proxy();
+    let tell = proxy.clone();
+    let player = Player::new(Speakers::default(), move |e| drop(tell.send_event(Msg::Player(e))));
+    let mut app = App::new(settings, data, proxy, player);
+    app.away = away;
+    let _ = events.run_app(&mut app);
+}
+
+fn ui(settings: &Settings, library: &[Arc<Track>], size: (f32, f32), scale: f32) -> Ui {
+    let mut ui = Ui::new(scale, size, settings.sort);
+    ui.has_folder = !settings.folders.is_empty();
+    ui.now.volume = settings.volume;
+    ui.now.muted = settings.muted;
+    ui.now.shuffle = settings.shuffle;
+    ui.set_tracks(library.to_vec());
+    ui
+}
+
+fn repeat(n: u8) -> Repeat {
+    [Repeat::Off, Repeat::All, Repeat::One][n as usize % 3]
+}
+
+impl App {
+    fn new(settings: Settings, data: PathBuf, proxy: EventLoopProxy<Msg>, player: Player) -> App {
+        let library = library::load(&data.join("library.json"));
+        let mut ui = ui(&settings, &library, (0.0, 0.0), 1.0);
+        ui.now.repeat = repeat(settings.repeat);
+        let random = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+        let now = Instant::now();
+        let mut app = App {
+            queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
+            proxy, data, settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, window: None, dirty: Dirty::All, stepped: now,
+            mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false,
+        };
+        app.set_volume();
+        // Where it was the last time, waiting for the button.
+        if let Some((path, at)) = app.settings.last.clone() {
+            let songs = app.ui.all_songs();
+            if let Some(i) = songs.iter().position(|t| t.path == path) {
+                let all = app.queue.play(songs, i, at, false);
+                app.does(all);
+                app.new_song();
+                app.ui.now.at = at;
+            }
+        }
+        app.scan();
+        app
+    }
+
+    // ---- the player ----
+
+    fn does(&mut self, all: Vec<Do>) {
+        for d in all {
+            match d {
+                Do::Start(song, at, playing) => self.player.start(song, at, playing),
+                Do::Next(song) => self.player.set_next(song),
+            }
+        }
+    }
+
+    fn play(&mut self, songs: Vec<Arc<Track>>, index: usize) {
+        let all = self.queue.play(songs, index, 0.0, true);
+        self.does(all);
+        self.new_song();
+        self.ui.now.playing = true;
+    }
+
+    /// Another song is the current one: show it, remember it, find its picture.
+    fn new_song(&mut self) {
+        let Some(track) = self.queue.current().cloned() else { return };
+        self.dirty = Dirty::All;
+        self.ui.now.at = 0.0;
+        self.ui.now.seconds = track.seconds;
+        if self.ui.now.track.as_ref().is_some_and(|t| t.path == track.path) {
+            return;
+        }
+        self.settings.last = Some((track.path.clone(), 0.0));
+        self.ui.now.track = Some(track.clone());
+        if let Some((window, _)) = &self.window {
+            window.set_title(&title(Some(&track)));
+        }
+        let (proxy, path) = (self.proxy.clone(), track.path.clone());
+        std::thread::spawn(move || {
+            let cover = cover::find(&path);
+            let _ = proxy.send_event(Msg::Cover(path, cover));
+        });
+    }
+
+    fn player_says(&mut self, event: Event) {
+        let (all, failed) = self.queue.event(&event);
+        let starts = all.iter().any(|d| matches!(d, Do::Start(..)));
+        self.does(all);
+        if starts || matches!(event, Event::Started(_)) {
+            self.new_song();
+        }
+        if let (Some(track), Event::Failed { why, .. }) = (failed, &event) {
+            self.ui.say(format!("Can't play “{}”: {why}", track.title));
+        }
+        match event {
+            Event::NoOutput(_) => self.ui.say("There is no sound output. Paused.".into()),
+            Event::Ended => self.save(),
+            _ => {}
+        }
+        self.dirty = Dirty::All;
+    }
+
+    /// Ask the player where it is. True if that looks different.
+    fn look_at_player(&mut self) -> bool {
+        let p = self.player.position();
+        let now = &mut self.ui.now;
+        let before = (now.playing, now.at, now.seconds);
+        if p.id.is_some() {
+            now.playing = p.playing;
+            now.at = p.at;
+            now.seconds = p.seconds.unwrap_or(now.seconds);
+        }
+        before != (now.playing, now.at, now.seconds)
+    }
+
+    fn set_volume(&self) {
+        self.player.set_volume(if self.settings.muted { 0.0 } else { self.settings.volume });
+    }
+
+    // ---- the files ----
+
+    fn scan(&mut self) {
+        if self.settings.folders.is_empty() {
+            return;
+        }
+        self.ui.scanning = Some((0, 0));
+        self.dirty = Dirty::All;
+        let proxy = self.proxy.clone();
+        self.scanner.start(self.settings.folders.clone(), self.library.clone(), move |f| drop(proxy.send_event(Msg::Found(f))));
+    }
+
+    fn found(&mut self, found: Found) {
+        let (tracks, done) = match found {
+            Found::Some(tracks, of) => {
+                self.ui.scanning = Some((tracks.len(), of));
+                (tracks, false)
+            }
+            Found::All(tracks) => {
+                self.ui.scanning = None;
+                (tracks, true)
+            }
+        };
+        // Songs that are known already stay in sight until all is read.
+        if done || tracks.len() > self.library.len() {
+            let same = self.library.len() == tracks.len() && self.library.iter().zip(&tracks).all(|(a, b)| Arc::ptr_eq(a, b));
+            if !same {
+                self.ui.set_tracks(tracks.clone());
+                self.library = tracks;
+                if done {
+                    let (file, tracks) = (self.data.join("library.json"), self.library.clone());
+                    std::thread::spawn(move || library::save(&file, &tracks));
+                }
+            }
+        }
+        self.dirty = Dirty::All;
+    }
+
+    fn save(&mut self) {
+        if let Some((_, at)) = &mut self.settings.last {
+            *at = self.ui.now.at;
+        }
+        self.settings.sort = self.ui.sort;
+        self.settings.save(&self.data);
+    }
+
+    // ---- what a click or key means ----
+
+    fn act(&mut self, act: Act, events: &ActiveEventLoop) {
+        self.dirty = Dirty::All;
+        match act {
+            Act::Play(songs, i) => self.play(songs, i),
+            Act::PlayShuffled(songs) => {
+                if !self.queue.shuffle() {
+                    self.act(Act::Shuffle, events);
+                }
+                let any = (self.stepped.elapsed().as_nanos() as usize ^ self.clicked.0.elapsed().as_nanos() as usize) % songs.len().max(1);
+                self.play(songs, any);
+            }
+            Act::Toggle => {
+                self.ui.now.playing = !self.ui.now.playing;
+                self.player.set_playing(self.ui.now.playing);
+                self.save();
+            }
+            Act::Step(forward) => {
+                let all = self.queue.step(forward, self.ui.now.at, self.ui.now.playing);
+                if !all.is_empty() {
+                    self.does(all);
+                    self.new_song();
+                }
+            }
+            Act::Seek(at) => {
+                self.ui.now.at = at.min(self.ui.now.seconds);
+                self.player.seek(self.ui.now.at);
+            }
+            Act::Volume(volume) => {
+                (self.settings.volume, self.settings.muted) = (volume, false);
+                (self.ui.now.volume, self.ui.now.muted) = (volume, false);
+                self.set_volume();
+            }
+            Act::Mute => {
+                self.settings.muted = !self.settings.muted;
+                self.ui.now.muted = self.settings.muted;
+                self.set_volume();
+            }
+            Act::Shuffle => {
+                self.settings.shuffle = !self.settings.shuffle;
+                self.ui.now.shuffle = self.settings.shuffle;
+                let all = self.queue.set_shuffle(self.settings.shuffle);
+                self.does(all);
+            }
+            Act::Repeat => {
+                self.settings.repeat = (self.settings.repeat + 1) % 3;
+                self.ui.now.repeat = repeat(self.settings.repeat);
+                let all = self.queue.set_repeat(self.ui.now.repeat);
+                self.does(all);
+            }
+            Act::Folder => self.choose_folder(),
+            Act::Rescan => self.scan(),
+            Act::Close => {
+                self.save();
+                events.exit();
+            }
+            Act::DragWindow | Act::Minimize | Act::Maximize => {
+                let Some((window, _)) = &self.window else { return };
+                match act {
+                    Act::DragWindow => drop(window.drag_window()),
+                    Act::Minimize => window.set_minimized(true),
+                    _ => window.set_maximized(!window.is_maximized()),
+                }
+            }
+        }
+    }
+
+    fn choose_folder(&mut self) {
+        let Some((window, _)) = self.window.as_ref().filter(|_| !self.choosing) else { return };
+        self.choosing = true;
+        let mut dialog = rfd::FileDialog::new().set_title("Your music folder").set_parent(&**window);
+        if let Some(folder) = self.settings.folders.first() {
+            dialog = dialog.set_directory(folder);
+        }
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || drop(proxy.send_event(Msg::Folder(dialog.pick_folder()))));
+    }
+
+    // ---- the window ----
+
+    fn open_window(&mut self, events: &ActiveEventLoop) {
+        let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8();
+        let icon = Icon::from_rgba(icon.to_vec(), icon.width(), icon.height()).ok();
+        let mut look = Window::default_attributes()
+            .with_title(title(self.ui.now.track.as_deref()))
+            .with_window_icon(icon)
+            .with_decorations(false)
+            .with_visible(false)
+            .with_active(!self.away)
+            .with_min_inner_size(LogicalSize::new(860.0, 480.0))
+            .with_inner_size(LogicalSize::new(1180.0, 720.0));
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+            look = look.with_class_name(once::CLASS).with_undecorated_shadow(true).with_corner_preference(CornerPreference::Round).with_skip_taskbar(self.away);
+        }
+        if let Some((x, y, w, h)) = self.settings.window {
+            // Only where a screen still is.
+            let seen = |m: winit::monitor::MonitorHandle| {
+                let (p, s) = (m.position(), m.size());
+                x + 100 < p.x + s.width as i32 && x + w as i32 > p.x + 100 && y >= p.y - 10 && y + 60 < p.y + s.height as i32
+            };
+            if events.available_monitors().any(seen) {
+                look = look.with_position(PhysicalPosition::new(x, y)).with_inner_size(PhysicalSize::new(w, h));
+            }
+        }
+        if self.away {
+            look = look.with_position(PhysicalPosition::new(-9000, -9000));
+        }
+        let window = Rc::new(events.create_window(look).expect("a window"));
+        let context = softbuffer::Context::new(window.clone()).expect("a window to draw in");
+        let surface = softbuffer::Surface::new(&context, window.clone()).expect("a window to draw in");
+        self.ui.scale = window.scale_factor() as f32;
+        let size = window.inner_size();
+        self.ui.size = (size.width as f32, size.height as f32);
+        self.window = Some((window.clone(), surface));
+        self.paint(Dirty::All);
+        if self.settings.maximized {
+            window.set_maximized(true);
+        }
+        window.set_visible(true);
+        self.dirty = Dirty::All;
+    }
+
+    fn paint(&mut self, what: Dirty) {
+        let Some((window, surface)) = &mut self.window else { return };
+        let size = window.inner_size();
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
+        if surface.resize(w, h).is_err() {
+            return;
+        }
+        let Ok(mut buffer) = surface.buffer_mut() else { return };
+        let only_strip = what == Dirty::Strip && buffer.age() == 1;
+        if let Some(mut canvas) = Canvas::new(bytemuck::cast_slice_mut(&mut buffer), size.width, size.height, &mut self.text) {
+            if only_strip { self.ui.paint_strip(&mut canvas) } else { self.ui.paint(&mut canvas) }
+        }
+        let strip = NonZeroU32::new((STRIP * self.ui.scale).round() as u32).unwrap_or(h).min(h);
+        let height = if only_strip { strip } else { h };
+        let _ = buffer.present_with_damage(&[softbuffer::Rect { x: 0, y: 0, width: w, height }]);
+        if !only_strip {
+            self.text.frame_done();
+        }
+        self.dirty = Dirty::No;
+    }
+
+    /// Which edge of the window the mouse is at.
+    fn edge(&self) -> Option<ResizeDirection> {
+        use ResizeDirection::*;
+        let ((x, y), (w, h), e) = (self.mouse, self.ui.size, 6.0 * self.ui.scale);
+        if self.ui.maximized {
+            return None;
+        }
+        let (left, right, top, bottom) = (x < e, x >= w - e, y < e, y >= h - e);
+        Some(match (left, right, top, bottom) {
+            (true, _, true, _) => NorthWest,
+            (_, true, true, _) => NorthEast,
+            (true, _, _, true) => SouthWest,
+            (_, true, _, true) => SouthEast,
+            (true, ..) => West,
+            (_, true, ..) => East,
+            (_, _, true, _) => North,
+            (_, _, _, true) => South,
+            _ => return None,
+        })
+    }
+
+    fn key(&mut self, key: &WinitKey, events: &ActiveEventLoop) {
+        let control = self.keys.control_key();
+        let key = match key {
+            WinitKey::Named(NamedKey::ArrowLeft) if control => return self.act(Act::Step(false), events),
+            WinitKey::Named(NamedKey::ArrowRight) if control => return self.act(Act::Step(true), events),
+            WinitKey::Named(NamedKey::MediaPlayPause) => return self.act(Act::Toggle, events),
+            WinitKey::Named(NamedKey::MediaTrackNext) => return self.act(Act::Step(true), events),
+            WinitKey::Named(NamedKey::MediaTrackPrevious) => return self.act(Act::Step(false), events),
+            WinitKey::Named(named) => match named {
+                NamedKey::ArrowUp => Key::Up,
+                NamedKey::ArrowDown => Key::Down,
+                NamedKey::ArrowLeft => Key::Left,
+                NamedKey::ArrowRight => Key::Right,
+                NamedKey::PageUp => Key::PageUp,
+                NamedKey::PageDown => Key::PageDown,
+                NamedKey::Home => Key::Home,
+                NamedKey::End => Key::End,
+                NamedKey::Enter => Key::Enter,
+                NamedKey::Escape => Key::Escape,
+                NamedKey::Backspace => Key::Backspace,
+                NamedKey::Space => Key::Space,
+                _ => return,
+            },
+            WinitKey::Character(c) if control && !self.keys.alt_key() => match c.as_str() {
+                "f" | "F" => Key::Find,
+                _ => return,
+            },
+            // AltGr writes letters too.
+            WinitKey::Character(c) => return self.ui.typed(c),
+            _ => return,
+        };
+        let mut acts = vec![];
+        self.ui.key(key, &mut acts);
+        acts.into_iter().for_each(|a| self.act(a, events));
+    }
+
+    fn resized(&mut self) {
+        let Some((window, _)) = &self.window else { return };
+        let size = window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        self.ui.maximized = window.is_maximized();
+        self.settings.maximized = self.ui.maximized;
+        self.ui.size = (size.width as f32, size.height as f32);
+        self.remember_place();
+        self.ui.settle();
+        self.paint(Dirty::All);
+    }
+
+    fn remember_place(&mut self) {
+        let Some((window, _)) = &self.window else { return };
+        if !window.is_maximized() && !window.is_minimized().unwrap_or(false) && let Ok(p) = window.outer_position() {
+            let s = window.inner_size();
+            self.settings.window = Some((p.x, p.y, s.width, s.height));
+        }
+    }
+}
+
+fn title(track: Option<&Track>) -> String {
+    match track {
+        Some(t) if t.artist.is_empty() => format!("{} - Mixtape (Rust)", t.title),
+        Some(t) => format!("{} · {} - Mixtape (Rust)", t.title, t.artist),
+        None => "Mixtape (Rust)".into(),
+    }
+}
+
+impl ApplicationHandler<Msg> for App {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        if self.window.is_none() {
+            self.open_window(events);
+        }
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, msg: Msg) {
+        match msg {
+            Msg::Player(event) => self.player_says(event),
+            Msg::Found(found) => self.found(found),
+            Msg::Cover(path, cover) => {
+                if self.ui.now.track.as_ref().is_some_and(|t| t.path == path) {
+                    self.ui.set_cover(cover);
+                    self.dirty = Dirty::All;
+                }
+            }
+            Msg::Folder(folder) => {
+                self.choosing = false;
+                if let Some(folder) = folder {
+                    self.ui.say(format!("Reading “{}”", Ui::folder_name(&folder)));
+                    self.settings.folders = vec![folder];
+                    self.ui.has_folder = true;
+                    self.ui.show(View::Songs);
+                    self.save();
+                    self.scan();
+                }
+            }
+        }
+    }
+
+    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        let mut acts = vec![];
+        match event {
+            WindowEvent::CloseRequested => acts.push(Act::Close),
+            WindowEvent::RedrawRequested => self.paint(Dirty::All),
+            WindowEvent::Resized(_) => self.resized(),
+            WindowEvent::Moved(_) => self.remember_place(),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.ui.set_scale(scale_factor as f32);
+                self.dirty = Dirty::All;
+            }
+            WindowEvent::ModifiersChanged(keys) => self.keys = keys.state(),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.key(&event.logical_key, events);
+                self.dirty = Dirty::All;
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse = (position.x as f32, position.y as f32);
+                if self.ui.mouse_moved(self.mouse, &mut acts) {
+                    self.dirty = Dirty::All;
+                }
+                let icon = match self.edge() {
+                    Some(e) => e.into(),
+                    None if self.ui.hover == Hit::Search => CursorIcon::Text,
+                    None => CursorIcon::Default,
+                };
+                if let Some((window, _)) = &self.window {
+                    window.set_cursor(icon);
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if self.ui.mouse_left() {
+                    self.dirty = Dirty::All;
+                }
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                self.dirty = Dirty::All;
+                if state == ElementState::Released {
+                    self.ui.mouse_up(self.mouse, &mut acts);
+                } else if let (Some(edge), Some((window, _))) = (self.edge(), &self.window) {
+                    let _ = window.drag_resize_window(edge);
+                } else {
+                    let (at, (x, y)) = self.clicked;
+                    let near = (self.mouse.0 - x).abs() < 5.0 && (self.mouse.1 - y).abs() < 5.0;
+                    let double = near && at.elapsed() < Duration::from_millis(500);
+                    // A third click is a first one again.
+                    self.clicked = if double { (at, (-99.0, -99.0)) } else { (Instant::now(), self.mouse) };
+                    self.ui.mouse_down(self.mouse, double, &mut acts);
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Back, .. } => {
+                self.ui.key(Key::Escape, &mut acts);
+                self.dirty = Dirty::All;
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / (84.0 * self.ui.scale),
+                };
+                self.ui.wheel(steps, &mut acts);
+                self.stepped = Instant::now();
+                self.dirty = Dirty::All;
+            }
+            _ => {}
+        }
+        acts.into_iter().for_each(|a| self.act(a, events));
+    }
+
+    /// All that came is dealt with: move on, paint, and say when to look again.
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        let scrolled = self.ui.is_scrolling();
+        let moving = self.ui.step(self.stepped.elapsed());
+        self.stepped = Instant::now();
+        if scrolled {
+            self.dirty = Dirty::All;
+        }
+        let seen = self.window.as_ref().is_some_and(|(w, _)| !w.is_minimized().unwrap_or(false));
+        if self.look_at_player() && self.dirty == Dirty::No {
+            self.dirty = Dirty::Strip;
+        }
+        if seen && self.dirty != Dirty::No {
+            self.paint(self.dirty);
+        }
+        // The line under the song moves a few times a second, only while it can be seen.
+        let ticks = (seen && self.ui.now.playing).then_some(Duration::from_millis(250));
+        let wait = moving.filter(|_| seen).into_iter().chain(ticks).min();
+        events.set_control_flow(wait.map_or(ControlFlow::Wait, ControlFlow::wait_duration));
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.save();
+        self.player.stop();
+    }
+}
+
+/// The window as a picture, with whatever the settings and the library hold.
+pub fn render(settings: &Settings, data: &Path, file: &Path, size: (f32, f32), scale: f32, page: &str) {
+    let (tell, found) = std::sync::mpsc::channel();
+    Scanner::default().start(settings.folders.clone(), library::load(&data.join("library.json")), move |f| drop(tell.send(f)));
+    let library = found.iter().find_map(|f| if let Found::All(t) = f { Some(t) } else { None }).unwrap_or_default();
+    let mut ui = ui(settings, &library, size, scale);
+    let songs = ui.all_songs();
+    if page != "empty" && let Some(track) = songs.get(3) {
+        ui.now.track = Some(track.clone());
+        (ui.now.playing, ui.now.seconds, ui.now.at) = (true, track.seconds, track.seconds * 0.4);
+        ui.set_cover(cover::find(&track.path));
+    }
+    let mut acts = vec![];
+    match page {
+        "albums" => ui.show(View::Albums),
+        "artists" => ui.show(View::Artists),
+        "album" => {
+            ui.show(View::Albums);
+            ui.key(Key::Down, &mut acts);
+            ui.key(Key::Enter, &mut acts);
+        }
+        "search" => ui.typed("ar"),
+        "nothing" => ui.typed("qqq"),
+        "message" => ui.say("Can't play “Something”: there is no sound in this file".into()),
+        _ => (0..2).for_each(|_| ui.key(Key::Down, &mut acts)),
+    }
+    let mut pixels = vec![0u8; (size.0 * size.1 * 4.0) as usize];
+    let mut text = Text::new();
+    let start = Instant::now();
+    let mut times = [Duration::ZERO; 3];
+    for time in &mut times {
+        ui.paint(&mut Canvas::new(&mut pixels, size.0 as u32, size.1 as u32, &mut text).expect("a size"));
+        *time = start.elapsed();
+    }
+    eprintln!("painted in {:?}, again in {:?}", times[0], times[2] - times[1]);
+    pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| *p = [p[2], p[1], p[0], 255]);
+    image::save_buffer(file, &pixels, size.0 as u32, size.1 as u32, image::ColorType::Rgba8).expect("the picture is written");
+}
