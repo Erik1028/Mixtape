@@ -21,7 +21,9 @@ mod dialog;
 mod field;
 mod flyout;
 mod menu;
+pub mod mini;
 mod motion;
+mod prefs;
 mod question;
 mod queue;
 mod stage;
@@ -35,6 +37,7 @@ use motion::{Motion, Page, Thing, soft};
 use question::Question;
 use queue::Drag;
 pub use stage::Stage;
+use strip::{Strip, transport};
 use thumbs::Thumbs;
 pub use thumbs::Wish;
 
@@ -57,6 +60,8 @@ const FAINT: Color = rgb(138, 143, 152);
 const WARN: Color = rgb(240, 160, 90);
 
 const ROW: f32 = 28.0;
+/// With covers.
+const TALL: f32 = 48.0;
 /// The strip at the top, with the buttons and the song.
 pub const STRIP: f32 = 78.0;
 
@@ -109,6 +114,8 @@ pub struct Group {
     second: String,
     songs: usize,
     seconds: f64,
+    /// One that has its picture.
+    art: Option<Arc<Track>>,
 }
 
 enum Rows {
@@ -150,8 +157,13 @@ pub enum Act {
     WordsShift(f64),
     /// Whether they may be looked for on the internet has changed.
     Online,
-    /// The small window instead of this one.
+    /// The small window instead of the big one, or the other way.
     Mini,
+    /// Rows are high or low now.
+    Look,
+    /// Choose the program that converts songs; show the folder of the settings.
+    Converter,
+    Data,
     /// Show the file in its folder.
     Reveal(PathBuf),
     Toggle,
@@ -217,6 +229,13 @@ pub enum Hit {
     MonoOn,
     /// Lyrics may be looked for on the internet.
     WordsOn,
+    /// The settings: where there is nothing, their pages, and what is on these besides what is elsewhere, too.
+    Prefs,
+    PrefsPage(u8),
+    PrefsClose,
+    Covers,
+    Converter,
+    Data,
     /// On the stage: where there is nothing, a line, and its buttons.
     Stage,
     StageClose,
@@ -367,6 +386,12 @@ pub struct Ui {
     drag: Option<Drag>,
     /// After so many minutes it pauses, and when that is.
     pub sleeps: Option<(u32, Instant)>,
+    /// This page of the settings is open.
+    pub prefs: Option<u8>,
+    /// It is the small window.
+    mini: bool,
+    /// High rows, with covers.
+    pub tall: bool,
     /// The lyrics are open.
     pub stage: Option<Stage>,
     /// They may be looked for on the internet.
@@ -388,6 +413,10 @@ pub struct Ui {
     pub changing: Vec<PathBuf>,
     /// Songs that an iPod doesn't know can be converted.
     pub can_convert: bool,
+    /// With this.
+    pub converter: Option<PathBuf>,
+    /// Where the settings are.
+    pub data: PathBuf,
     here: Shelf,
     /// The playlists of this computer.
     lists: Vec<List>,
@@ -448,7 +477,7 @@ fn groups(tracks: &[Arc<Track>], albums: bool) -> Vec<Group> {
         if name.is_empty() {
             continue;
         }
-        let (g, seen) = all.entry(key.clone()).or_insert_with(|| (Group { key, name: name.clone(), second: second.clone(), songs: 0, seconds: 0.0 }, vec![]));
+        let (g, seen) = all.entry(key.clone()).or_insert_with(|| (Group { key, name: name.clone(), second: second.clone(), songs: 0, seconds: 0.0, art: Some(t.clone()) }, vec![]));
         g.songs += 1;
         g.seconds += t.seconds;
         if !albums && !seen.contains(&second.as_str()) {
@@ -474,7 +503,7 @@ impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
         let logo = strip::in_our_color(image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8());
         Ui {
-            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, menu: None, shift: false, control: false, copying: None, changing: vec![], can_convert: false, here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, menu: None, shift: false, control: false, copying: None, changing: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
             query: String::new(), typing: false, selected: None, scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo, logo_picture: None, scanning: None, folders: vec![], message: None,
         }
@@ -654,7 +683,7 @@ impl Ui {
             View::Files => Rows::Songs(self.sorted(self.ipod().map_or(vec![], |d| d.files.iter().filter(|t| found(&t.words)).cloned().collect()))),
             View::Playlists => {
                 let lost = |l: &List| if l.lost > 0 { format!("{} not found", l.lost) } else { String::new() };
-                let group = |l: &List| Group { key: l.key(), name: l.name.clone(), second: lost(l), songs: l.songs.len(), seconds: l.songs.iter().map(|t| t.seconds).sum() };
+                let group = |l: &List| Group { key: l.key(), name: l.name.clone(), second: lost(l), songs: l.songs.len(), seconds: l.songs.iter().map(|t| t.seconds).sum(), art: l.songs.iter().find(|t| !t.gone).cloned() };
                 Rows::Groups(self.lists().iter().filter(|l| found(&fold(&l.name))).map(group).collect())
             }
             v => Rows::Groups(groups(&self.shelf().tracks, *v == View::Albums).into_iter().filter(|g| found(&fold(&format!("{} {}", g.name, g.second)))).collect()),
@@ -768,8 +797,9 @@ impl Ui {
         let list = Rect::new(captions.x, captions.bottom(), captions.w, card.bottom() - s(if self.copying.is_some() { 62.0 } else { 10.0 }) - captions.bottom());
         let copying = self.copying.as_ref().map(|_| Rect::new(card.x + s(16.0), card.bottom() - s(54.0), card.w - s(32.0), s(44.0)));
         let stop = Rect::new(card.right() - s(96.0), card.bottom() - s(47.0), s(74.0), s(30.0));
-        let room = captions.w - s(34.0) - s(16.0) - s(64.0);
-        let mut x = captions.x + s(34.0);
+        let lead = s(if self.tall { 58.0 } else { 34.0 });
+        let room = captions.w - lead - s(16.0) - s(64.0);
+        let mut x = captions.x + lead;
         let columns = [0.38, 0.27, 0.35, 0.0].map(|part| {
             let r = Rect::new(x, captions.y, if part == 0.0 { s(64.0) } else { (room * part).floor() }, captions.h);
             x += r.w;
@@ -779,7 +809,7 @@ impl Ui {
     }
 
     fn row_height(&self) -> f32 {
-        (ROW * self.scale).round()
+        (if self.tall { TALL } else { ROW } * self.scale).round()
     }
 
     fn most_scroll(&self) -> f32 {
@@ -795,6 +825,9 @@ impl Ui {
     }
 
     fn hit(&self, p: (f32, f32)) -> Hit {
+        if self.mini {
+            return self.mini_hit(p);
+        }
         let l = self.places();
         let s = self.scale;
         if let Some(menu) = &self.menu {
@@ -803,6 +836,9 @@ impl Ui {
         // The strip works all the same, as far as it can be seen.
         let on_strip = p.1 < (STRIP * s).round();
         if let Some(d) = &self.dialog && let Some(hit) = self.dialog_hit(d, p).or((!on_strip).then_some(Hit::None)) {
+            return hit;
+        }
+        if let Some(hit) = self.prefs.and_then(|page| self.prefs_hit(page, p).or((!on_strip).then_some(Hit::None))) {
             return hit;
         }
         if let Some(q) = &self.question {
@@ -970,6 +1006,19 @@ impl Ui {
             self.hover = self.hit(p);
             return;
         }
+        if self.prefs.is_some() {
+            if !Ui::is_on_strip(hit) {
+                self.click_prefs(hit, acts);
+                self.hover = self.hit(p);
+                return;
+            }
+            if Ui::opens(hit) || hit == Hit::Art {
+                self.prefs = None;
+                if hit == Hit::Settings {
+                    return;
+                }
+            }
+        }
         // Beside what is open: a click closes it and does nothing else, except on the strip.
         if self.flyout.is_some_and(|f| self.flyout_hit(f, p).is_none()) && !Ui::is_on_strip(hit) {
             self.flyout = None;
@@ -987,8 +1036,11 @@ impl Ui {
                 acts.push(Act::Side);
             }
             Hit::Queue => self.open_flyout(Flyout::Queue),
+            Hit::Art if self.mini => acts.push(Act::Mini),
             Hit::Lyrics | Hit::Art => self.open_stage(acts),
-            Hit::Settings | Hit::Mini => {}
+            Hit::Settings => self.open_prefs(),
+            Hit::Mini => acts.push(Act::Mini),
+            Hit::Prefs | Hit::PrefsPage(_) | Hit::PrefsClose | Hit::Covers | Hit::Converter | Hit::Data => {}
             Hit::Panel => {}
             Hit::Stage | Hit::StageClose | Hit::StageMore | Hit::Word(_) | Hit::Shift(_) | Hit::WordsOn => self.click_stage(hit, acts),
             Hit::QueueTab(_) | Hit::QueueClear | Hit::QueueDrop(_) | Hit::Waits(_) | Hit::Comes(_) | Hit::Heard(_) => self.click_queue(hit, double, p, acts),
@@ -1033,7 +1085,7 @@ impl Ui {
                     self.open(i, acts);
                 }
             }
-            Hit::Strip => acts.push(if double { Act::Maximize } else { Act::DragWindow }),
+            Hit::Strip => acts.push(if !double { Act::DragWindow } else if self.mini { Act::Mini } else { Act::Maximize }),
             Hit::Shuffle => acts.push(Act::Shuffle),
             Hit::Previous => acts.push(Act::Step(false)),
             Hit::Next => acts.push(Act::Step(true)),
@@ -1098,12 +1150,12 @@ impl Ui {
 
     /// The song's picture may be under something.
     pub fn is_dimmed(&self) -> bool {
-        self.menu.is_some() || self.question.is_some() || self.dialog.is_some()
+        self.menu.is_some() || self.is_asking()
     }
 
     /// Something is open that waits for an answer.
     pub fn is_asking(&self) -> bool {
-        self.dialog.is_some() || self.question.is_some()
+        self.dialog.is_some() || self.question.is_some() || self.prefs.is_some()
     }
 
     /// Letters go into a line of a question.
@@ -1140,7 +1192,8 @@ impl Ui {
             match held {
                 Hit::Minimize => acts.push(Act::Minimize),
                 Hit::Maximize => acts.push(Act::Maximize),
-                Hit::Close => acts.push(Act::Close),
+                // The big one comes back; the music goes on.
+                Hit::Close => acts.push(if self.mini { Act::Mini } else { Act::Close }),
                 _ => {}
             }
         }
@@ -1150,7 +1203,7 @@ impl Ui {
     pub fn wheel(&mut self, steps: f32, acts: &mut Vec<Act>) {
         if self.menu.is_some() {
             self.scroll_menu(steps);
-        } else if self.dialog.is_some() && !matches!(self.hover, Hit::Volume | Hit::Mute) {
+        } else if self.is_asking() && !matches!(self.hover, Hit::Volume | Hit::Mute) {
             // Not the list under it.
         } else if let Hit::Band(i) = self.hover {
             self.set_band(i, self.sound.bands[i as usize] + steps * 0.5, acts);
@@ -1160,7 +1213,7 @@ impl Ui {
             // Not the list under it.
         } else if self.flyout == Some(Flyout::Queue) && self.panel(Flyout::Queue).has(self.mouse) || self.places().side.is_some_and(|r| r.has(self.mouse)) {
             self.scroll_queue(-steps * 2.0);
-        } else if matches!(self.hover, Hit::Volume | Hit::Mute) {
+        } else if matches!(self.hover, Hit::Volume | Hit::Mute) || self.mini {
             acts.push(Act::Volume((self.now.volume + steps * 0.04).clamp(0.0, 1.0)));
         } else if self.has_stage() {
             self.scroll_words(steps);
@@ -1175,7 +1228,7 @@ impl Ui {
         if self.is_writing() {
             return self.write(text);
         }
-        if self.question.is_some() || self.menu.is_some() {
+        if self.is_asking() || self.menu.is_some() || self.mini {
             return;
         }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
@@ -1188,12 +1241,18 @@ impl Ui {
     }
 
     pub fn key(&mut self, key: Key, acts: &mut Vec<Act>) {
+        if self.mini {
+            return self.mini_key(key, acts);
+        }
         let page = (self.places().list.h / self.row_height()) as isize - 1;
         if self.menu.is_some() {
             return self.menu_key(key, acts);
         }
         if self.dialog.is_some() {
             return self.dialog_key(key, acts);
+        }
+        if let Some(page) = self.prefs {
+            return self.prefs_key(page, key, acts);
         }
         if self.question.is_some() {
             match key {
@@ -1318,6 +1377,9 @@ impl Ui {
 
     pub fn paint(&mut self, c: &mut Canvas) {
         self.thumbs.borrow_mut().begin();
+        if self.mini {
+            return self.paint_mini(c);
+        }
         self.picture_page(c);
         let l = self.places();
         c.shade(c.whole(), TOP, BOTTOM);
@@ -1335,6 +1397,8 @@ impl Ui {
             self.paint_dialog(c);
         } else if self.question.is_some() {
             self.paint_question(c);
+        } else if self.prefs.is_some() {
+            self.paint_prefs(c);
         } else {
             self.paint_flyout(c);
         }
@@ -1401,8 +1465,22 @@ impl Ui {
             } else {
                 c.fill(Rect::new(row.x, row.bottom() - 1.0, row.w, 1.0), LINE.alpha(0.6));
             }
-            if current && row.y >= l.list.y - h / 2.0 {
-                c.icon(if self.now.playing { Icon::Speaker } else { Icon::Pause }, Rect::new(row.x + 8.0 * s, row.y, 20.0 * s, h), 13.0 * s, BRIGHT);
+            let plays = if self.now.playing { Icon::Speaker } else { Icon::Pause };
+            let art = match &self.rows {
+                Rows::Songs(songs) => Some(&songs[i]),
+                Rows::Groups(groups) => groups[i].art.as_ref(),
+            };
+            if self.tall {
+                let r = Rect::new(row.x + 8.0 * s, (row.y + (h - 36.0 * s) / 2.0).round(), (36.0 * s).round(), (36.0 * s).round());
+                if let Some(song) = art {
+                    self.paint_thumb(c, song, r, 5.0);
+                }
+                if current {
+                    c.round(r, 5.0 * s, rgb(5, 8, 16).alpha(0.62));
+                    c.icon(plays, r, 17.0 * s, BRIGHT);
+                }
+            } else if current && row.y >= l.list.y - h / 2.0 {
+                c.icon(plays, Rect::new(row.x + 8.0 * s, row.y, 20.0 * s, h), 13.0 * s, BRIGHT);
             }
             let gone = matches!(&self.rows, Rows::Songs(songs) if songs[i].gone);
             let (strong, weak) = if gone { (FAINT.alpha(0.75), FAINT.alpha(0.6)) } else { (if current { BRIGHT } else { TEXT }, SUBTLE) };
@@ -1907,7 +1985,7 @@ mod tests {
                 assert!(bar.windows(2).all(|p| p[0].bottom() <= p[1].y) && l.tabs.windows(2).all(|p| p[0].right() < p[1].x), "{w} {h} {scale}: {bar:?}");
                 assert!(l.tabs.iter().all(|t| t.w >= 96.0 * scale && t.right() <= l.captions.right() && t.bottom() < l.captions.y) && l.tabs.len() == if ipods > 0 { 4 } else { 0 });
                 let t = ui.strip();
-                let mut strip: Vec<Rect> = [t.logo].into_iter().chain(t.buttons.map(|b| b.1)).chain([t.deck]).chain(t.tools.map(|b| b.1)).chain(t.volume).chain(t.window.map(|b| b.1)).collect();
+                let mut strip: Vec<Rect> = [t.logo].into_iter().chain(t.buttons.map(|b| b.1)).chain([t.deck]).chain(t.tools.iter().map(|b| b.1)).chain(t.volume).chain(t.window.iter().map(|b| b.1)).collect();
                 strip.sort_by(|a, b| a.x.total_cmp(&b.x));
                 assert!(strip.windows(2).all(|p| p[0].right() <= p[1].x + 0.5) && strip.iter().all(|r| r.w > 0.0) && t.deck.w >= 190.0 * scale, "{w} {h} {scale}: {strip:?}");
                 let rail: Vec<Rect> = [l.search].into_iter().chain(l.nav).chain(l.ipods.clone()).chain(l.cover).chain([l.rescan]).collect();

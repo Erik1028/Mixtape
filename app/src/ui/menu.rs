@@ -106,7 +106,7 @@ impl Ui {
 
     /// The right button.
     pub fn mouse_right(&mut self, p: (f32, f32)) {
-        if self.question.is_some() || self.dialog.is_some() || self.held != Hit::None {
+        if self.is_asking() || self.mini || self.held != Hit::None {
             return;
         }
         if self.menu.is_some() {

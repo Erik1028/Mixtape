@@ -501,7 +501,7 @@ impl Ui {
 }
 
 /// A line in as many as it takes. A word that is too long for one is cut off there.
-fn wrap(c: &mut Canvas, font: Font, text: &str, wide: f32) -> Vec<String> {
+pub(super) fn wrap(c: &mut Canvas, font: Font, text: &str, wide: f32) -> Vec<String> {
     let mut parts: Vec<String> = vec![];
     for word in text.split_whitespace() {
         if let Some(last) = parts.last_mut() {

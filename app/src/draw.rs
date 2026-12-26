@@ -326,6 +326,9 @@ pub enum Icon {
     /// A small window inside a big one.
     Mini,
     Dots,
+    /// A keyboard.
+    Keys,
+    Info,
     Search,
     Clear,
     Note,
@@ -466,6 +469,18 @@ impl Icon {
                 if let Some(small) = rounded(Rect::new(7.4, 7.2, 5.4, 4.2), 1.0) {
                     f.push_path(&small);
                 }
+            }
+            Icon::Keys => {
+                if let Some(board) = rounded(Rect::new(1.2, 3.4, 13.6, 9.2), 2.2) {
+                    l.push_path(&board);
+                }
+                [4.4, 6.8, 9.2, 11.6].into_iter().for_each(|x| f.push_circle(x, 6.6, 0.75));
+                shape(&mut l, &[(5.0, 9.8), (11.0, 9.8)], false);
+            }
+            Icon::Info => {
+                l.push_circle(8.0, 8.0, 6.4);
+                f.push_circle(8.0, 5.0, 0.95);
+                shape(&mut l, &[(8.0, 7.7), (8.0, 11.2)], false);
             }
             Icon::Search => {
                 l.push_circle(6.8, 6.8, 4.6);

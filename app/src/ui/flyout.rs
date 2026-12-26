@@ -51,13 +51,19 @@ impl Ui {
     pub(super) fn panel(&self, flyout: Flyout) -> Rect {
         let s = |v: f32| (v * self.scale).round();
         let button = self.strip().tool(Ui::button_of(flyout));
-        let (w, h) = match flyout {
-            Flyout::Sound => (404.0, 270.0),
-            Flyout::Wand => (372.0, 262.0),
-            Flyout::Queue => (304.0, self.queue_height().clamp(168.0, 560.0)),
-        };
-        let h = s(h).min(self.size.1 - s(STRIP) - s(16.0));
-        Rect::new((button.right() + s(60.0)).min(self.size.0 - s(14.0)) - s(w), s(STRIP) + s(2.0), s(w), h)
+        let (w, h) = self.panel_size(flyout);
+        // The small window becomes as high as it takes.
+        let h = if self.mini { h } else { h.min(self.size.1 - s(STRIP) - s(16.0)) };
+        Rect::new((button.right() + s(60.0)).min(self.size.0 - s(14.0)) - w, s(STRIP) + if self.mini { 0.0 } else { s(2.0) }, w, h)
+    }
+
+    pub(super) fn panel_size(&self, flyout: Flyout) -> (f32, f32) {
+        let s = |v: f32| (v * self.scale).round();
+        match flyout {
+            Flyout::Sound => (s(404.0), s(270.0)),
+            Flyout::Wand => (s(372.0), s(262.0)),
+            Flyout::Queue => (s(304.0), s(self.queue_height().clamp(168.0, if self.mini { 420.0 } else { 560.0 }))),
+        }
     }
 
     pub(super) fn equalizer(&self) -> Equalizer {
@@ -114,8 +120,8 @@ impl Ui {
     }
 
     /// What can be switched on and off, and whether it is.
-    pub(super) fn switches(&self) -> [(Hit, bool); 5] {
-        [(Hit::EqOn, self.sound.eq), (Hit::FadeOn, self.sound.fade), (Hit::EvenOn, self.sound.even), (Hit::MonoOn, self.sound.mono), (Hit::WordsOn, self.online)]
+    pub(super) fn switches(&self) -> [(Hit, bool); 6] {
+        [(Hit::Covers, self.tall), (Hit::EqOn, self.sound.eq), (Hit::FadeOn, self.sound.fade), (Hit::EvenOn, self.sound.even), (Hit::MonoOn, self.sound.mono), (Hit::WordsOn, self.online)]
     }
 
     pub(super) fn switch(&self, c: &mut Canvas, r: Rect, hit: Hit) {

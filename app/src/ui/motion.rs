@@ -29,6 +29,9 @@ pub(super) enum Thing {
     Message,
     Tip,
     Stage,
+    /// The settings: what is chosen at the left, and the page.
+    Sheet,
+    Body,
 }
 
 /// How a movement goes, from 0 to 1.
@@ -81,7 +84,9 @@ struct Seen {
     message: Option<Instant>,
     tip: bool,
     stage: bool,
-    switches: [(Hit, bool); 5],
+    /// The page of the settings.
+    prefs: Option<u8>,
+    switches: [(Hit, bool); 6],
 }
 
 pub(super) struct Motion {
@@ -112,6 +117,12 @@ impl Motion {
     /// Where it is now, or where it rests.
     pub fn at(&self, thing: Thing, rests: f32) -> f32 {
         self.all.get(&thing).map_or(rests, |g| g.at(self.clock))
+    }
+
+    /// Nothing that was there before counts any more.
+    pub fn rest(&mut self) {
+        self.all.clear();
+        self.seen = None;
     }
 
     pub fn moves(&self, thing: Thing) -> bool {
@@ -264,6 +275,7 @@ impl Ui {
             message: self.message.as_ref().map(|m| m.1),
             tip: self.is_tipped(),
             stage: self.has_stage(),
+            prefs: self.prefs,
             switches: self.switches(),
         }
     }
@@ -276,7 +288,12 @@ impl Ui {
             return;
         }
         let places = self.places();
+        let pages = was.prefs.zip(now.prefs).filter(|(a, b)| a != b).map(|(a, b)| (self.page_spot(a).y, self.page_spot(b).y));
         let m = &mut self.motion;
+        if let Some((from, to)) = pages {
+            m.go(Thing::Sheet, from, to, 160, softer);
+            m.begin(Thing::Body, 170, soft);
+        }
         if was.hover != now.hover {
             // Rows change too often under a moving mouse.
             let lights = |hit: Hit| !matches!(hit, Hit::None | Hit::Strip | Hit::Row(_) | Hit::Menu(_) | Hit::MenuEdge);

@@ -12,6 +12,7 @@ use crate::media::{Media, Wish};
 use crate::queue::{Do, Queue, Repeat};
 use crate::settings::Settings;
 use crate::text::Text;
+use crate::ui::mini::{WIDE, WIDTHS};
 use crate::ui::{Act, Dirty, Flyout, Hit, Key, Place, Progress, STRIP, Ui, View};
 use crate::{cover, once};
 use crate::cover::Loader;
@@ -33,7 +34,7 @@ use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
-use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowId};
+use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowButtons, WindowId, WindowLevel};
 
 /// From the other threads.
 enum Msg {
@@ -54,6 +55,7 @@ enum Msg {
     Changed(Result<String, String>),
     /// Chosen, or not.
     Folder(Option<PathBuf>),
+    Converter(Option<PathBuf>),
 }
 
 /// The bars move so often.
@@ -87,6 +89,11 @@ struct App {
     /// Close when that is done.
     closing: bool,
     window: Option<(Rc<Window>, Surface)>,
+    /// The small one, if that is there instead; and where it was before it had to come up for what opened under it.
+    mini: Option<(Rc<Window>, Surface)>,
+    lifted: Option<i32>,
+    /// Where the mouse was in the big one: nothing is said of it if it is still there when that comes back.
+    left_at: (f32, f32),
     dirty: Dirty,
     /// When the line under the song was painted last.
     drawn: Instant,
@@ -130,7 +137,9 @@ pub fn run(settings: Settings, lists: Lists, data: PathBuf, kept: Kept, ipods: V
 fn ui(settings: &Settings, library: &[Arc<Track>], lists: &Lists, size: (f32, f32), scale: f32) -> Ui {
     let mut ui = Ui::new(scale, size, settings.sort);
     ui.folders = settings.folders.clone();
-    ui.can_convert = copy::ffmpeg().is_some();
+    ui.converter = copy::ffmpeg(settings.ffmpeg.as_deref());
+    ui.can_convert = ui.converter.is_some();
+    ui.tall = !settings.compact.unwrap_or(false);
     ui.now.volume = settings.volume;
     ui.now.muted = settings.muted;
     ui.now.shuffle = settings.shuffle;
@@ -151,13 +160,14 @@ impl App {
         let library = library::load(&data.join("library.json"));
         let mut ui = ui(&settings, &library, &lists, (0.0, 0.0), 1.0);
         ui.now.repeat = repeat(settings.repeat);
+        ui.data.clone_from(&data);
         let random = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
         let now = Instant::now();
         let tell = proxy.clone();
         let loader = Loader::new(move |key, picture| drop(tell.send_event(Msg::Thumb(key, picture))));
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
-            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, window: None, dirty: Dirty::All, drawn: now, heard: now, loader, past: vec![], ebbs: None,
+            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, past: vec![], ebbs: None,
             mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: false,
         };
         app.set_volume();
@@ -238,9 +248,7 @@ impl App {
             media.show_song(&track, None);
         }
         self.ui.now.track = Some(track.clone());
-        if let Some((window, _)) = &self.window {
-            window.set_title(&title(Some(&track)));
-        }
+        self.name_windows(&title(Some(&track)));
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
             let cover = cover::find(&track);
@@ -454,9 +462,7 @@ impl App {
                 if let Some(media) = &self.media {
                     media.show_song(&track, self.ui.cover.as_ref());
                 }
-                if let Some((window, _)) = &self.window {
-                    window.set_title(&title(Some(&track)));
-                }
+                self.name_windows(&title(Some(&track)));
                 self.ui.now.track = Some(track);
             }
         }
@@ -538,7 +544,7 @@ impl App {
         let Some(ipod) = self.ipods.iter().find(|i| i.root == root).filter(|_| self.copying.is_none()) else { return };
         self.ui.copying = Some(Progress { to: Some(ipod.name.clone()), root: root.clone(), done: 0, of: order.songs.len(), title: String::new(), stopping: false });
         let proxy = self.proxy.clone();
-        self.copying = Some(Copying::start(root, order, copy::ffmpeg(), self.data.clone(), move |t| drop(proxy.send_event(Msg::Copy(t)))));
+        self.copying = Some(Copying::start(root, order, self.ui.converter.clone(), self.data.clone(), move |t| drop(proxy.send_event(Msg::Copy(t)))));
     }
 
     fn fetch(&mut self, root: PathBuf, folder: PathBuf, order: Order) {
@@ -611,9 +617,7 @@ impl App {
         if let Some(media) = &mut self.media {
             media.show_nothing();
         }
-        if let Some((window, _)) = &self.window {
-            window.set_title(&title(None));
-        }
+        self.name_windows(&title(None));
         self.dirty = Dirty::All;
     }
 
@@ -699,7 +703,18 @@ impl App {
                     self.find_words();
                 }
             }
-            Act::Mini => {}
+            Act::Mini => self.change_window(events),
+            Act::Look => {
+                self.settings.compact = Some(!self.ui.tall);
+                self.unsaved = true;
+            }
+            Act::Converter => self.choose_converter(),
+            Act::Data => {
+                self.save();
+                if !self.away {
+                    reveal(&self.data.join("settings.json"));
+                }
+            }
             Act::Reveal(path) => {
                 if !path.is_file() {
                     self.ui.say(format!("“{}” isn't there any more", path.display()));
@@ -787,9 +802,12 @@ impl App {
                 events.exit();
             }
             Act::DragWindow | Act::Minimize | Act::Maximize => {
-                let Some((window, _)) = &self.window else { return };
+                let Some((window, _)) = self.shown() else { return };
                 match act {
-                    Act::DragWindow => drop(window.drag_window()),
+                    Act::DragWindow => {
+                        drop(window.drag_window());
+                        self.lifted = None;
+                    }
                     Act::Minimize => window.set_minimized(true),
                     _ => window.set_maximized(!window.is_maximized()),
                 }
@@ -808,14 +826,116 @@ impl App {
         std::thread::spawn(move || drop(proxy.send_event(Msg::Folder(dialog.pick_folder()))));
     }
 
+    fn choose_converter(&mut self) {
+        let Some((window, _)) = self.window.as_ref().filter(|_| !self.choosing) else { return };
+        self.choosing = true;
+        let mut dialog = rfd::FileDialog::new().set_title("Where is ffmpeg.exe?").add_filter("ffmpeg", &["exe"]).set_parent(&**window);
+        if let Some(folder) = self.ui.converter.as_deref().and_then(Path::parent) {
+            dialog = dialog.set_directory(folder);
+        }
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || drop(proxy.send_event(Msg::Converter(dialog.pick_file()))));
+    }
+
     // ---- the window ----
 
-    fn open_window(&mut self, events: &ActiveEventLoop) {
-        let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8();
-        let icon = Icon::from_rgba(icon.to_vec(), icon.width(), icon.height()).ok();
+    fn name_windows(&self, name: &str) {
+        self.window.iter().chain(&self.mini).for_each(|(w, _)| w.set_title(name));
+    }
+
+    /// The one that is there to be seen.
+    fn shown(&self) -> Option<&(Rc<Window>, Surface)> {
+        self.mini.as_ref().or(self.window.as_ref())
+    }
+
+    /// The small one for the big one, or the other way.
+    fn change_window(&mut self, events: &ActiveEventLoop) {
+        let Some((big, _)) = &self.window else { return };
+        let big = big.clone();
+        if let Some((small, _)) = self.mini.take() {
+            self.ui.set_mini(false);
+            let size = big.inner_size();
+            self.ui.size = (size.width as f32, size.height as f32);
+            self.ui.set_scale(big.scale_factor() as f32);
+            self.paint(Dirty::All);
+            big.set_visible(true);
+            if !self.away {
+                big.focus_window();
+            }
+            drop(small);
+            self.mouse = self.left_at;
+        } else {
+            let Some(small) = self.open_mini(events, &big) else { return };
+            small.set_visible(true);
+            big.set_visible(false);
+            self.left_at = std::mem::replace(&mut self.mouse, (-1.0, -1.0));
+        }
+        self.lifted = None;
+        self.dirty = Dirty::All;
+    }
+
+    fn open_mini(&mut self, events: &ActiveEventLoop, big: &Window) -> Option<Rc<Window>> {
+        let at = big.outer_position().unwrap_or_default();
+        let (x, y, wide) = self.settings.mini.filter(|(x, y, w)| is_seen(events, *x, *y, *w)).unwrap_or((at.x + 40, at.y + 80, 0));
         let mut look = Window::default_attributes()
             .with_title(title(self.ui.now.track.as_deref()))
-            .with_window_icon(icon)
+            .with_window_icon(app_icon())
+            .with_decorations(false)
+            .with_visible(false)
+            .with_active(!self.away)
+            .with_enabled_buttons(WindowButtons::CLOSE | WindowButtons::MINIMIZE)
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_min_inner_size(LogicalSize::new(WIDTHS.0, STRIP))
+            .with_max_inner_size(LogicalSize::new(WIDTHS.1, 700.0))
+            .with_inner_size(LogicalSize::new(WIDE, STRIP))
+            .with_position(if self.away { PhysicalPosition::new(-9000, -9000) } else { PhysicalPosition::new(x, y) });
+        if wide > 0 {
+            look = look.with_inner_size(PhysicalSize::new(wide, (STRIP as f64 * big.scale_factor()).round() as u32));
+        }
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+            look = look.with_class_name(once::CLASS).with_undecorated_shadow(true).with_corner_preference(CornerPreference::Round).with_skip_taskbar(self.away);
+        }
+        let window = Rc::new(events.create_window(look).ok()?);
+        let context = softbuffer::Context::new(window.clone()).ok()?;
+        let surface = softbuffer::Surface::new(&context, window.clone()).ok()?;
+        self.ui.set_mini(true);
+        let size = window.inner_size();
+        self.ui.size = (size.width as f32, size.height as f32);
+        self.ui.set_scale(window.scale_factor() as f32);
+        self.mini = Some((window.clone(), surface));
+        self.fit_mini();
+        self.paint(Dirty::All);
+        Some(window)
+    }
+
+    /// What is open under the small window's buttons makes it higher.
+    fn fit_mini(&mut self) {
+        let Some((window, _)) = &self.mini else { return };
+        let (size, high) = (window.inner_size(), self.ui.mini_height() as u32);
+        if size.height == high || size.height == 0 {
+            return;
+        }
+        let _ = window.request_inner_size(PhysicalSize::new(size.width, high));
+        self.ui.size = (size.width as f32, high as f32);
+        self.dirty = Dirty::All;
+        let (Ok(at), Some(screen)) = (window.outer_position(), window.current_monitor()) else { return };
+        if self.ui.flyout.is_some() {
+            let over = at.y + high as i32 - screen.position().y - screen.size().height as i32;
+            if over > 0 && !self.away {
+                self.lifted.get_or_insert(at.y);
+                window.set_outer_position(PhysicalPosition::new(at.x, at.y - over));
+            }
+        } else if let Some(y) = self.lifted.take() {
+            window.set_outer_position(PhysicalPosition::new(at.x, y));
+        }
+    }
+
+    fn open_window(&mut self, events: &ActiveEventLoop) {
+        let mut look = Window::default_attributes()
+            .with_title(title(self.ui.now.track.as_deref()))
+            .with_window_icon(app_icon())
             .with_decorations(false)
             .with_visible(false)
             .with_active(!self.away)
@@ -826,15 +946,8 @@ impl App {
             use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
             look = look.with_class_name(once::CLASS).with_undecorated_shadow(true).with_corner_preference(CornerPreference::Round).with_skip_taskbar(self.away);
         }
-        if let Some((x, y, w, h)) = self.settings.window {
-            // Only where a screen still is.
-            let seen = |m: winit::monitor::MonitorHandle| {
-                let (p, s) = (m.position(), m.size());
-                x + 100 < p.x + s.width as i32 && x + w as i32 > p.x + 100 && y >= p.y - 10 && y + 60 < p.y + s.height as i32
-            };
-            if events.available_monitors().any(seen) {
-                look = look.with_position(PhysicalPosition::new(x, y)).with_inner_size(PhysicalSize::new(w, h));
-            }
+        if let Some((x, y, w, h)) = self.settings.window.filter(|(x, y, w, _)| is_seen(events, *x, *y, *w)) {
+            look = look.with_position(PhysicalPosition::new(x, y)).with_inner_size(PhysicalSize::new(w, h));
         }
         if self.away {
             look = look.with_position(PhysicalPosition::new(-9000, -9000));
@@ -868,7 +981,7 @@ impl App {
     }
 
     fn paint(&mut self, what: Dirty) {
-        let Some((window, surface)) = &mut self.window else { return };
+        let Some((window, surface)) = self.mini.as_mut().or(self.window.as_mut()) else { return };
         let size = window.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
         if surface.resize(w, h).is_err() {
@@ -899,10 +1012,13 @@ impl App {
     fn edge(&self) -> Option<ResizeDirection> {
         use ResizeDirection::*;
         let ((x, y), (w, h), e) = (self.mouse, self.ui.size, 6.0 * self.ui.scale);
-        if self.ui.maximized {
+        if self.ui.maximized && self.mini.is_none() || x < 0.0 || y < 0.0 {
             return None;
         }
         let (left, right, top, bottom) = (x < e, x >= w - e, y < e, y >= h - e);
+        if self.mini.is_some() {
+            return (left || right).then_some(if left { West } else { East });
+        }
         Some(match (left, right, top, bottom) {
             (true, _, true, _) => NorthWest,
             (_, true, true, _) => NorthEast,
@@ -962,11 +1078,17 @@ impl App {
     }
 
     fn resized(&mut self) {
-        let Some((window, _)) = &self.window else { return };
+        let Some((window, _)) = self.shown() else { return };
         let size = window.inner_size();
         if size.width == 0 || size.height == 0 {
             return;
         }
+        if self.mini.is_some() {
+            self.ui.size = (size.width as f32, size.height as f32);
+            self.remember_place();
+            return self.paint(Dirty::All);
+        }
+        let Some((window, _)) = &self.window else { return };
         self.ui.maximized = window.is_maximized();
         self.settings.maximized = self.ui.maximized;
         self.ui.size = (size.width as f32, size.height as f32);
@@ -977,12 +1099,31 @@ impl App {
     }
 
     fn remember_place(&mut self) {
+        if let Some((window, _)) = &self.mini {
+            if self.ui.flyout.is_none() && !self.away && let Ok(p) = window.outer_position() {
+                self.settings.mini = Some((p.x, p.y, window.inner_size().width));
+            }
+            return;
+        }
         let Some((window, _)) = &self.window else { return };
         if !window.is_maximized() && !window.is_minimized().unwrap_or(false) && let Ok(p) = window.outer_position() {
             let s = window.inner_size();
             self.settings.window = Some((p.x, p.y, s.width, s.height));
         }
     }
+}
+
+fn app_icon() -> Option<Icon> {
+    let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).ok()?.to_rgba8();
+    Icon::from_rgba(icon.to_vec(), icon.width(), icon.height()).ok()
+}
+
+/// A window there is where a screen still is.
+fn is_seen(events: &ActiveEventLoop, x: i32, y: i32, w: u32) -> bool {
+    events.available_monitors().any(|m| {
+        let (p, s) = (m.position(), m.size());
+        x + 100 < p.x + s.width as i32 && x + w as i32 > p.x + 100 && y >= p.y - 10 && y + 60 < p.y + s.height as i32
+    })
 }
 
 fn title(track: Option<&Track>) -> String {
@@ -1067,13 +1208,34 @@ impl ApplicationHandler<Msg> for App {
                     self.scan();
                 }
             }
+            Msg::Converter(file) => {
+                self.choosing = false;
+                self.dirty = Dirty::All;
+                match file {
+                    Some(file) if file.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase().contains("ffmpeg")) => {
+                        self.settings.ffmpeg = Some(file.clone());
+                        (self.ui.converter, self.ui.can_convert) = (Some(file), true);
+                        self.save();
+                    }
+                    Some(file) => self.ui.say(format!("“{}” isn't ffmpeg", Ui::folder_name(&file))),
+                    None => {}
+                }
+            }
         }
     }
 
-    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let is = |w: &Option<(Rc<Window>, Surface)>| w.as_ref().is_some_and(|w| w.0.id() == id);
+        if !self.shown().is_some_and(|w| w.0.id() == id) {
+            // The big one, out of sight: only Windows itself closes that. Or the small one, which is gone.
+            if matches!(event, WindowEvent::CloseRequested) && is(&self.window) {
+                self.act(Act::Close, events);
+            }
+            return;
+        }
         let mut acts = vec![];
         match event {
-            WindowEvent::CloseRequested => acts.push(Act::Close),
+            WindowEvent::CloseRequested => acts.push(if self.mini.is_some() { Act::Mini } else { Act::Close }),
             WindowEvent::RedrawRequested => self.paint(Dirty::All),
             WindowEvent::Resized(_) => self.resized(),
             WindowEvent::Moved(_) => self.remember_place(),
@@ -1103,7 +1265,7 @@ impl ApplicationHandler<Msg> for App {
                     None if matches!(self.ui.hover, Hit::Search | Hit::Field(_)) => CursorIcon::Text,
                     None => CursorIcon::Default,
                 };
-                if let Some((window, _)) = &self.window {
+                if let Some((window, _)) = self.shown() {
                     window.set_cursor(icon);
                 }
             }
@@ -1119,7 +1281,7 @@ impl ApplicationHandler<Msg> for App {
                     if std::mem::take(&mut self.unsaved) {
                         self.save();
                     }
-                } else if let (Some(edge), Some((window, _))) = (self.edge(), &self.window) {
+                } else if let (Some(edge), Some((window, _))) = (self.edge(), self.shown()) {
                     let _ = window.drag_resize_window(edge);
                 } else {
                     let again = |(at, (x, y)): (Instant, (f32, f32))| (self.mouse.0 - x).abs() < 5.0 && (self.mouse.1 - y).abs() < 5.0 && at.elapsed() < Duration::from_millis(500);
@@ -1173,6 +1335,7 @@ impl ApplicationHandler<Msg> for App {
 
     /// All that came is dealt with: move on, paint, and say when to look again.
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        self.fit_mini();
         let now = Instant::now();
         let mut sleeps = self.sleep(now);
         let ticked = self.look_at_player();
@@ -1185,7 +1348,7 @@ impl ApplicationHandler<Msg> for App {
             sleeps = sleeps.map(|s| s.min(Duration::from_secs(1)));
             self.dirty = Dirty::All;
         }
-        let seen = self.window.as_ref().is_some_and(|(w, _)| !w.is_minimized().unwrap_or(false));
+        let seen = self.shown().is_some_and(|(w, _)| !w.is_minimized().unwrap_or(false));
         if let Some(media) = &mut self.media
             && self.ui.now.track.is_some()
         {
@@ -1335,6 +1498,16 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
             (ui.waiting, ui.coming) = (songs.iter().skip(8).take(4).cloned().collect(), songs.iter().skip(4).take(20).cloned().collect());
             if page == "side" { ui.side = true } else { ui.flyout = Some(Flyout::Queue) }
         }
+        "settings" | "settings1" | "settings2" | "settings3" => {
+            ui.data = data.into();
+            ui.prefs = Some(page.as_bytes().get(8).map_or(0, |n| n - b'0'));
+        }
+        "mini" | "mini-wand" | "mini-queue" | "mini-sound" => {
+            ui.set_mini(true);
+            (ui.waiting, ui.coming) = (songs.iter().skip(8).take(2).cloned().collect(), songs.iter().skip(4).take(20).cloned().collect());
+            ui.flyout = [("mini-wand", Flyout::Wand), ("mini-queue", Flyout::Queue), ("mini-sound", Flyout::Sound)].into_iter().find(|f| f.0 == page).map(|f| f.1);
+            ui.size.1 = ui.mini_height();
+        }
         "sound" => (ui.flyout, ui.sound.eq, ui.sound.fade, ui.sound.bands) = (Some(Flyout::Sound), true, true, [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
         "ask" | "copying" | "albums-ask" => {
             ui.show(if page == "albums-ask" { View::Albums } else { View::Songs });
@@ -1398,6 +1571,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
         "message" => ui.say("Can't play “Something”: there is no sound in this file".into()),
         _ => (0..2).for_each(|_| ui.key(Key::Down, &mut acts)),
     }
+    let size = ui.size;
     let mut pixels = vec![0u8; (size.0 * size.1 * 4.0) as usize];
     let mut text = Text::new();
     let start = Instant::now();

@@ -125,8 +125,11 @@ pub fn size(track: &Track) -> u64 {
     if is_known(&track.path) { track.size() } else { (track.seconds * (KBPS * 1000 / 8) as f64 * 1.03) as u64 + 50_000 }
 }
 
-/// Where ffmpeg is: beside this program, on the PATH, or where winget puts it.
-pub fn ffmpeg() -> Option<PathBuf> {
+/// Where ffmpeg is: where it was said to be, beside this program, on the PATH, or where winget puts it.
+pub fn ffmpeg(chosen: Option<&Path>) -> Option<PathBuf> {
+    if let Some(file) = chosen.filter(|f| f.is_file()) {
+        return Some(file.into());
+    }
     let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf()));
     let path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
     let winget = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Microsoft/WinGet/Links"));
@@ -454,7 +457,7 @@ pub mod tests {
         assert_eq!((without.copied, without.failed.len(), without.trouble), (1, 3, None));
         let read = || Library::read(&std::fs::read(&list).unwrap()).unwrap();
         assert_eq!(read().tracks.len(), 1);
-        if let Some(ffmpeg) = ffmpeg() {
+        if let Some(ffmpeg) = ffmpeg(None) {
             let with = go(&songs, Some(&ffmpeg), false);
             assert_eq!((with.copied, with.failed.len()), (2, 2), "{:?}", with.failed);
             let now = read();

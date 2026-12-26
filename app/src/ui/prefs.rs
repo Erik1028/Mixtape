@@ -1,0 +1,269 @@
+//! The settings: a few pages over the window. What is changed there counts at once.
+
+use super::*;
+use crate::draw::Icon::{Info, Keys};
+
+pub(super) const PAGES: [(&str, Icon); 4] = [("Music", Icon::Note), ("iPod", Icon::Ipod), ("Keys", Keys), ("About", Info)];
+
+const KEYS: [(&str, &str); 14] = [
+    ("Space", "Play or pause"),
+    ("← →", "5 seconds back or on"),
+    ("Ctrl + ← →", "The song before, the next one"),
+    ("↑ ↓", "Choose in the list"),
+    ("Enter", "Play it, or open it"),
+    ("Esc", "Back, or close what is open"),
+    ("Letters", "Search"),
+    ("Ctrl + F", "Search, too"),
+    ("F2", "Edit info, or rename"),
+    ("Delete", "Out of the playlist, or off the iPod"),
+    ("Shift + F10", "The menu of the right button"),
+    ("Double click", "On the top: the whole screen"),
+    ("The wheel", "On the loudspeaker: louder"),
+    ("Media keys", "Work everywhere"),
+];
+
+/// One thing that can be set, or be read there.
+struct Pref {
+    name: String,
+    note: String,
+    warns: bool,
+    does: Does,
+}
+
+#[derive(Clone, Copy)]
+enum Does {
+    Nothing,
+    Button(Hit, &'static str),
+    Switch(Hit),
+}
+
+type Button = (Hit, Rect);
+
+struct Sheet {
+    all: Rect,
+    close: Rect,
+    pages: [Rect; 4],
+    /// Right of the pages' names, under the title.
+    body: Rect,
+}
+
+fn pref(name: impl Into<String>, note: impl Into<String>, does: Does) -> Pref {
+    Pref { name: name.into(), note: note.into(), warns: false, does }
+}
+
+impl Ui {
+    fn sheet(&self) -> Sheet {
+        let s = |v: f32| (v * self.scale).round();
+        let (w, h) = (s(780.0).min(self.size.0 - s(40.0)), s(440.0).min(self.size.1 - s(24.0)));
+        let all = Rect::new(((self.size.0 - w) / 2.0).round(), ((self.size.1 - h) / 2.0).round(), w, h);
+        let pages = std::array::from_fn(|i| Rect::new(all.x + s(12.0), all.y + s(58.0) + i as f32 * s(36.0), s(168.0), s(32.0)));
+        let left = all.x + s(192.0) + s(24.0);
+        let body = Rect::new(left, all.y + s(58.0), all.right() - s(24.0) - left, all.h - s(70.0));
+        Sheet { all, close: Rect::new(all.right() - s(46.0), all.y + s(12.0), s(34.0), s(34.0)), pages, body }
+    }
+
+    fn prefs_on(&self, page: u8) -> Vec<Pref> {
+        match page {
+            0 => {
+                let folder = self.folders.first();
+                let [songs, albums, artists] = self.here.counts;
+                let read = match self.scanning {
+                    Some((n, of)) if of > 0 => format!("Reading, {n} of {of}…"),
+                    Some(_) => "Reading…".into(),
+                    None => format!("{}, {}, {}", count(songs, "song"), count(albums, "album"), count(artists, "artist")),
+                };
+                let path = folder.map_or("None yet. Everything in it is shown, folders in it too.".into(), |f| f.display().to_string());
+                vec![
+                    pref("Music folder", path, Does::Button(Hit::Folder, if folder.is_some() { "Change…" } else { "Choose…" })),
+                    pref("Songs", read, if folder.is_some() { Does::Button(Hit::Rescan, "Read again") } else { Does::Nothing }),
+                    pref("Covers in the lists", "Off: lower rows, so more of them fit into the window.", Does::Switch(Hit::Covers)),
+                    pref("Lyrics from the internet", "For songs that have none of their own. The artist, the title and the length go to lrclib.net, nothing else.", Does::Switch(Hit::WordsOn)),
+                ]
+            }
+            1 => {
+                let ipod = |(i, _): &(Arc<Ipod>, Shelf)| {
+                    let what = format!("{}  ·  {}", about(i), count(i.songs.len().max(i.files.len()), "song"));
+                    let why = i.trouble.as_ref().or(i.refuses.as_ref());
+                    Pref { warns: why.is_some(), ..pref(i.name.clone(), why.cloned().unwrap_or(what), Does::Nothing) }
+                };
+                let mut all: Vec<_> = self.ipods.iter().take(4).map(ipod).collect();
+                if all.is_empty() {
+                    all.push(pref("No iPod is connected", "When one is, it is at the left, under the library.", Does::Nothing));
+                }
+                let (note, button) = match &self.converter {
+                    Some(file) => (file.display().to_string(), "Change…"),
+                    None => ("Not found. Without it, songs that an iPod can't play, like FLAC, can't be copied to it.".into(), "Choose…"),
+                };
+                all.push(Pref { warns: self.converter.is_none(), ..pref("Converter (ffmpeg)", note, Does::Button(Hit::Converter, button)) });
+                all
+            }
+            3 => vec![
+                pref("Settings and playlists", self.data.display().to_string(), Does::Button(Hit::Data, "Show")),
+                pref("Lyrics", "Those from the internet come from lrclib.net, which everybody can add to.", Does::Nothing),
+            ],
+            _ => vec![],
+        }
+    }
+
+    /// Where the things of a page are, and their buttons.
+    fn pref_places(&self, page: u8, body: Rect) -> Vec<(Pref, Rect, Option<Button>)> {
+        let s = |v: f32| (v * self.scale).round();
+        // Over them is who made this.
+        let top = body.y + if page == 3 { s(96.0) } else { 0.0 };
+        let place = |(i, p): (usize, Pref)| {
+            let r = Rect::new(body.x, top + i as f32 * s(68.0), body.w, s(68.0));
+            let button = match p.does {
+                Does::Nothing => None,
+                Does::Button(hit, _) => Some((hit, Rect::new(r.right() - s(104.0), r.y + s(17.0), s(104.0), s(32.0)))),
+                Does::Switch(hit) => Some((hit, Rect::new(r.right() - s(42.0), r.y + s(22.0), s(42.0), s(23.0)))),
+            };
+            (p, r, button)
+        };
+        self.prefs_on(page).into_iter().enumerate().map(place).filter(|(_, r, _)| r.bottom() <= body.bottom() + 1.0).collect()
+    }
+
+    pub(super) fn open_prefs(&mut self) {
+        self.flyout = None;
+        self.typing = false;
+        self.prefs = Some(0);
+    }
+
+    /// None if the mouse is beside it.
+    pub(super) fn prefs_hit(&self, page: u8, p: (f32, f32)) -> Option<Hit> {
+        let at = self.sheet();
+        let near = |r: &Rect| r.inset(-8.0 * self.scale, -6.0 * self.scale).has(p);
+        at.all.has(p).then(|| {
+            if at.close.has(p) {
+                return Hit::PrefsClose;
+            }
+            let other = at.pages.iter().position(|r| r.has(p)).map(|i| Hit::PrefsPage(i as u8));
+            other.or_else(|| self.pref_places(page, at.body).into_iter().find_map(|(.., b)| b.filter(|(_, r)| near(r)).map(|b| b.0))).unwrap_or(Hit::Prefs)
+        })
+    }
+
+    pub(super) fn click_prefs(&mut self, hit: Hit, acts: &mut Vec<Act>) {
+        match hit {
+            Hit::PrefsPage(i) => self.prefs = Some(i),
+            Hit::Folder => acts.push(Act::Folder),
+            Hit::Rescan if self.scanning.is_none() => acts.push(Act::Rescan),
+            Hit::Converter => acts.push(Act::Converter),
+            Hit::Data => acts.push(Act::Data),
+            Hit::Covers => {
+                let first = self.scroll / self.row_height();
+                self.tall = !self.tall;
+                self.scroll = (first * self.row_height()).min(self.most_scroll());
+                self.target = self.scroll;
+                acts.push(Act::Look);
+            }
+            Hit::WordsOn => {
+                self.online = !self.online;
+                acts.push(Act::Online);
+            }
+            Hit::PrefsClose | Hit::None => self.prefs = None,
+            _ => {}
+        }
+    }
+
+    pub(super) fn prefs_key(&mut self, page: u8, key: Key, acts: &mut Vec<Act>) {
+        let n = PAGES.len() as u8;
+        match key {
+            Key::Escape | Key::Backspace => self.prefs = None,
+            Key::Down => self.prefs = Some((page + 1).min(n - 1)),
+            Key::Up => self.prefs = Some(page.saturating_sub(1)),
+            Key::Tab => self.prefs = Some(if self.shift { page + n - 1 } else { page + 1 } % n),
+            Key::Space => self.play_or_pause(acts),
+            _ => {}
+        }
+    }
+
+    /// Where the name of a page is.
+    pub(super) fn page_spot(&self, page: u8) -> Rect {
+        self.sheet().pages[page as usize]
+    }
+
+    pub(super) fn paint_prefs(&mut self, c: &mut Canvas) {
+        let Some(page) = self.prefs else { return };
+        let (s, at) = (self.scale, self.sheet());
+        let k = self.motion.at(Thing::Dialog, 1.0);
+        c.fill(c.whole(), rgb(5, 8, 16).alpha(0.55 * k));
+        c.veiled(at.all.inset(-13.0 * s, -13.0 * s), k, 10.0 * (1.0 - k) * s, |c| {
+            self.paint_shadow(c, at.all, 12.0);
+            c.round(at.all, 12.0 * s, CARD);
+            // The pages' names stand on something darker.
+            let wide = at.pages[0].right() + 12.0 * s - at.all.x;
+            c.round(Rect::new(at.all.x, at.all.y, wide, at.all.h), 12.0 * s, RAIL);
+            c.fill(Rect::new(at.all.x + wide - 12.0 * s, at.all.y, 12.0 * s, at.all.h), RAIL);
+            c.outline(at.all, 12.0 * s, rgb(52, 62, 94));
+            c.text(self.font(18.0, Weight::Semibold), "Settings", Rect::new(at.pages[0].x + 10.0 * s, at.all.y + 14.0 * s, 150.0 * s, 30.0 * s), TEXT, Align::Left);
+            let r = at.pages[page as usize];
+            let y = self.motion.at(Thing::Sheet, r.y);
+            c.round(Rect::new(r.x, y, r.w, r.h), 7.0 * s, ACCENT.alpha(0.22));
+            c.round(Rect::new(r.x, y + 7.0 * s, 3.0 * s, r.h - 14.0 * s), 1.5 * s, BRIGHT);
+            for (i, ((name, icon), r)) in PAGES.into_iter().zip(at.pages).enumerate() {
+                let (is, warm) = (i as u8 == page, self.warm(Hit::PrefsPage(i as u8)));
+                if !is && warm > 0.0 {
+                    c.round(r, 7.0 * s, HOVER.alpha(warm));
+                }
+                c.icon(icon, Rect::new(r.x + 10.0 * s, r.y, 20.0 * s, r.h), 15.0 * s, if is { BRIGHT } else { SUBTLE });
+                c.text(self.font(14.0, Weight::Regular), name, Rect::new(r.x + 40.0 * s, r.y, r.w - 44.0 * s, r.h), if is { TEXT } else { mix(SUBTLE, TEXT, warm) }, Align::Left);
+            }
+            let warm = self.warm(Hit::PrefsClose);
+            c.round(at.close, 7.0 * s, HOVER.alpha(warm));
+            c.icon(Icon::Close, at.close, 14.0 * s, mix(SUBTLE, TEXT, warm));
+            c.text(self.font(18.0, Weight::Semibold), PAGES[page as usize].0, Rect::new(at.body.x, at.all.y + 14.0 * s, 300.0 * s, 30.0 * s), TEXT, Align::Left);
+            let k = self.motion.at(Thing::Body, 1.0);
+            c.veiled(at.body.inset(-4.0 * s, 0.0), k, 8.0 * (1.0 - k) * s, |c| self.paint_page(c, page, at.body));
+        });
+    }
+
+    fn paint_page(&self, c: &mut Canvas, page: u8, body: Rect) {
+        let s = self.scale;
+        let (name, small) = (self.font(14.5, Weight::Semibold), self.font(13.0, Weight::Regular));
+        if page == 2 {
+            for (i, (key, does)) in KEYS.into_iter().enumerate() {
+                let (wide, high) = ((body.w / 2.0).round(), (body.h / 7.0).min(48.0 * s).floor());
+                let r = Rect::new(body.x + (i / 7) as f32 * wide, body.y + (i % 7) as f32 * high, wide - 12.0 * s, high);
+                c.text(name, key, Rect::new(r.x, r.y + r.h / 2.0 - 19.0 * s, r.w, 19.0 * s), TEXT, Align::Left);
+                c.text(small, does, Rect::new(r.x, r.y + r.h / 2.0, r.w, 18.0 * s), SUBTLE, Align::Left);
+            }
+            return;
+        }
+        if page == 3 {
+            if let Some(logo) = picture(&self.logo, (64.0 * s).round() as u32, 0.0) {
+                c.image(&logo, body.x, (body.y + 8.0 * s).round(), 1.0);
+            }
+            let x = body.x + 82.0 * s;
+            c.text(self.font(22.0, Weight::Semibold), "Mixtape", Rect::new(x, body.y + 10.0 * s, body.right() - x, 32.0 * s), TEXT, Align::Left);
+            c.text(small, concat!("Version ", env!("CARGO_PKG_VERSION"), ", written in Rust"), Rect::new(x, body.y + 42.0 * s, body.right() - x, 22.0 * s), SUBTLE, Align::Left);
+        }
+        for (i, (p, r, button)) in self.pref_places(page, body).into_iter().enumerate() {
+            if i > 0 || page == 3 {
+                c.fill(Rect::new(r.x, r.y, r.w, 1.0), LINE);
+            }
+            let wide = button.map_or(r.right(), |b| b.1.x - 20.0 * s) - r.x;
+            let mut lines = stage::wrap(c, small, &p.note, wide);
+            // Of a long path its end says more.
+            if let [path] = &mut lines[..] && path.contains(['\\', '/']) && c.text.width(small, path) as f32 > wide {
+                let from = path.char_indices().map(|(i, _)| i).find(|i| c.text.width(small, &format!("…{}", &path[*i..])) as f32 <= wide);
+                *path = format!("…{}", &path[from.unwrap_or(0)..]);
+            }
+            if lines.len() > 2 {
+                let rest = lines.split_off(1).join(" ");
+                lines.push(rest);
+            }
+            let top = r.y + (r.h - 20.0 * s - lines.len() as f32 * 17.0 * s) / 2.0;
+            c.text(name, &p.name, Rect::new(r.x, top, wide, 20.0 * s), TEXT, Align::Left);
+            for (i, line) in lines.iter().enumerate() {
+                c.text(small, line, Rect::new(r.x, top + 20.0 * s + i as f32 * 17.0 * s, wide, 17.0 * s), if p.warns { WARN } else { SUBTLE }, Align::Left);
+            }
+            match (p.does, button) {
+                (Does::Button(hit, text), Some((_, r))) => self.button(c, r, None, text, hit, false, hit == Hit::Rescan && self.scanning.is_some()),
+                (Does::Switch(hit), Some((_, r))) => self.switch(c, r, hit),
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

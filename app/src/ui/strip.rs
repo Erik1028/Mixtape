@@ -51,13 +51,26 @@ pub(super) struct Strip {
     pub deck: Rect,
     pub art: Rect,
     pub seek: Rect,
-    /// Lyrics, queue, wand, equalizer, loudspeaker, settings, small window.
-    pub tools: [(Hit, Rect); 7],
+    /// Lyrics, queue, wand, equalizer, loudspeaker, settings, small window; or as many of them as there are.
+    pub tools: Vec<(Hit, Rect)>,
     pub volume: Option<Rect>,
-    pub window: [(Hit, Rect); 3],
+    pub window: Vec<(Hit, Rect)>,
+}
+
+/// The five buttons for the music, by how big they are.
+pub(super) fn transport(mut place: impl FnMut(f32) -> Rect) -> [(Hit, Rect); 5] {
+    [(Hit::Shuffle, 32.0), (Hit::Previous, 34.0), (Hit::Play, 40.0), (Hit::Next, 34.0), (Hit::Repeat, 32.0)].map(|(hit, d)| (hit, place(d)))
 }
 
 impl Strip {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(ui: &Ui, all: Rect, logo: Rect, word: bool, buttons: [(Hit, Rect); 5], deck: Rect, tools: Vec<(Hit, Rect)>, volume: Option<Rect>, window: Vec<(Hit, Rect)>) -> Strip {
+        let s = |v: f32| (v * ui.scale).round();
+        let art = Rect::new(deck.x + s(6.0), deck.y + s(6.0), s(44.0), s(44.0));
+        let seek = Rect::new(deck.x + s(62.0), deck.bottom() - s(15.0), deck.w - s(76.0), s(14.0));
+        Strip { all, logo, word, buttons, deck, art, seek, tools, volume, window }
+    }
+
     pub fn tool(&self, hit: Hit) -> Rect {
         self.tools.iter().find(|t| t.0 == hit).map(|t| t.1).unwrap_or_default()
     }
@@ -65,12 +78,15 @@ impl Strip {
 
 impl Ui {
     pub(super) fn strip(&self) -> Strip {
+        if self.mini {
+            return self.mini_strip();
+        }
         let s = |v: f32| (v * self.scale).round();
         let all = Rect::new(0.0, 0.0, self.size.0, s(STRIP));
         let middle = all.h / 2.0;
         let square = |x: f32, d: f32| Rect::new(x, (middle - s(d) / 2.0).round(), s(d), s(d));
         let close = all.w - s(14.0) - s(38.0);
-        let window = [(Hit::Minimize, 2.0), (Hit::Maximize, 1.0), (Hit::Close, 0.0)].map(|(hit, n)| (hit, Rect::new(close - n * s(38.0), middle - s(17.0), s(38.0), s(34.0))));
+        let window = [(Hit::Minimize, 2.0), (Hit::Maximize, 1.0), (Hit::Close, 0.0)].map(|(hit, n)| (hit, Rect::new(close - n * s(38.0), middle - s(17.0), s(38.0), s(34.0)))).to_vec();
         // The song needs its room most; then the volume, then the name.
         let (word, volume) = match () {
             () if all.w >= s(1060.0) => (true, true),
@@ -79,10 +95,10 @@ impl Ui {
         };
         let logo = Rect::new(s(24.0), 0.0, s(if word { 116.0 } else { 22.0 }), all.h);
         let mut x = logo.right() + s(12.0);
-        let buttons = [(Hit::Shuffle, 32.0), (Hit::Previous, 34.0), (Hit::Play, 40.0), (Hit::Next, 34.0), (Hit::Repeat, 32.0)].map(|(hit, d)| {
+        let buttons = transport(|d| {
             let r = square(x, d);
             x += r.w + s(3.0);
-            (hit, r)
+            r
         });
         let mut right = window[0].1.x - s(4.0);
         let mut slider = None;
@@ -98,14 +114,12 @@ impl Ui {
             let r = square(right, 32.0);
             right -= s(1.0);
             (hit, r)
-        });
+        }).to_vec();
         tools.reverse();
         let (left, right) = (x + s(13.0), right - s(13.0));
         let wide = (right - left).min(s(620.0));
         let deck = Rect::new(((left + right - wide) / 2.0).round(), s(11.0), wide, all.h - s(22.0));
-        let art = Rect::new(deck.x + s(6.0), deck.y + s(6.0), s(44.0), s(44.0));
-        let seek = Rect::new(deck.x + s(62.0), deck.bottom() - s(15.0), deck.w - s(76.0), s(14.0));
-        Strip { all, logo, word, buttons, deck, art, seek, tools, volume: slider, window }
+        Strip::new(self, all, logo, word, buttons, deck, tools, slider, window)
     }
 
     pub(super) fn strip_hit(&self, p: (f32, f32)) -> Hit {
@@ -123,7 +137,8 @@ impl Ui {
 
     /// What a button is for, if its picture alone doesn't say it.
     pub(super) fn tip_text(&self) -> Option<&'static str> {
-        if self.held != Hit::None || self.menu.is_some() {
+        // In the small window there is no room for it.
+        if self.held != Hit::None || self.menu.is_some() || self.mini {
             return None;
         }
         Some(match self.hover {
@@ -193,7 +208,7 @@ impl Ui {
         if self.logo_picture.is_none() {
             self.logo_picture = picture(&self.logo, (20.0 * s).round() as u32, 0.0);
         }
-        if let Some(logo) = &self.logo_picture {
+        if let Some(logo) = self.logo_picture.as_ref().filter(|_| !self.mini) {
             c.image(logo, l.logo.x, (l.all.h - logo.height() as f32) / 2.0, 1.0);
         }
         if l.word {
@@ -222,7 +237,7 @@ impl Ui {
                 Hit::Wand => (Icon::Wand, 16.0, lit(self.sound.fade || self.sound.even || self.sound.mono || self.sleeps.is_some()), self.flyout == Some(Flyout::Wand)),
                 Hit::Sound => (Icon::Sound, 16.0, lit(self.sound.eq), self.flyout == Some(Flyout::Sound)),
                 Hit::Mute => (if quiet { Icon::Muted } else { Icon::Speaker }, 17.0, if quiet { FAINT } else { SUBTLE }, false),
-                Hit::Settings => (Icon::Gear, 16.0, SUBTLE, false),
+                Hit::Settings => (Icon::Gear, 16.0, SUBTLE, self.prefs.is_some()),
                 _ => (Icon::Mini, 16.0, SUBTLE, false),
             };
             self.tool(c, hit, r, look);
@@ -233,7 +248,7 @@ impl Ui {
         for (hit, r) in l.window {
             let warm = self.warm(hit);
             if warm > 0.0 {
-                c.round(r, 7.0 * s, if hit == Hit::Close { rgb(196, 43, 48) } else { HOVER }.alpha(warm));
+                c.round(r, 7.0 * s, if hit == Hit::Close && !self.mini { rgb(196, 43, 48) } else { HOVER }.alpha(warm));
             }
             let icon = match hit {
                 Hit::Minimize => Icon::Minimize,
