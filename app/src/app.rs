@@ -147,6 +147,7 @@ fn ui(settings: &Settings, library: &[Arc<Track>], lists: &Lists, size: (f32, f3
     ui.converter = copy::ffmpeg(settings.ffmpeg.as_deref());
     ui.can_convert = ui.converter.is_some();
     ui.tall = !settings.compact.unwrap_or(false);
+    ui.cards = settings.cards;
     ui.now.volume = settings.volume;
     ui.now.muted = settings.muted;
     ui.now.shuffle = settings.shuffle;
@@ -721,7 +722,7 @@ impl App {
             }
             Act::Mini => self.change_window(events),
             Act::Look => {
-                self.settings.compact = Some(!self.ui.tall);
+                (self.settings.compact, self.settings.cards) = (Some(!self.ui.tall), self.ui.cards);
                 self.keep();
             }
             Act::Converter => self.choose_converter(),
@@ -1309,7 +1310,12 @@ impl ApplicationHandler<Msg> for App {
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 self.dirty = Dirty::All;
                 if state == ElementState::Released {
+                    let page = self.ui.page();
                     self.ui.mouse_up(self.mouse, &mut acts);
+                    // The other half of a double click isn't meant for the page that has opened there.
+                    if page != self.ui.page() {
+                        self.asked = (Instant::now(), self.mouse);
+                    }
                     if self.unsaved.is_some() {
                         self.save();
                     }

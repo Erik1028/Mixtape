@@ -33,7 +33,7 @@ pub(super) fn in_our_color(mut logo: RgbaImage) -> RgbaImage {
 }
 
 /// In degrees.
-fn hue(r: u8, g: u8, b: u8) -> f32 {
+pub(super) fn hue(r: u8, g: u8, b: u8) -> f32 {
     let (r, g, b) = (r as f32, g as f32, b as f32);
     let (most, least) = (r.max(g).max(b), r.min(g).min(b));
     let d = (most - least).max(0.001);
@@ -156,6 +156,7 @@ impl Ui {
             Hit::Settings => "Settings",
             Hit::Mini => "Mini player",
             Hit::Eject => "Eject",
+            Hit::Look => if self.cards { "As a list" } else { "As covers" },
             Hit::Shift(0) => "The words come sooner",
             Hit::Shift(1) => "As they were",
             Hit::Shift(_) => "The words come later",
@@ -173,6 +174,7 @@ impl Ui {
             Hit::Shift(_) | Hit::StageMore => self.stage_spot(self.hover),
             Hit::Eject => l.third.map(|t| t.1).unwrap_or_default(),
             Hit::ToHere => l.to_here.unwrap_or_default(),
+            Hit::Look => l.look.unwrap_or_default(),
             hit => strip.buttons.iter().chain(&strip.tools).find(|b| b.0 == hit).map(|b| b.1).unwrap_or_default(),
         };
         let font = self.font(12.5, Weight::Regular);

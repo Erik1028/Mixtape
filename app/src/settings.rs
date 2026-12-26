@@ -27,6 +27,8 @@ pub struct Settings {
     pub side: bool,
     /// Low rows without covers. None until it is taken over from the other Mixtape.
     pub compact: Option<bool>,
+    /// Albums and artists are cards with covers.
+    pub cards: bool,
     /// The program that converts songs, if it had to be chosen.
     pub ffmpeg: Option<PathBuf>,
     /// The same of the small window, but only its width.
@@ -60,7 +62,7 @@ impl Default for Sound {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None, sound: None, side: false, compact: None, ffmpeg: None, mini: None, online: None, shifts: BTreeMap::new() }
+        Settings { folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None, sound: None, side: false, compact: None, cards: true, ffmpeg: None, mini: None, online: None, shifts: BTreeMap::new() }
     }
 }
 

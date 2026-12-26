@@ -20,6 +20,7 @@ use tiny_skia::Pixmap;
 mod dialog;
 mod field;
 mod flyout;
+mod grid;
 mod menu;
 pub mod mini;
 mod motion;
@@ -32,6 +33,7 @@ mod thumbs;
 use dialog::Dialog;
 pub use flyout::{Flyout, SLEEPS};
 use flyout::PRESETS;
+use grid::Fly;
 use menu::Menu;
 use motion::{Motion, Page, Thing, soft};
 use question::Question;
@@ -102,7 +104,8 @@ struct Shelf {
 
 impl Shelf {
     fn new(tracks: Vec<Arc<Track>>) -> Shelf {
-        let counts = [tracks.len(), groups(&tracks, true).len(), groups(&tracks, false).len()];
+        let named = |albums: bool| groups(&tracks, albums).iter().filter(|g| !g.key.is_empty()).count();
+        let counts = [tracks.len(), named(true), named(false)];
         Shelf { tracks, counts }
     }
 }
@@ -114,6 +117,8 @@ pub struct Group {
     second: String,
     songs: usize,
     seconds: f64,
+    /// Of an album, if its songs say it.
+    year: u32,
     /// One that has its picture.
     art: Option<Arc<Track>>,
 }
@@ -268,6 +273,8 @@ pub enum Hit {
     ToHere,
     Eject,
     NewList,
+    /// Covers or rows.
+    Look,
     /// The question before copying: where there is nothing, only the selected, all, none.
     Question,
     CopyOne,
@@ -357,6 +364,9 @@ struct Places {
     /// "To PC", left of "eject".
     to_here: Option<Rect>,
     new_list: Option<Rect>,
+    look: Option<Rect>,
+    /// The way back, left of the picture.
+    back: Option<Rect>,
     /// How far the copying is, under the list.
     copying: Option<Rect>,
     stop: Rect,
@@ -393,6 +403,13 @@ pub struct Ui {
     mini: bool,
     /// High rows, with covers.
     pub tall: bool,
+    /// Albums and artists are cards.
+    pub cards: bool,
+    flies: Option<Fly>,
+    /// The selected card was come to by keys: it has to be seen which one it is.
+    keyed: bool,
+    /// How far the list was scrolled that the present page was opened from.
+    came_from: f32,
     /// The lyrics are open.
     pub stage: Option<Stage>,
     /// They may be looked for on the internet.
@@ -458,6 +475,10 @@ pub struct Ui {
     message: Option<(String, Instant)>,
 }
 
+/// What the songs that name none are under.
+const NO_ALBUM: &str = "Unknown album";
+const NO_ARTIST: &str = "Unknown artist";
+
 fn album_key(t: &Track) -> String {
     format!("{}\u{1}{}", fold(&t.album), fold(&t.album_artist))
 }
@@ -475,11 +496,19 @@ fn groups(tracks: &[Arc<Track>], albums: bool) -> Vec<Group> {
     let mut all: BTreeMap<String, (Group, Vec<&str>)> = BTreeMap::new();
     for t in tracks {
         let (name, second, key) = if albums { (&t.album, &t.album_artist, album_key(t)) } else { (&t.album_artist, &t.album, fold(&t.album_artist)) };
-        if name.is_empty() {
-            continue;
-        }
-        let (g, seen) = all.entry(key.clone()).or_insert_with(|| (Group { key, name: name.clone(), second: second.clone(), songs: 0, seconds: 0.0, art: Some(t.clone()) }, vec![]));
+        // Those that name none are together, whoever sings them.
+        let key = if name.is_empty() { String::new() } else { key };
+        let new = || {
+            let (name, second) = match (name.is_empty(), albums) {
+                (false, _) => (name.clone(), second.clone()),
+                (_, true) => (NO_ALBUM.into(), String::new()),
+                _ => (NO_ARTIST.into(), String::new()),
+            };
+            Group { key: key.clone(), name, second, songs: 0, seconds: 0.0, year: 0, art: Some(t.clone()) }
+        };
+        let (g, seen) = all.entry(key.clone()).or_insert_with(|| (new(), vec![]));
         g.songs += 1;
+        g.year = if g.year == 0 && albums { t.year() } else { g.year };
         g.seconds += t.seconds;
         if !albums && !seen.contains(&second.as_str()) {
             seen.push(second);
@@ -491,7 +520,8 @@ fn groups(tracks: &[Arc<Track>], albums: bool) -> Vec<Group> {
         }
         g
     };
-    all.into_values().map(named).collect()
+    let nameless = all.remove("");
+    all.into_values().chain(nameless).map(named).collect()
 }
 
 /// 1 GB is 1000 MB, as on the iPod's box.
@@ -504,7 +534,7 @@ impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
         let logo = strip::in_our_color(image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8());
         Ui {
-            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, menu: None, shift: false, control: false, copying: None, changing: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, keyed: false, came_from: 0.0, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, menu: None, shift: false, control: false, copying: None, changing: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
             query: String::new(), typing: false, selected: None, scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo, logo_picture: None, scanning: None, folders: vec![], message: None,
         }
@@ -629,6 +659,11 @@ impl Ui {
         self.sorted(self.here.tracks.clone())
     }
 
+    /// What is shown.
+    pub fn page(&self) -> (Option<usize>, View) {
+        (self.on, self.view.clone())
+    }
+
     /// One of the lists of this computer.
     pub fn show(&mut self, view: View) {
         self.turn_to(None, view, false);
@@ -685,7 +720,7 @@ impl Ui {
             View::Files => Rows::Songs(self.sorted(self.ipod().map_or(vec![], |d| d.files.iter().filter(|t| found(&t.words)).cloned().collect()))),
             View::Playlists => {
                 let lost = |l: &List| if l.lost > 0 { format!("{} not found", l.lost) } else { String::new() };
-                let group = |l: &List| Group { key: l.key(), name: l.name.clone(), second: lost(l), songs: l.songs.len(), seconds: l.songs.iter().map(|t| t.seconds).sum(), art: l.songs.iter().find(|t| !t.gone).cloned() };
+                let group = |l: &List| Group { key: l.key(), name: l.name.clone(), second: lost(l), year: 0, songs: l.songs.len(), seconds: l.songs.iter().map(|t| t.seconds).sum(), art: l.songs.iter().find(|t| !t.gone).cloned() };
                 Rows::Groups(self.lists().iter().filter(|l| found(&fold(&l.name))).map(group).collect())
             }
             v => Rows::Groups(groups(&self.shelf().tracks, *v == View::Albums).into_iter().filter(|g| found(&fold(&format!("{} {}", g.name, g.second)))).collect()),
@@ -717,7 +752,7 @@ impl Ui {
         let songs = |keep: &dyn Fn(&Track) -> bool| self.shelf().tracks.iter().filter(|t| keep(t)).cloned().collect::<Vec<_>>();
         match view {
             View::Album(key) => {
-                let mut songs = songs(&|t| album_key(t) == *key);
+                let mut songs = songs(&|t| if key.is_empty() { t.album.is_empty() } else { album_key(t) == *key });
                 songs.sort_by_cached_key(|t| (t.place, fold(&t.title)));
                 songs
             }
@@ -779,13 +814,17 @@ impl Ui {
         let aside = (s(320.0) + m) * self.motion.at(Thing::Side, self.has_side() as u8 as f32);
         let side = (aside > 0.0).then(|| Rect::new((w - aside).round(), rail.y, s(320.0), rail.h));
         let card = Rect::new(rail.right() + m, rail.y, (w - rail.right() - 2.0 * m - aside).round(), rail.h);
-        let art = Rect::new(card.x + s(20.0), card.y + s(10.0), s(42.0), s(42.0));
+        let back = self.is_inside().then(|| Rect::new(card.x + s(14.0), card.y + s(10.0), s(30.0), s(42.0)));
+        let art = Rect::new(back.map_or(card.x + s(20.0), |b| b.right() + s(6.0)), card.y + s(10.0), s(42.0), s(42.0));
         let button = |n: f32| Rect::new(card.right() - s(20.0) - n * s(96.0) - (n - 1.0) * s(10.0), card.y + s(15.0), s(96.0), s(32.0));
         let new_list = (self.view == View::Playlists).then(|| button(1.0));
+        let look = self.can_be_grid().then(|| Rect::new(card.right() - s(20.0) - s(36.0), card.y + s(15.0), s(36.0), s(32.0)));
         let third = match self.on {
             Some(_) => Some((Hit::Eject, Rect::new(button(2.0).x - s(46.0), card.y + s(15.0), s(36.0), s(32.0)))),
-            None => (!self.ipods.is_empty() && self.rows.len() > 0).then(|| (Hit::ToIpod, button(if matches!(self.rows, Rows::Songs(_)) { 3.0 } else if new_list.is_some() { 2.0 } else { 1.0 }))),
+            None => (!self.ipods.is_empty() && self.rows.len() > 0).then(|| (Hit::ToIpod, button(if matches!(self.rows, Rows::Songs(_)) { 3.0 } else { 2.0 }))),
         };
+        // Left of the small button there is room for it.
+        let third = third.map(|(hit, r)| (hit, look.filter(|_| hit == Hit::ToIpod).map_or(r, |l| Rect::new(l.x - s(10.0) - r.w, r.y, r.w, r.h))));
         // Without its text where the window is small: how full the iPod is says more.
         let to_here = third.filter(|(hit, _)| *hit == Hit::Eject && self.rows.len() > 0).map(|(_, r)| {
             let wide = if card.w >= s(700.0) { s(96.0) } else { s(36.0) };
@@ -795,7 +834,7 @@ impl Ui {
         let line = Rect::new(card.x + s(16.0), card.y + s(62.0), card.w - s(32.0), if tabs > 0.0 { s(36.0) } else { 0.0 });
         let wide = (line.w / tabs.max(1.0)).min(s(122.0)).floor();
         let tabs = (0..tabs as usize).map(|i| Rect::new(line.x + i as f32 * wide, line.y, wide - s(4.0), s(30.0))).collect();
-        let captions = Rect::new(line.x, line.bottom(), line.w, s(34.0));
+        let captions = Rect::new(line.x, line.bottom(), line.w, if self.is_grid() { 0.0 } else { s(34.0) });
         let list = Rect::new(captions.x, captions.bottom(), captions.w, card.bottom() - s(if self.copying.is_some() { 62.0 } else { 10.0 }) - captions.bottom());
         let copying = self.copying.as_ref().map(|_| Rect::new(card.x + s(16.0), card.bottom() - s(54.0), card.w - s(32.0), s(44.0)));
         let stop = Rect::new(card.right() - s(96.0), card.bottom() - s(47.0), s(74.0), s(30.0));
@@ -807,20 +846,54 @@ impl Ui {
             x += r.w;
             r
         });
-        Places { rail, search, nav, ipods, cover, rescan, folder, card, art, tabs, play_all: button(2.0), shuffle_all: button(1.0), third, to_here, new_list, copying, stop, captions, list, columns, side }
+        Places { rail, search, nav, ipods, cover, rescan, folder, card, art, tabs, play_all: button(2.0), shuffle_all: button(1.0), third, to_here, new_list, look, back, copying, stop, captions, list, columns, side }
     }
 
     fn row_height(&self) -> f32 {
         (if self.tall { TALL } else { ROW } * self.scale).round()
     }
 
+    /// How high all of the list is.
+    fn content(&self, list: Rect) -> f32 {
+        if self.is_grid() { self.grid_height(list) } else { self.rows.len() as f32 * self.row_height() }
+    }
+
     fn most_scroll(&self) -> f32 {
-        (self.rows.len() as f32 * self.row_height() - self.places().list.h).max(0.0)
+        let list = self.places().list;
+        (self.content(list) - list.h).max(0.0)
+    }
+
+    /// Where a row or a card is now.
+    fn spot(&self, list: Rect, i: usize) -> Rect {
+        if self.is_grid() {
+            return self.card(list, i);
+        }
+        let h = self.row_height();
+        Rect::new(list.x, (list.y + i as f32 * h - self.scroll).round(), list.w, h)
+    }
+
+    fn row_at(&self, list: Rect, p: (f32, f32)) -> Option<usize> {
+        if !list.has(p) {
+            return None;
+        }
+        if self.is_grid() {
+            return self.card_at(list, p);
+        }
+        Some(((p.1 - list.y + self.scroll) / self.row_height()) as usize).filter(|i| *i < self.rows.len())
+    }
+
+    /// Those that can be seen now, or a part of them.
+    fn seen(&self, list: Rect) -> std::ops::Range<usize> {
+        let (high, across) = if self.is_grid() { let g = self.grid(list); (g.down, g.columns) } else { (self.row_height(), 1) };
+        // Above the first cards there is a little room.
+        let first = ((self.scroll / high) as usize * across).saturating_sub(if across > 1 { across } else { 0 });
+        let many = ((list.h / high) as usize + if across > 1 { 3 } else { 2 }) * across;
+        first.min(self.rows.len())..(first + many).min(self.rows.len())
     }
 
     /// The scrollbar's handle, if there is more than fits.
     fn handle(&self, list: Rect) -> Option<Rect> {
-        let all = self.rows.len() as f32 * self.row_height();
+        let all = self.content(list);
         let s = self.scale;
         let long = (list.h * list.h / all).max(36.0 * s);
         (all > list.h).then(|| Rect::new(list.right() + 3.0 * s, list.y + (list.h - long) * self.scroll / self.most_scroll(), 7.0 * s, long))
@@ -893,6 +966,9 @@ impl Ui {
         if l.new_list.is_some_and(|r| r.has(p)) {
             return Hit::NewList;
         }
+        if l.look.is_some_and(|r| r.has(p)) {
+            return Hit::Look;
+        }
         if l.copying.is_some_and(|r| r.has(p)) {
             return if l.stop.has(p) { Hit::StopCopying } else { Hit::None };
         }
@@ -903,7 +979,7 @@ impl Ui {
         if l.shuffle_all.has(p) && songs {
             return Hit::ShuffleAll;
         }
-        if l.art.has(p) && self.is_inside() {
+        if l.back.is_some_and(|b| b.has(p) || l.art.has(p)) {
             return Hit::Back;
         }
         if l.captions.has(p) && self.is_sorted() && songs {
@@ -912,8 +988,7 @@ impl Ui {
         if self.handle(l.list).is_some() && p.0 >= l.list.right() - 2.0 * s && p.1 >= l.list.y {
             return Hit::Scrollbar;
         }
-        let row = ((p.1 - l.list.y + self.scroll) / self.row_height()) as usize;
-        if l.list.has(p) && row < self.rows.len() { Hit::Row(row) } else { Hit::None }
+        self.row_at(l.list, p).map_or(Hit::None, Hit::Row)
     }
 
     /// In an album, an artist or a playlist: there is a way back.
@@ -939,7 +1014,11 @@ impl Ui {
     }
 
     pub fn mouse_left(&mut self) -> bool {
-        self.held == Hit::None && std::mem::take(&mut self.hover) != Hit::None
+        if self.held != Hit::None {
+            return false;
+        }
+        self.mouse = (-1.0, -1.0);
+        std::mem::take(&mut self.hover) != Hit::None
     }
 
     fn dragged(&mut self, p: (f32, f32), acts: &mut Vec<Act>) -> bool {
@@ -995,6 +1074,7 @@ impl Ui {
         self.hover = hit;
         self.pressed = if matches!(hit, Hit::Strip | Hit::Row(_)) { Hit::None } else { hit };
         self.tip = (hit, None);
+        self.keyed = false;
         if self.dialog.is_some() && (!Ui::is_on_strip(hit) || Ui::opens(hit)) {
             return self.click_dialog(p, double, acts);
         }
@@ -1081,6 +1161,11 @@ impl Ui {
                     self.dragged(p, acts);
                 }
             }
+            // It opens when the button is let go on it.
+            Hit::Row(i) if self.is_grid() => {
+                self.selected = Some(i);
+                self.held = hit;
+            }
             Hit::Row(i) => {
                 self.selected = Some(i);
                 if double {
@@ -1109,6 +1194,7 @@ impl Ui {
             Hit::ToIpod => self.ask(),
             Hit::ToHere => self.ask_home(),
             Hit::NewList => self.ask_new_list(self.place(), vec![]),
+            Hit::Look => self.change_look(acts),
             Hit::Eject => {
                 if let Some(root) = self.ipod().map(|i| i.root.clone()) {
                     self.eject(root, acts);
@@ -1196,6 +1282,10 @@ impl Ui {
                 Hit::Maximize => acts.push(Act::Maximize),
                 // The big one comes back; the music goes on.
                 Hit::Close => acts.push(if self.mini { Act::Mini } else { Act::Close }),
+                Hit::Row(i) if self.is_grid() => {
+                    self.open(i, acts);
+                    self.hover = self.hit(p);
+                }
                 _ => {}
             }
         }
@@ -1220,7 +1310,8 @@ impl Ui {
         } else if self.has_stage() {
             self.scroll_words(steps);
         } else {
-            self.target = (self.target - steps * 3.0 * self.row_height()).clamp(0.0, self.most_scroll());
+            let step = if self.is_grid() { (self.places().list.h / 6.0).max(40.0 * self.scale) } else { 3.0 * self.row_height() };
+            self.target = (self.target - steps * step).clamp(0.0, self.most_scroll());
         }
     }
 
@@ -1246,7 +1337,13 @@ impl Ui {
         if self.mini {
             return self.mini_key(key, acts);
         }
-        let page = (self.places().list.h / self.row_height()) as isize - 1;
+        let list = self.places().list;
+        let page = if self.is_grid() {
+            let g = self.grid(list);
+            ((list.h / g.down) as isize).max(1) * g.columns as isize
+        } else {
+            (list.h / self.row_height()) as isize - 1
+        };
         if self.menu.is_some() {
             return self.menu_key(key, acts);
         }
@@ -1267,6 +1364,7 @@ impl Ui {
         match key {
             Key::Escape if self.flyout.is_some() => self.flyout = None,
             _ if self.has_stage() => self.stage_key(key, acts),
+            Key::Up | Key::Down | Key::Left | Key::Right if self.is_grid() && self.rows.len() > 0 => self.walk_cards(key),
             Key::Up => self.select(-1),
             Key::Down => self.select(1),
             Key::PageUp => self.select(-page),
@@ -1309,14 +1407,17 @@ impl Ui {
         }
         let i = self.selected.map_or(if by > last { last } else { 0 }, |i| (i as isize + by).clamp(0, last)) as usize;
         self.selected = Some(i);
+        self.keyed = true;
         self.bring_up(i);
     }
 
-    /// Scroll as little as it takes to see a row.
+    /// Scroll as little as it takes to see a row, or a card and a little around it.
     fn bring_up(&mut self, i: usize) {
-        let (h, room) = (self.row_height(), self.places().list.h);
-        let top = i as f32 * h;
-        self.target = self.target.clamp((top + h - room).max(0.0), top.max(0.0)).min(self.most_scroll());
+        let list = self.places().list;
+        let near = if self.is_grid() { (14.0 * self.scale).round() } else { 0.0 };
+        let r = self.spot(list, i).inset(0.0, -near);
+        let top = r.y - list.y + self.scroll;
+        self.target = self.target.max(top + r.h - list.h).min(top).clamp(0.0, self.most_scroll());
     }
 
     /// The songs in the list that can be played: an iPod's database may list some whose files are gone.
@@ -1349,6 +1450,9 @@ impl Ui {
             Rows::Songs(_) => self.play(i, acts),
             Rows::Groups(groups) => {
                 let Some(key) = groups.get(i).map(|g| g.key.clone()) else { return };
+                self.let_fly(i);
+                // What a search had left is another list when it is gone.
+                self.came_from = if self.query.is_empty() { self.scroll } else { 0.0 };
                 self.query.clear();
                 self.typing = false;
                 self.turn(self.inside(&key));
@@ -1363,9 +1467,11 @@ impl Ui {
             View::Playlist(key) => (View::Playlists, key.clone()),
             _ => return,
         };
+        let before = std::mem::take(&mut self.came_from);
         self.turn_to(self.on, view, true);
         if let Rows::Groups(groups) = &self.rows && let Some(i) = groups.iter().position(|g| g.key == key) {
             self.selected = Some(i);
+            (self.scroll, self.target) = (before, before);
             self.bring_up(i);
             self.scroll = self.target;
         }
@@ -1389,6 +1495,7 @@ impl Ui {
             self.paint_list(c, &l);
             self.paint_head(c, &l);
             self.paint_leaving(c, &l);
+            self.paint_fly(c, &l);
         }
         self.paint_stage(c);
         self.paint_rail(c, &l);
@@ -1441,11 +1548,26 @@ impl Ui {
         c.round(l.card, 10.0 * s, CARD);
         let all = c.clip;
         c.clip = l.list;
-        let h = self.row_height();
+        if self.is_grid() {
+            // The one under the mouse may reach over the edge.
+            c.clip = Rect::new(l.card.x, l.list.y, l.card.w, l.list.h);
+            self.paint_cards(c, l);
+        } else {
+            self.paint_rows(c, l);
+        }
+        c.clip = all;
+        self.paint_empty(c, l);
+        if let Some(handle) = self.handle(l.list) {
+            let on = self.held == Hit::Scrollbar || self.hover == Hit::Scrollbar;
+            c.round(handle, 3.5 * s, if on { FAINT } else { rgb(58, 66, 92) });
+        }
+    }
+
+    fn paint_rows(&self, c: &mut Canvas, l: &Places) {
+        let (s, h) = (self.scale, self.row_height());
         let (bold, plain) = (self.font(14.0, Weight::Semibold), self.font(14.0, Weight::Regular));
-        let first = (self.scroll / h) as usize;
-        for i in first..self.rows.len().min(first + (l.list.h / h) as usize + 2) {
-            let row = Rect::new(l.list.x, (l.list.y + i as f32 * h - self.scroll).round(), l.list.w, h);
+        for i in self.seen(l.list) {
+            let row = self.spot(l.list, i);
             let cell = |n: usize| Rect::new(l.columns[n].x, row.y, l.columns[n].w - 16.0 * s, h);
             let time = Rect::new(l.columns[3].x, row.y, l.columns[3].w - 10.0 * s, h);
             let (one, two, three, right, current) = match &self.rows {
@@ -1491,7 +1613,11 @@ impl Ui {
             c.text(plain, &three, cell(2), weak, Align::Left);
             c.text(plain, &right, time, weak, Align::Right);
         }
-        c.clip = all;
+    }
+
+    /// Why there is nothing.
+    fn paint_empty(&self, c: &mut Canvas, l: &Places) {
+        let s = self.scale;
         if self.rows.len() == 0 {
             let (big, small) = if !self.query.is_empty() {
                 ("Nothing found".to_string(), "Try fewer letters.".to_string())
@@ -1516,10 +1642,6 @@ impl Ui {
             c.text(self.font(18.0, Weight::Semibold), &big, Rect::new(l.list.x, middle, l.list.w, 26.0 * s), TEXT, Align::Centre);
             c.text(self.font(14.0, Weight::Regular), &small, Rect::new(l.list.x, middle + 28.0 * s, l.list.w, 22.0 * s), SUBTLE, Align::Centre);
         }
-        if let Some(handle) = self.handle(l.list) {
-            let on = self.held == Hit::Scrollbar || self.hover == Hit::Scrollbar;
-            c.round(handle, 3.5 * s, if on { FAINT } else { rgb(58, 66, 92) });
-        }
     }
 
     /// Over the top of the list: the rows go under it.
@@ -1535,21 +1657,30 @@ impl Ui {
             View::Playlists => (Icon::List, "Playlists".into()),
             View::Albums => (Icon::Disc, "Albums".into()),
             View::Artists => (Icon::Person, "Artists".into()),
-            View::Album(key) => (Icon::Back, first(&|t| album_key(t) == *key).album.clone()),
-            View::Artist(key) => (Icon::Back, first(&|t| fold(&t.album_artist) == *key).album_artist.clone()),
-            View::Playlist(key) => (Icon::Back, self.list(key).map(|l| l.name.clone()).unwrap_or_default()),
+            View::Album(key) if key.is_empty() => (Icon::Disc, NO_ALBUM.into()),
+            View::Artist(key) if key.is_empty() => (Icon::Person, NO_ARTIST.into()),
+            View::Album(key) => (Icon::Disc, first(&|t| album_key(t) == *key).album.clone()),
+            View::Artist(key) => (Icon::Person, first(&|t| fold(&t.album_artist) == *key).album_artist.clone()),
+            View::Playlist(key) => (Icon::List, self.list(key).map(|l| l.name.clone()).unwrap_or_default()),
         };
-        c.round(l.art, 6.0 * s, mix(PANEL, BORDER, self.warm(Hit::Back)));
-        c.icon(icon, l.art, 20.0 * s, if inside { TEXT } else { BRIGHT });
+        if let Some(r) = l.back {
+            let warm = self.warm(Hit::Back);
+            c.round(self.pushed(r, Hit::Back), 7.0 * s, mix(PANEL, BORDER, warm).alpha(0.55 + 0.45 * warm));
+            c.icon(Icon::Back, r, 15.0 * s, TEXT);
+        }
+        if !self.paint_faces(c, l.art, 5.0 * s) {
+            c.round(l.art, 6.0 * s, PANEL);
+            c.icon(icon, l.art, 20.0 * s, BRIGHT);
+        }
         let x = l.art.right() + 14.0 * s;
-        let buttons = if matches!(self.rows, Rows::Songs(_)) { l.play_all.x } else { l.new_list.map_or(l.captions.right(), |r| r.x) };
+        let buttons = if matches!(self.rows, Rows::Songs(_)) { l.play_all.x } else { l.new_list.or(l.look).map_or(l.captions.right(), |r| r.x) };
         let room = l.to_here.or(l.third.map(|t| t.1)).map_or(buttons, |r| r.x.min(buttons)) - 16.0 * s - x;
         let k = self.motion.at(Thing::Head, 1.0);
         let rise = 7.0 * (1.0 - k) * s;
         c.text(self.font(20.0, Weight::Semibold), &title, Rect::new(x, l.card.y + 6.0 * s + rise, room, 28.0 * s), TEXT.alpha(k), Align::Left);
         let (n, seconds) = match &self.rows {
             Rows::Songs(songs) => (count(songs.len(), "song"), songs.iter().map(|t| t.seconds).sum::<f64>()),
-            Rows::Groups(g) => (count(g.len(), match self.view { View::Albums => "album", View::Playlists => "playlist", _ => "artist" }), 0.0),
+            Rows::Groups(g) => (count(g.iter().filter(|g| !g.key.is_empty()).count(), match self.view { View::Albums => "album", View::Playlists => "playlist", _ => "artist" }), 0.0),
         };
         let long = match (seconds / 60.0).round() as u64 {
             0 => String::new(),
@@ -1566,6 +1697,9 @@ impl Ui {
         }
         if let Some(r) = l.new_list {
             self.button(c, r, Some(Icon::Plus), "New list", Hit::NewList, false, false);
+        }
+        if let Some(r) = l.look {
+            self.icon_button(c, r, if self.cards { Icon::Queue } else { Icon::Grid }, Hit::Look, false);
         }
         if let Some(r) = l.to_here {
             let off = self.copying.is_some();
@@ -1584,6 +1718,9 @@ impl Ui {
         }
         self.paint_tabs(c, l);
         c.fill(Rect::new(l.card.x, l.captions.y - 1.0, l.card.w, 1.0), LINE);
+        if self.is_grid() {
+            return self.paint_fade(c, l);
+        }
         c.fill(Rect::new(l.captions.x, l.captions.bottom() - 1.0, l.captions.w, 1.0), BORDER);
         let captions = match (&self.rows, &self.view) {
             (Rows::Songs(_), _) => ["SONG", "ARTIST", "ALBUM", "TIME"],
@@ -1978,7 +2115,7 @@ mod tests {
         for (w, h, scale) in [(860.0, 480.0, 1.0), (1180.0, 720.0, 1.0), (1936.0, 1048.0, 1.0), (1290.0, 720.0, 1.5), (1720.0, 960.0, 2.0)] {
             for ipods in 0..=4 {
                 let mut ui = ui();
-                (ui.size, ui.scale, ui.can_convert) = ((w, h), scale, true);
+                (ui.size, ui.scale, ui.can_convert, ui.cards) = ((w, h), scale, true, true);
                 ui.set_ipods((0..ipods).map(|i| Arc::new(sample(Path::new(&format!("{i}:/")), 3))).collect());
                 ui.show_ipod(0);
                 assert_eq!(ui.places().ipods.len().min(2), ipods.min(2));
@@ -1995,6 +2132,15 @@ mod tests {
                 assert!(l.card.right() < w && l.card.bottom() < h && l.list.h > 100.0 * scale && l.columns[3].right() <= l.list.right() + 0.5);
                 assert!(l.art.right() + 80.0 * scale < l.play_all.x);
                 assert_eq!(l.third.map(|t| t.0), (ipods > 0).then_some(Hit::Eject));
+                for (on, view) in [(None, View::Albums), (Some(0), View::Artists)] {
+                    if on.is_none() || ipods > 0 {
+                        ui.turn_to(on, view, false);
+                        let l = ui.places();
+                        let look = l.look.unwrap();
+                        assert!(look.right() <= l.captions.right() && l.third.is_none_or(|t| t.1.right() < look.x) && look.bottom() < l.list.y && l.captions.h == 0.0);
+                        assert!(l.to_here.or(l.third.map(|t| t.1)).unwrap_or(look).x > l.art.right() + 80.0 * scale);
+                    }
+                }
                 ui.show(View::Songs);
                 ui.copying = Some(Progress { to: Some("X".into()), root: PathBuf::new(), done: 1, of: 2, title: "Y".into(), stopping: false });
                 let c = ui.places();

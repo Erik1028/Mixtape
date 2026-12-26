@@ -252,6 +252,7 @@ fn whatever_is_done() {
     let mut ui = ui();
     let songs = ui.here.tracks.clone();
     ui.folders = vec!["Z:/Zene".into()];
+    ui.cards = true;
     let ipod = |name: &str, n: usize| {
         let mut ipod = Ipod::default();
         (ipod.root, ipod.name, ipod.songs) = (format!("{name}:/").into(), name.into(), songs[..n].to_vec());

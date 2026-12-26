@@ -334,6 +334,8 @@ pub enum Icon {
     Note,
     Disc,
     Person,
+    /// Four squares.
+    Grid,
     /// Lines with a note at the end: a playlist.
     List,
     Plus,
@@ -513,6 +515,7 @@ impl Icon {
                 f.push_circle(10.2, 12.4, 1.9);
                 shape(&mut l, &[(11.5, 12.4), (11.5, 6.8), (14.0, 7.6)], false);
             }
+            Icon::Grid => [(2.2, 2.2), (9.0, 2.2), (2.2, 9.0), (9.0, 9.0)].into_iter().for_each(|(x, y)| rect(&mut f, x, y, 4.8, 4.8)),
             Icon::Plus => {
                 shape(&mut l, &[(8.0, 3.0), (8.0, 13.0)], false);
                 shape(&mut l, &[(3.0, 8.0), (13.0, 8.0)], false);
@@ -550,4 +553,71 @@ pub fn picture(image: &image::RgbaImage, size: u32, radius: f32) -> Option<Pixma
         *to = [from[2], from[1], from[0], 255].map(|c| (c as u32 * alpha / 255) as u8);
     }
     Some(out)
+}
+
+/// A square picture in another size, with round corners; `light` lets white shine over it, up to 1.
+pub fn fitted(from: &Pixmap, size: u32, radius: f32, light: f32) -> Option<Pixmap> {
+    let (mut out, side) = (Pixmap::new(size, size)?, from.width().min(from.height()) as usize);
+    // Between which two pixels each one lies, and how near to the second.
+    let step = side as f32 / size as f32;
+    let places: Vec<(usize, usize, u32)> = (0..size).map(|i| {
+        let at = ((i as f32 + 0.5) * step - 0.5).clamp(0.0, (side - 1) as f32);
+        (at as usize, (at as usize + 1).min(side - 1), (at.fract() * 256.0) as u32)
+    }).collect();
+    let (pixels, across, light) = (from.data(), from.width() as usize * 4, (light.clamp(0.0, 1.0) * 256.0) as u32);
+    for (row, (above, under, down)) in out.data_mut().chunks_exact_mut(size as usize * 4).zip(&places) {
+        let (above, under) = (&pixels[above * across..][..across], &pixels[under * across..][..across]);
+        for (to, (left, right, on)) in row.as_chunks_mut::<4>().0.iter_mut().zip(&places) {
+            for (n, to) in to.iter_mut().enumerate() {
+                let mixed = |line: &[u8]| line[left * 4 + n] as u32 * (256 - on) + line[right * 4 + n] as u32 * on;
+                let color = (mixed(above) * (256 - down) + mixed(under) * down + (1 << 15)) >> 16;
+                *to = if n == 3 { color } else { color + ((255 - color) * light >> 8) } as u8;
+            }
+        }
+    }
+    if radius > 0.0 {
+        round_off(&mut out, radius);
+    }
+    Some(out)
+}
+
+/// A square that goes from one color to another, from its upper left.
+pub fn tile(size: u32, radius: f32, from: Color, to: Color, light: f32) -> Option<Pixmap> {
+    let mut out = Pixmap::new(size, size)?;
+    let [from, to] = [from, to].map(|c| mix(c, rgb(255, 255, 255), light));
+    // Steeper than from corner to corner.
+    let (x, y) = (60f32.to_radians().cos(), 60f32.to_radians().sin());
+    let far = (size as f32 * (x + y)).max(1.0);
+    for (row, pixels) in out.data_mut().chunks_exact_mut(size as usize * 4).enumerate() {
+        for (column, to_pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let c = mix(from, to, (column as f32 * x + row as f32 * y) / far);
+            *to_pixel = [c.2, c.1, c.0, 255];
+        }
+    }
+    if radius > 0.0 {
+        round_off(&mut out, radius);
+    }
+    Some(out)
+}
+
+/// Round corners, and a fine line along the edge.
+fn round_off(square: &mut Pixmap, radius: f32) {
+    let size = square.width() as usize;
+    let corner = radius.ceil() as usize;
+    let edge = Rect::new(0.0, 0.0, size as f32, size as f32);
+    if let Some(path) = rounded(edge.inset(0.5, 0.5), radius - 0.5) {
+        square.stroke_path(&path, &paint(rgb(255, 255, 255).alpha(0.09)), &Stroke::default(), Transform::identity(), None);
+    }
+    let pixels = square.data_mut().as_chunks_mut::<4>().0;
+    for i in 0..corner.min(size / 2) {
+        for j in 0..corner.min(size / 2) {
+            let inside = (radius - (radius - i as f32 - 0.5).hypot(radius - j as f32 - 0.5) + 0.5).clamp(0.0, 1.0);
+            if inside < 1.0 {
+                for (x, y) in [(i, j), (size - 1 - i, j), (i, size - 1 - j), (size - 1 - i, size - 1 - j)] {
+                    let pixel = &mut pixels[y * size + x];
+                    *pixel = pixel.map(|c| (c as f32 * inside).round() as u8);
+                }
+            }
+        }
+    }
 }

@@ -20,6 +20,8 @@ pub(super) enum Thing {
     /// Another page: its name, its list, and how full the iPod is.
     Head,
     Page,
+    /// The cover of a card that was opened.
+    Fly,
     Gauge,
     /// Something that opens.
     Flyout,
@@ -48,6 +50,10 @@ pub(super) fn softer(t: f32) -> f32 {
 /// A little too far, and back.
 pub(super) fn springy(t: f32) -> f32 {
     1.0 + 2.70158 * (t - 1.0).powi(3) + 1.70158 * (t - 1.0).powi(2)
+}
+
+pub(super) fn slow_at_both_ends(t: f32) -> f32 {
+    if t < 0.5 { 4.0 * t.powi(3) } else { 1.0 - (2.0 - 2.0 * t).powi(3) / 2.0 }
 }
 
 struct Glide {
@@ -186,6 +192,10 @@ impl Ui {
             self.scroll = if away.abs() < 0.5 { self.target } else { self.scroll + away * (1.0 - (-passed.as_secs_f32().min(0.05) * 20.0).exp()) };
             dirty = Dirty::All;
             again.push(FRAME);
+            // What is under the mouse now is something else.
+            if self.held == Hit::None && self.menu.is_none() && matches!(self.hover, Hit::Row(_) | Hit::None) && self.mouse.0 >= 0.0 {
+                self.hover = self.hit(self.mouse);
+            }
         }
         // The mouse rests on a button.
         if self.hover != self.tip.0 {
@@ -227,6 +237,9 @@ impl Ui {
         }
         if !self.motion.moves(Thing::Page) {
             self.leaving = None;
+        }
+        if !self.motion.moves(Thing::Fly) {
+            self.flies = None;
         }
         if !self.motion.moves(Thing::Stage) && self.stage.is_some() && !self.has_stage() {
             self.stage = None;
@@ -295,6 +308,7 @@ impl Ui {
             return;
         }
         let places = self.places();
+        let cards = self.is_grid();
         let pages = was.prefs.zip(now.prefs).filter(|(a, b)| a != b).map(|(a, b)| (self.page_spot(a).y, self.page_spot(b).y));
         let m = &mut self.motion;
         if let Some((from, to)) = pages {
@@ -303,7 +317,7 @@ impl Ui {
         }
         if was.hover != now.hover {
             // Rows change too often under a moving mouse.
-            let lights = |hit: Hit| !matches!(hit, Hit::None | Hit::Strip | Hit::Row(_) | Hit::Menu(_) | Hit::MenuEdge);
+            let lights = |hit: Hit| !matches!(hit, Hit::None | Hit::Strip | Hit::Menu(_) | Hit::MenuEdge) && (cards || !matches!(hit, Hit::Row(_)));
             if lights(was.hover) {
                 m.go(Thing::Hover(was.hover), 1.0, 0.0, 110, soft);
             }
@@ -333,6 +347,9 @@ impl Ui {
             m.begin(Thing::Head, 150, softer);
             if self.leaving.is_some() {
                 m.begin(Thing::Page, 300, soft);
+            }
+            if self.flies.is_some() {
+                m.begin(Thing::Fly, 320, slow_at_both_ends);
             }
         }
         if was.on != now.on && now.on.is_some() {

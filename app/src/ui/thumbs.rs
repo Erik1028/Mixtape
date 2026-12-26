@@ -1,6 +1,7 @@
 //! Small pictures of songs and albums. Which ones are missing is known after each painting; they come a little later.
 
 use super::*;
+use crate::draw::fitted;
 
 /// So many bytes of them are kept.
 const MOST: usize = 72 << 20;
@@ -17,6 +18,8 @@ pub struct Wish {
 struct Thumb {
     /// None if there is none.
     picture: Option<Pixmap>,
+    /// Of a big one: the same with round corners, in the size that it was wanted in last.
+    fitted: Option<Pixmap>,
     came: Instant,
     used: u64,
 }
@@ -29,6 +32,15 @@ pub(super) struct Thumbs {
     paint: u64,
     /// One came so late that it is still on its way.
     until: Option<Instant>,
+    /// What stands for a missing cover, by its color and size.
+    pub tiles: HashMap<(u32, u32), Option<Pixmap>>,
+}
+
+/// Big ones are kept in one size, whatever size they are painted in.
+const BIG: f32 = 160.0;
+
+fn size(p: &Option<Pixmap>) -> usize {
+    p.as_ref().map_or(0, |p| p.data().len())
 }
 
 /// Songs of one album have one picture; without an album each has its own. An iPod may have none where this computer has one.
@@ -51,6 +63,10 @@ impl Thumbs {
     pub fn begin(&mut self) {
         self.paint += 1;
         self.missing.clear();
+        // Another size of the window, another size of the cards.
+        if self.tiles.len() > 240 {
+            self.tiles.clear();
+        }
     }
 
     /// Those that had none may have one now.
@@ -67,15 +83,14 @@ impl Ui {
 
     pub fn set_thumb(&mut self, key: (String, u32), picture: Option<Pixmap>) {
         let mut t = self.thumbs.borrow_mut();
-        let size = |p: &Option<Pixmap>| p.as_ref().map_or(0, |p| p.data().len());
         t.bytes += size(&picture);
         let now = self.motion.clock;
         if picture.is_some() && !self.motion.calm {
             t.until = Some(now + COMES);
         }
         let used = t.paint;
-        if let Some(old) = t.have.insert(key, Thumb { picture, came: now, used }) {
-            t.bytes -= size(&old.picture);
+        if let Some(old) = t.have.insert(key, Thumb { picture, fitted: None, came: now, used }) {
+            t.bytes -= size(&old.picture) + size(&old.fitted);
         }
         if t.bytes > MOST {
             // Those that weren't seen for the longest time go.
@@ -83,7 +98,7 @@ impl Ui {
             all.sort_unstable();
             let middle = all[all.len() / 2].min(used.saturating_sub(1));
             t.have.retain(|_, t| t.used > middle);
-            t.bytes = t.have.values().map(|t| size(&t.picture)).sum();
+            t.bytes = t.have.values().map(|t| size(&t.picture) + size(&t.fitted)).sum();
         }
     }
 
@@ -108,6 +123,63 @@ impl Ui {
             c.image_inside(picture, r.x, r.y, shows);
         }
         shows > 0.0
+    }
+
+    fn big_key(&self, song: &Track) -> (String, u32) {
+        (key(song), (BIG * self.scale).round() as u32)
+    }
+
+    pub(super) fn has_cover(&self, song: &Track) -> bool {
+        self.thumbs.borrow().have.get(&self.big_key(song)).is_some_and(|t| t.picture.is_some())
+    }
+
+    /// Something with the big picture of a song's album. None if it isn't there: then it is wanted.
+    pub(super) fn with_cover<T>(&self, song: &Arc<Track>, look: impl FnOnce(&Pixmap) -> T) -> Option<T> {
+        let (mut t, key) = (self.thumbs.borrow_mut(), self.big_key(song));
+        let paint = t.paint;
+        if let Some(thumb) = t.have.get_mut(&key) {
+            thumb.used = paint;
+            return thumb.picture.as_ref().map(look);
+        }
+        if !t.missing.iter().any(|m| m.key == key) {
+            t.missing.push(Wish { key, radius: 0.0, song: song.clone() });
+        }
+        None
+    }
+
+    /// The same picture in any size. `under` paints what is there as long as it isn't; how much of it is there.
+    pub(super) fn paint_cover(&self, c: &mut Canvas, song: Option<&Arc<Track>>, r: Rect, radius: f32, light: f32, under: impl FnOnce(&mut Canvas)) -> f32 {
+        let came = |song: &Arc<Track>| self.with_cover(song, |_| ()).and_then(|_| self.thumbs.borrow().have.get(&self.big_key(song)).map(|t| t.came));
+        let shows = song.and_then(came).map_or(0.0, |came| if self.motion.calm { 1.0 } else { soft((self.motion.clock.saturating_duration_since(came).as_secs_f32() / COMES.as_secs_f32()).min(1.0)) });
+        if shows < 1.0 {
+            under(c);
+        }
+        let Some(song) = song.filter(|_| shows > 0.0) else { return 0.0 };
+        if light > 0.0 {
+            if let Some(Some(big)) = self.with_cover(song, |p| fitted(p, r.w as u32, radius, light)) {
+                c.image_inside(&big, r.x, r.y, shows);
+            }
+            return shows;
+        }
+        let t = &mut *self.thumbs.borrow_mut();
+        if let Some(thumb) = t.have.get_mut(&self.big_key(song)) {
+            if thumb.fitted.as_ref().is_none_or(|p| p.width() != r.w as u32) {
+                t.bytes -= size(&thumb.fitted);
+                thumb.fitted = thumb.picture.as_ref().and_then(|p| fitted(p, r.w as u32, radius, 0.0));
+                t.bytes += size(&thumb.fitted);
+            }
+            if let Some(picture) = &thumb.fitted {
+                c.image_inside(picture, r.x, r.y, shows);
+            }
+        }
+        shows
+    }
+
+    /// One that is there already, on its way from one place to another.
+    pub(super) fn paint_shown(&self, c: &mut Canvas, song: &Arc<Track>, r: Rect, radius: f32, shows: f32) {
+        if let Some(Some(picture)) = self.with_cover(song, |p| fitted(p, r.w as u32, radius, 0.0)) {
+            c.image(&picture, r.x, r.y, shows);
+        }
     }
 }
 

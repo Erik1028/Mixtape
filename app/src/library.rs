@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+/// Goes up by one whenever more is read of a song.
+const STAGE: u8 = 1;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub path: PathBuf,
@@ -26,6 +29,11 @@ pub struct Track {
     pub seconds: f64,
     size: u64,
     changed: u64,
+    /// What it says besides, read at this stage of the program: a song that was read earlier is read once more.
+    #[serde(default)]
+    stage: u8,
+    #[serde(default)]
+    year: u32,
     /// All that a search looks at, folded.
     #[serde(skip)]
     pub words: String,
@@ -58,7 +66,7 @@ pub struct More {
 
 impl Track {
     fn read(path: PathBuf, size: u64, changed: u64) -> Track {
-        let mut t = Track { size, changed, ..Track::default() };
+        let mut t = Track { size, changed, stage: STAGE, ..Track::default() };
         let options = ParseOptions::new().read_cover_art(false);
         // A file whose tags can't be read is still shown, by its name: it may well play.
         let open = || Probe::open(&path).map(|p| p.options(options));
@@ -71,6 +79,7 @@ impl Track {
                 (t.title, t.artist, t.album) = (text(tag.title()), text(tag.artist()), text(tag.album()));
                 t.album_artist = tag.get_string(ItemKey::AlbumArtist).unwrap_or_default().trim().into();
                 t.place = tag.disk().unwrap_or(1) * 1000 + tag.track().unwrap_or(0);
+                t.year = tag.date().map_or(0, |d| d.year as u32);
             }
         }
         if t.title.is_empty() {
@@ -88,7 +97,7 @@ impl Track {
         let text = |s: &Option<String>| s.as_deref().unwrap_or_default().trim().to_string();
         let mut song = Track { path, title: text(&t.title), artist: text(&t.artist), album: text(&t.album), album_artist: text(&t.album_artist), gone, art: (t.dbid, t.image_id), ..Track::default() };
         song.more = Some(Box::new(More { album_artist: song.album_artist.clone(), genre: text(&t.genre), composer: text(&t.composer), year: t.year, track: t.track_number, disc: t.disc_number, stars: (t.rating / 20).min(5) }));
-        song.id = t.id;
+        (song.id, song.year) = (t.id, t.year);
         song.size = t.file_size as u64;
         song.place = t.disc_number.clamp(1, 1000) * 1000 + t.track_number.min(999);
         song.seconds = t.length_ms as f64 / 1000.0;
@@ -109,6 +118,11 @@ impl Track {
     fn ready(mut self) -> Track {
         self.words = fold(&format!("{} {} {} {}", self.title, self.artist, self.album, self.album_artist));
         self
+    }
+
+    /// 0 if it isn't said.
+    pub fn year(&self) -> u32 {
+        self.year
     }
 
     /// Of its file, in bytes.
@@ -201,7 +215,7 @@ pub fn scan(folders: &[PathBuf], known: &[Arc<Track>], go_on: &(dyn Fn() -> bool
     let mut kept: Vec<_> = known.iter().filter(|t| away.iter().any(|f| t.path.starts_with(f))).cloned().collect();
     let known: HashMap<&Path, &Arc<Track>> = known.iter().map(|t| (t.path.as_path(), t)).collect();
     let files = files(folders);
-    let same = |f: &(PathBuf, u64, u64)| known.get(f.0.as_path()).filter(|t| (t.size, t.changed) == (f.1, f.2)).map(|t| Arc::clone(t));
+    let same = |f: &(PathBuf, u64, u64)| known.get(f.0.as_path()).filter(|t| (t.size, t.changed, t.stage) == (f.1, f.2, STAGE)).map(|t| Arc::clone(t));
     let songs: Vec<_> = files.iter().map(|f| Mutex::new(same(f))).collect();
     let new: Vec<usize> = (0..files.len()).filter(|i| songs[*i].lock().unwrap().is_none()).collect();
     let next = AtomicUsize::new(0);
