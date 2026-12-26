@@ -192,6 +192,10 @@ impl Queue {
         self.list.splice(place..place, fresh);
         self.order.iter_mut().chain(&mut waiting).chain(&mut rest).chain(self.named.iter_mut().map(|n| &mut n.1)).for_each(|i| *i = shift(*i));
         self.bad = self.bad.iter().map(|i| shift(*i)).collect();
+        // What is wished for again is tried again.
+        for i in known.iter().flatten() {
+            self.bad.remove(&shift(*i));
+        }
         let mut new = place..;
         let mut seen = HashSet::new();
         let mut added: Vec<usize> = known.into_iter().filter_map(|k| k.map_or_else(|| new.next(), |i| before.map(|_| shift(i)))).filter(|i| seen.insert(*i)).collect();
@@ -291,7 +295,9 @@ impl Queue {
     /// They can be, after all.
     pub fn with(&mut self, back: impl Fn(&Track) -> bool) -> Vec<Do> {
         let before = self.bad.len();
-        self.bad.retain(|i| !back(&self.list[*i]));
+        // Those that were taken out of the queue stay out.
+        let order: HashSet<usize> = self.order.iter().copied().collect();
+        self.bad.retain(|i| !order.contains(i) || !back(&self.list[*i]));
         if self.bad.len() == before { vec![] } else { vec![self.prepare()] }
     }
 
@@ -654,6 +660,35 @@ mod tests {
         assert_eq!(all.len(), 1);
         f.does(all);
         assert_eq!((f.rest(4).as_str(), f.queue.with(|t| t.title == "3").len()), ("0 1 3 0", 0));
+    }
+
+    #[test]
+    fn songs_that_come_back() {
+        let mut f = Fake::new(false, Repeat::Off, &[]);
+        f.play(3, 0);
+        wish(&mut f, &[100, 101, 102], false);
+        let all = f.queue.drop_waiting(Some(2));
+        f.does(all);
+        let all = f.queue.without(|t| t.title.len() == 3);
+        f.does(all);
+        // Wished for again, it is heard, wherever it is put; the other one isn't.
+        wish(&mut f, &[101], true);
+        assert_eq!(f.rest(9), "0 101 1 2");
+        let mut f = Fake::new(false, Repeat::Off, &[]);
+        f.play(3, 0);
+        wish(&mut f, &[100, 101, 102], false);
+        let all = f.queue.drop_waiting(Some(2));
+        f.does(all);
+        let all = f.queue.without(|t| t.title.len() == 3);
+        f.does(all);
+        // All that still wait, but not the one that was dropped.
+        let all = f.queue.with(|t| t.title.len() == 3);
+        f.does(all);
+        let all = f.queue.set_shuffle(true);
+        f.does(all);
+        let all = f.queue.set_shuffle(false);
+        f.does(all);
+        assert_eq!(f.rest(9), "0 100 101 1 2");
     }
 
     #[test]

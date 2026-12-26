@@ -158,8 +158,10 @@ impl Ui {
             Hit::Covers => {
                 let first = self.scroll / self.row_height();
                 self.tall = !self.tall;
-                self.scroll = (first * self.row_height()).min(self.most_scroll());
-                self.target = self.scroll;
+                if !self.is_grid() {
+                    self.scroll = (first * self.row_height()).min(self.most_scroll());
+                    self.target = self.scroll;
+                }
                 acts.push(Act::Look);
             }
             Hit::WordsOn => {

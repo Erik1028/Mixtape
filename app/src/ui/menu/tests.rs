@@ -257,7 +257,7 @@ fn the_music_folders() {
     // Two of the same name.
     ui.folders = vec!["D:/Music".into(), "E:/music".into(), "E:/Régi".into()];
     click(&mut ui);
-    assert_eq!(texts(&ui)[1..], ["Leave out “D:/Music”", "Leave out “E:/music”", "Leave out “Régi”"]);
+    assert_eq!(texts(&ui)[1..], ["Leave out “Music” in D:/", "Leave out “music” in E:/", "Leave out “Régi”"]);
 }
 
 #[test]

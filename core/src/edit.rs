@@ -400,6 +400,15 @@ impl Database {
         found
     }
 
+    /// Whatever iTunes sorted it by, the order of its songs counts from now on.
+    pub fn sort_by_hand(&mut self, pid: u64) {
+        for list in self.copies(pid) {
+            if get_u32(&list.prefix, 0x04).is_some_and(|header| header >= 0x30) && let Some(order) = list.prefix.get_mut(0x2C..0x30) {
+                order.copy_from_slice(&1u32.to_le_bytes());
+            }
+        }
+    }
+
     /// Make these the playlist's songs, in this order. False when they already are.
     pub fn set_playlist(&mut self, pid: u64, ids: &[u32]) -> bool {
         let model = self.member_model();

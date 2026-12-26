@@ -452,6 +452,9 @@ impl App {
             }
         } else if let Some(come) = come {
             self.ui.say(format!("“{}” is connected", come.name));
+            // What waits of it can be heard again.
+            let all = self.queue.with(|t| t.path.starts_with(&come.root) && t.path.is_file());
+            self.does(all);
         }
         // What it says of a song may have changed; or another program has taken some of them.
         if self.ui.now.track.is_some() {
@@ -497,6 +500,7 @@ impl App {
                         all => format!("Deleting {} songs…", all.len()),
                     });
                 }
+                self.ui.begin(&root, &change);
                 self.changes.push_back((root, change));
                 self.next_change();
             }
@@ -534,19 +538,21 @@ impl App {
     }
 
     fn changed(&mut self, done: Result<String, String>) {
-        if let (Some((root, _, kept)), true) = (self.changing.take(), done.is_err()) {
-            if !root.is_dir() {
+        if let Some((root, _, kept)) = self.changing.take() {
+            // It may show already what didn't come to be.
+            self.ui.ended(&root, done.is_ok());
+            if done.is_ok() {
+                // Nothing else.
+            } else if !root.is_dir() {
                 self.changes.retain(|c| c.0 != root);
             } else if !kept.is_empty() {
                 let again = self.queue.with(|t| kept.contains(&t.path));
                 self.does(again);
             }
-            // Closing it now, nobody would read why.
-            self.closing = false;
         }
         if done.is_err() {
-            // It may show already what didn't come to be.
-            self.ui.show_again();
+            // Closing it now, nobody would read why.
+            self.closing = false;
         }
         let (Ok(said) | Err(said)) = done;
         self.ui.say(said);
@@ -1383,7 +1389,7 @@ impl ApplicationHandler<Msg> for App {
                     let asks = self.ui.is_asking();
                     // A third click is a first one again.
                     self.clicked = if double { (at, (-99.0, -99.0)) } else { (Instant::now(), self.mouse) };
-                    let (menu, item) = (self.ui.has_menu(), self.ui.is_item(self.mouse));
+                    let (menu, item) = (self.ui.has_menu(), self.ui.is_item(self.mouse) || self.ui.is_on_bar(self.mouse));
                     self.ui.mouse_down(self.mouse, double, &mut acts);
                     let is_done = item || asks != self.ui.is_asking();
                     if menu || is_done || picks {

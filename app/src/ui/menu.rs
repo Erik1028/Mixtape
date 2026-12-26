@@ -181,7 +181,7 @@ impl Ui {
             for (i, folder) in self.folders.iter().enumerate() {
                 let name = Ui::folder_name(folder);
                 let same = self.folders.iter().filter(|f| Ui::folder_name(f).eq_ignore_ascii_case(&name)).count() > 1;
-                m.add(Pick::LeaveOut(i), format!("Leave out “{}”", if same { folder.display().to_string() } else { name }), true);
+                m.add(Pick::LeaveOut(i), format!("Leave out “{name}”{}", folder.parent().filter(|_| same).map_or(String::new(), |p| format!(" in {}", p.display()))), true);
             }
         });
         self.menu = Some(menu);
@@ -210,7 +210,9 @@ impl Ui {
         self.bring_up(i);
         self.scroll = self.target;
         let l = self.places();
-        self.open_menu((l.columns[0].x + 24.0 * self.scale, l.list.y + (i + 1) as f32 * self.row_height() - self.scroll), i);
+        let r = self.spot(l.list, i);
+        let at = if self.is_grid() { (r.x + 12.0 * self.scale, r.y + r.w) } else { (l.columns[0].x + 24.0 * self.scale, r.bottom()) };
+        self.open_menu(at, i);
         self.walk(1);
     }
 
@@ -317,8 +319,14 @@ impl Ui {
             (View::Playlist(key), Rows::Songs(songs)) if row < songs.len() => {
                 let list = self.list(key).filter(|l| !l.fixed).map(|l| (l.pid, l.name.clone()));
                 if let Some(list) = list {
-                    let songs = self.chosen_songs().into_iter().zip(self.whiches(&self.chosen_rows())).collect();
-                    self.change(self.place(), Change::Remove(list, songs), acts);
+                    let rows = self.chosen_rows();
+                    let songs = self.chosen_songs().into_iter().zip(self.whiches(&rows)).collect();
+                    if self.may_change(&self.place()) {
+                        acts.push(Act::Change(self.place(), Change::Remove(list, songs)));
+                        // What comes to be at their place is selected then, not the same song elsewhere in the list.
+                        self.choose(rows.first().copied());
+                        self.taken = true;
+                    }
                 }
             }
             (View::Playlists, Rows::Groups(groups)) => {

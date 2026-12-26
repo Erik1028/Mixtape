@@ -155,7 +155,9 @@ fn out_of_a_playlist_and_off_the_ipod() {
     click(&mut ui, 2, "s");
     let is = |acts: &[Act]| matches!(acts, [Act::Change(None, Change::Remove((1, _), songs))] if songs.len() == 2 && (songs[0].0.title.as_str(), songs[0].1, songs[1].0.title.as_str(), songs[1].1) == ("s01", 0, "s03", 1));
     assert!(is(&press(&mut ui, OUT)));
+    assert_eq!((ui.selected, ui.has_bar()), (Some(1), false));
     let mut acts = vec![];
+    ui.choose_to(2, false);
     ui.key(Key::Delete, &mut acts);
     assert!(is(&acts));
     // They are out: what is at their place now.
@@ -234,5 +236,71 @@ fn there_is_room_for_the_bar() {
         }
         assert!(spots[1].1.x > all.x + 25.0 && spots.last().unwrap().1.right() < all.right());
         assert!([TO_LIST, NEXT, OUT, NONE].iter().all(|b| spots[1..].iter().any(|s: &(u8, Rect)| s.0 == *b)));
+    }
+}
+
+#[test]
+fn what_comes_after() {
+    let mut ui = ui();
+    // Sorted another way, it begins where the selected song is now.
+    click(&mut ui, 3, "");
+    ui.sort = (0, true);
+    ui.refill(true);
+    let at = ui.selected.unwrap();
+    assert!(at > 3 && ui.anchor == Some(at));
+    ui.choose_to(at - 2, false);
+    assert_eq!(ui.several.len(), 3);
+    ui.sort = (1, false);
+    ui.refill(true);
+
+    // The other copies of what was taken out aren't selected.
+    let songs = ui.here.tracks.clone();
+    let list = |all: &[usize]| vec![List { pid: 1, name: "Drive".into(), songs: all.iter().map(|i| songs[*i].clone()).collect(), ..List::default() }];
+    ui.set_lists(list(&[1, 2, 3, 4, 1, 2]));
+    ui.show(View::Playlists);
+    ui.key(Key::Down, &mut vec![]);
+    ui.key(Key::Enter, &mut vec![]);
+    for (rows, now) in [(0..=1, vec![3, 4, 1, 2]), (0..=0, vec![4, 1, 2])] {
+        click(&mut ui, *rows.start(), "");
+        click(&mut ui, *rows.end(), "s");
+        let mut acts = vec![];
+        ui.key(Key::Delete, &mut acts);
+        assert!(matches!(&acts[..], [Act::Change(..)]) && !ui.has_bar());
+        ui.set_lists(list(&now));
+        assert_eq!((ui.selected, ui.several.len()), (Some(0), 0));
+    }
+    // The last ones of the list.
+    ui.set_lists(list(&[1, 2, 3, 1]));
+    ui.choose(Some(3));
+    ui.key(Key::Delete, &mut vec![]);
+    ui.set_lists(list(&[1, 2, 3]));
+    assert_eq!(ui.selected, Some(2));
+}
+
+#[test]
+fn the_list_comes_back_when_the_bar_goes() {
+    let mut ui = ui();
+    let step = |ui: &mut Ui, ms: u64| { for _ in 0..ms / 10 { ui.step(ui.motion.clock + Duration::from_millis(10)); } };
+    ui.set_tracks((0..60).map(|i| Arc::new(Track::named(&format!("s{i:02}"), "Mono", "Late"))).collect());
+    let most = ui.most_scroll();
+    for with_mouse in [false, true] {
+        ui.choose_all();
+        ui.target = ui.most_scroll();
+        step(&mut ui, 600);
+        assert_eq!(ui.scroll, most + ROOM);
+        if with_mouse {
+            let l = ui.places();
+            let p = row(&ui, ui.seen(l.list).start + 4);
+            ui.mouse_moved(p, &mut vec![]);
+            ui.mouse_down(p, false, &mut vec![]);
+            ui.mouse_up(p, &mut vec![]);
+            // The second half of a double click is for the same row.
+            step(&mut ui, 400);
+            assert!(!ui.has_bar() && ui.scroll == most + ROOM && ui.hit(p) == Hit::Row(ui.selected.unwrap()));
+        } else {
+            ui.key(Key::Escape, &mut vec![]);
+        }
+        step(&mut ui, 900);
+        assert_eq!((ui.scroll, ui.target), (most, most));
     }
 }

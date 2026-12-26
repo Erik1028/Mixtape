@@ -19,6 +19,15 @@ pub(super) struct Fly {
     from: Rect,
 }
 
+/// Which card is at the top, and how far it is above it, as a part of a row; for the grid of this shape.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Top {
+    shape: (usize, f32),
+    scroll: f32,
+    first: usize,
+    part: f32,
+}
+
 pub(super) struct Grid {
     pub columns: usize,
     pub cover: f32,
@@ -118,6 +127,33 @@ impl Ui {
             _ => (i + columns).min(n - 1),
         };
         self.select(to as isize - i as isize);
+    }
+
+    /// Another width makes other rows of cards: the first one that is seen stays the first. True if it was so.
+    pub(super) fn keep_place(&mut self) -> bool {
+        if !self.is_grid() {
+            self.top = None;
+            return false;
+        }
+        let g = self.grid(self.places().list);
+        let shape = (g.columns, g.down);
+        match self.top {
+            Some(top) if top.shape != shape => {
+                if top.scroll == self.scroll && top.scroll > g.above {
+                    self.scroll = (g.above + ((top.first / g.columns) as f32 + top.part) * g.down).clamp(0.0, self.most_scroll());
+                    self.target = self.scroll;
+                }
+                // The first one stays known: there and back again is the same place.
+                self.top = Some(Top { shape, scroll: self.scroll, ..top });
+                true
+            }
+            Some(top) if top.scroll == self.scroll => false,
+            _ => {
+                let rows = ((self.scroll - g.above) / g.down).max(0.0);
+                self.top = Some(Top { shape, scroll: self.scroll, first: rows as usize * g.columns, part: rows.fract() });
+                false
+            }
+        }
     }
 
     /// Cards for rows, or the other way: what is at the top stays about there.
@@ -232,14 +268,14 @@ impl Ui {
     }
 
     /// It has just been opened: its cover goes along.
-    pub(super) fn let_fly(&mut self, i: usize) {
-        self.flies = None;
+    pub(super) fn may_fly(&self, i: usize) -> Option<Fly> {
         let list = self.places().list;
         if let Rows::Groups(groups) = &self.rows && self.is_grid() && !self.motion.calm && self.seen(list).contains(&i)
             && let Some(song) = groups[i].art.as_ref().filter(|t| self.has_cover(t))
         {
-            self.flies = Some(Fly { song: song.clone(), from: self.cover_of(self.card(list, i)) });
+            return Some(Fly { song: song.clone(), from: self.cover_of(self.card(list, i)) });
         }
+        None
     }
 
     pub(super) fn paint_fly(&self, c: &mut Canvas, l: &Places) {

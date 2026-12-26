@@ -481,6 +481,14 @@ pub struct Ui {
     carry: Option<Carry>,
     /// Files of another program are held over the window.
     files_over: bool,
+    /// What is being written to iPods, the first first.
+    waits: Vec<carry::Wait>,
+    /// The selected row is on its way out of the list.
+    taken: bool,
+    /// So long the list stays where it is, though it has become shorter.
+    rests: Option<Instant>,
+    /// Of the cards.
+    top: Option<grid::Top>,
     /// Songs that were dropped for an iPod, until there is room for the question.
     files_read: Vec<(PathBuf, Vec<Arc<Track>>)>,
     scroll: f32,
@@ -569,7 +577,7 @@ impl Ui {
         let logo = strip::in_our_color(image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8());
         Ui {
             scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, menu: None, shift: false, control: false, copying: None, changing: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
-            query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), carry: None, files_over: false, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
+            query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), carry: None, files_over: false, waits: vec![], taken: false, rests: None, top: None, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo, logo_picture: None, scanning: None, folders: vec![], message: None,
         }
     }
@@ -628,6 +636,8 @@ impl Ui {
             self.question = Some(q);
         }
         let shown = self.on.map(|i| self.ipods[i].0.clone());
+        let carried = self.carried_from();
+        self.waits.retain(|w| w.is_open(&ipods));
         let mut before = std::mem::take(&mut self.ipods);
         let shelf = |ipod: Arc<Ipod>| match before.iter().position(|(b, _)| Arc::ptr_eq(b, &ipod)) {
             Some(i) => before.swap_remove(i),
@@ -639,7 +649,7 @@ impl Ui {
         self.ipods = ipods.into_iter().map(shelf).collect();
         self.thumbs.borrow_mut().look_again();
         self.leaving = None;
-        self.let_go();
+        self.check_carry(carried);
         self.check_dialog();
         self.hover = Hit::None;
         let Some(shown) = shown else { return };
@@ -734,7 +744,7 @@ impl Ui {
     fn turn_to(&mut self, on: Option<usize>, view: View, back: bool) {
         self.close_stage();
         self.leave(on, &view, back);
-        (self.on, self.view) = (on, view);
+        (self.on, self.view, self.flies) = (on, view, None);
         self.refill(false);
     }
 
@@ -754,11 +764,11 @@ impl Ui {
 
     /// Build the list again; `stay` where it is, with the same row selected.
     fn refill(&mut self, stay: bool) {
-        // Rows that are dragged would be others now.
-        self.let_go();
+        let held = self.held_names().filter(|_| stay);
+        let many = self.rows.len();
         let selected = self.selected.and_then(|i| self.name_of(i).map(|name| (i, name)));
         let rows = if stay && !self.several.is_empty() { self.chosen_rows() } else { vec![] };
-        let several: Vec<(PathBuf, usize)> = rows.iter().zip(self.whiches(&rows)).filter_map(|(i, which)| Some((self.name_of(*i)?, which))).collect();
+        let several = self.names(&rows);
         let first = rows.first().copied();
         let words: Vec<String> = fold(&self.query).split_whitespace().map(String::from).collect();
         let found = |s: &str| words.iter().all(|w| s.contains(w.as_str()));
@@ -773,7 +783,12 @@ impl Ui {
             }
             v => Rows::Groups(groups(&self.shelf().tracks, *v == View::Albums).into_iter().filter(|g| found(&fold(&format!("{} {}", g.name, g.second)))).collect()),
         };
-        if stay && !several.is_empty() {
+        self.take_again(held);
+        if stay && self.taken && self.rows.len() < many {
+            self.choose(self.selected.map(|i| i.min(self.rows.len().wrapping_sub(1))).filter(|i| *i < self.rows.len()));
+            self.target = self.target.min(self.most_scroll());
+            self.scroll = self.scroll.min(self.most_scroll());
+        } else if stay && !several.is_empty() {
             let now: BTreeSet<usize> = self.find_again(&several).into_iter().flatten().collect();
             let at = rows.iter().position(|i| Some(*i) == self.selected).and_then(|n| self.find_again(&several[n..=n])[0]);
             // All were taken out: what is at their place now.
@@ -791,6 +806,7 @@ impl Ui {
                 let next = (self.on.is_some() || matches!(self.view, View::Playlists | View::Playlist(_))).then(|| i.min(self.rows.len().wrapping_sub(1)));
                 Some(i).filter(is).or_else(|| (0..self.rows.len()).find(is)).or(next.filter(|i| *i < self.rows.len()))
             });
+            self.anchor = self.selected;
             self.target = self.target.min(self.most_scroll());
             self.scroll = self.scroll.min(self.most_scroll());
         } else {
@@ -822,7 +838,7 @@ impl Ui {
                 songs
             }
             // As it was put together.
-            View::Playlist(key) => self.list(key).map_or(vec![], |l| l.songs.clone()),
+            View::Playlist(key) => self.list(key).map_or(vec![], |l| self.as_it_will_be(l.pid, l.songs.clone())),
             _ => vec![],
         }
     }
@@ -845,6 +861,7 @@ impl Ui {
 
     /// The window has another size: stay inside the list. The big picture may have another place, too.
     pub fn settle(&mut self) {
+        self.keep_place();
         self.target = self.target.clamp(0.0, self.most_scroll());
         self.scroll = self.target;
         self.queue_scroll.1 = self.queue_scroll.1.min(self.most_queue_scroll());
@@ -1239,6 +1256,7 @@ impl Ui {
                 self.take(i, p, false);
             }
             Hit::Row(i) => {
+                self.rests = Some(self.motion.clock + Duration::from_millis(500));
                 let many = matches!(self.rows, Rows::Songs(_));
                 // One of several may be the one they are dragged by: they stay selected until the button is let go.
                 let waits = !double && !self.shift && !self.control && self.several.contains(&i);
@@ -1322,7 +1340,7 @@ impl Ui {
 
     /// The song's picture may be under something.
     pub fn is_dimmed(&self) -> bool {
-        self.files_over || self.menu.is_some() || self.is_asking()
+        self.files_over || self.is_carrying() || self.menu.is_some() || self.is_asking()
     }
 
     /// Something is open that waits for an answer.
@@ -1362,7 +1380,8 @@ impl Ui {
             acts.push(Act::Seek(at));
         }
         self.hover = self.hit(p);
-        if self.hover == held {
+        // The list may have changed under the mouse since a card was pressed: it is the pressed one that opens.
+        if self.hover == held || matches!(held, Hit::Row(_)) {
             match held {
                 Hit::Minimize => acts.push(Act::Minimize),
                 Hit::Maximize => acts.push(Act::Maximize),
@@ -1545,12 +1564,13 @@ impl Ui {
             Rows::Songs(_) => self.play(i, acts),
             Rows::Groups(groups) => {
                 let Some(key) = groups.get(i).map(|g| g.key.clone()) else { return };
-                self.let_fly(i);
+                let fly = self.may_fly(i);
                 // What a search had left is another list when it is gone.
                 self.came_from = if self.query.is_empty() { self.scroll } else { 0.0 };
                 self.query.clear();
                 self.typing = false;
                 self.turn(self.inside(&key));
+                self.flies = fly;
             }
         }
     }
@@ -1569,6 +1589,10 @@ impl Ui {
             (self.scroll, self.target) = (before, before);
             self.bring_up(i);
             self.scroll = self.target;
+        }
+        // The mouse may be over another row, or a card, without having moved.
+        if self.mouse.0 >= 0.0 {
+            self.hover = self.hit(self.mouse);
         }
     }
 

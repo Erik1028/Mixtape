@@ -1,5 +1,5 @@
 use super::*;
-use crate::ipod::{List, tests::sample};
+use crate::ipod::{Ipod, List, tests::sample};
 
 const MS: Duration = Duration::from_millis(1);
 
@@ -53,6 +53,12 @@ fn drag(ui: &mut Ui, from: usize, to: (f32, f32)) -> Vec<Act> {
     acts
 }
 
+impl Ui {
+    fn rows_paths(&self) -> Vec<PathBuf> {
+        (0..self.rows.len()).filter_map(|i| self.name_of(i)).collect()
+    }
+}
+
 fn titles(ui: &Ui, n: usize) -> String {
     let Rows::Songs(songs) = &ui.rows else { panic!("no songs") };
     songs.iter().take(n).map(|t| &t.title[1..]).collect::<Vec<_>>().join(" ")
@@ -69,7 +75,7 @@ fn to_another_place_in_the_playlist() {
     assert!(drag(&mut ui, 2, to).is_empty() && titles(&ui, 6) == "00 01 00 03 04 05");
     let to = above(&ui, 5);
     let acts = drag(&mut ui, 2, to);
-    assert!(matches!(&acts[..], [Act::Change(None, Change::Order((1, _), songs, Some((before, 0))))] if songs.len() == 1 && songs[0].0.title == "s00" && songs[0].1 == 1 && before.title == "s05"));
+    assert!(matches!(&acts[..], [Act::Change(None, Change::Order((1, _), songs, before))] if songs.len() == 1 && songs[0].0.title == "s00" && songs[0].1 == 1 && before.len() == 8 && before[0].0.title == "s05"));
     // It is seen before it is written, and it is selected where it is now.
     assert_eq!((titles(&ui, 6).as_str(), ui.selected), ("00 01 03 04 00 05", Some(4)));
     // Several, that aren't beside each other; to the very end.
@@ -85,10 +91,10 @@ fn to_another_place_in_the_playlist() {
     ui.choose_too(seen);
     ui.scroll = ui.most_scroll();
     let acts = drag(&mut ui, seen, (list.x + 100.0, list.bottom() + 4.0));
-    assert!(matches!(&acts[..], [Act::Change(None, Change::Order(_, songs, None))] if songs.len() == 3 && songs[0].1 == 0 && songs[1].0.title == "s03"));
+    assert!(matches!(&acts[..], [Act::Change(None, Change::Order(_, songs, before))] if songs.len() == 3 && before.is_empty() && songs[0].1 == 0 && songs[1].0.title == "s03"));
     assert_eq!((ui.chosen_rows(), ui.rows.len()), (vec![37, 38, 39], 40));
     // The list as it was, if that couldn't be done.
-    ui.show_again();
+    ui.refill(true);
     assert_eq!(titles(&ui, 6), "00 01 00 03 04 05");
 }
 
@@ -205,5 +211,118 @@ fn the_list_comes_along() {
     }
     assert_eq!(ui.scroll, 0.0);
     ui.mouse_up((p.0, list.y + 2.0), &mut acts);
-    assert!(matches!(&acts[..], [Act::Change(None, Change::Order(_, songs, Some((before, 0))))] if songs[0].0.title == "s01" && before.title == "s00"));
+    assert!(matches!(&acts[..], [Act::Change(None, Change::Order(_, songs, before))] if songs[0].0.title == "s01" && before[0].0.title == "s00" && before[0].1 == 0));
+}
+
+/// Two lists on an iPod; the first has four songs.
+fn with_lists() -> (Ui, Ipod) {
+    let mut ui = ui();
+    let mut ipod = sample(Path::new("X:/"), 6);
+    let songs = ipod.songs.clone();
+    ipod.playlists = vec![List { pid: 7, name: "Way".into(), songs: songs[..4].to_vec(), ..List::default() }];
+    ui.set_ipods(vec![Arc::new(ipod.clone())]);
+    ui.show_ipod(0);
+    ui.view = View::Playlist(ipod.playlists[0].key());
+    ui.refill(false);
+    (ui, ipod)
+}
+
+/// By what the app does with it.
+fn begun(ui: &mut Ui, acts: Vec<Act>) {
+    let [Act::Change(Some(root), change)] = &acts[..] else { panic!("nothing to write") };
+    ui.begin(root, change);
+}
+
+#[test]
+fn an_order_that_is_still_being_written() {
+    let (mut ui, mut ipod) = with_lists();
+    let names = |ui: &Ui| ui.rows_paths();
+    let first = names(&ui);
+    let of = |all: &[usize]| all.iter().map(|i| first[*i].clone()).collect::<Vec<_>>();
+    let top = |ui: &Ui| { let r = ui.spot(ui.places().list, 0); (r.x + 200.0, r.y + 2.0) };
+    let to = top(&ui);
+    let acts = drag(&mut ui, 3, to);
+    begun(&mut ui, acts);
+    let acts = drag(&mut ui, 2, to);
+    begun(&mut ui, acts);
+    assert_eq!((names(&ui), ui.selected), (of(&[1, 3, 0, 2]), Some(0)));
+    // The first one is written, and read: the second isn't lost.
+    ui.ended(Path::new("X:/"), true);
+    let l = &mut ipod.playlists[0].songs;
+    l.rotate_right(1);
+    ui.set_ipods(vec![Arc::new(ipod.clone())]);
+    assert_eq!((names(&ui), ui.waits.len()), (of(&[1, 3, 0, 2]), 1));
+    ui.open_tab(0);
+    ui.view = View::Playlist(ipod.playlists[0].key());
+    ui.refill(false);
+    assert_eq!(names(&ui), of(&[1, 3, 0, 2]));
+    // One is taken out meanwhile, and is gone at once; what is in its place is selected.
+    ui.choose(Some(1));
+    let mut acts = vec![];
+    ui.key(Key::Delete, &mut acts);
+    begun(&mut ui, acts);
+    assert_eq!((names(&ui), ui.selected), (of(&[1, 0, 2]), Some(1)));
+    // The second order couldn't be written, but the third change could.
+    ui.ended(Path::new("X:/"), false);
+    assert_eq!(names(&ui), of(&[0, 1, 2]));
+    ui.ended(Path::new("X:/"), true);
+    ipod.playlists[0].songs.remove(0);
+    ui.set_ipods(vec![Arc::new(ipod)]);
+    assert!(ui.waits.is_empty() && names(&ui) == of(&[0, 1, 2]));
+}
+
+#[test]
+fn the_list_changes_while_songs_are_dragged() {
+    let mut ui = ui();
+    ui.cards = true;
+    let mut songs = ui.here.tracks.to_vec();
+    // One more album before the pressed one: it is that one that opens.
+    ui.show(View::Albums);
+    let (p, mut acts) = (row(&ui, 0), vec![]);
+    ui.mouse_down(p, false, &mut acts);
+    songs.push(Arc::new(Track::named("n", "Mono", "Early")));
+    ui.set_tracks(songs.clone());
+    assert_eq!((ui.held, ui.selected), (Hit::Row(1), Some(1)));
+    ui.mouse_up(p, &mut acts);
+    assert!(matches!(&ui.view, View::Album(key) if key.starts_with("late")) && acts.is_empty());
+    // It is gone: nothing opens.
+    ui.back();
+    let p = row(&ui, 0);
+    ui.mouse_down(p, false, &mut acts);
+    songs.pop();
+    ui.set_tracks(songs.clone());
+    ui.mouse_up(p, &mut acts);
+    assert!(ui.view == View::Albums && acts.is_empty());
+
+    // Songs that are dragged stay so; also when an iPod is read, unless it is theirs and it is gone.
+    ui.show(View::Songs);
+    ui.side = true;
+    let all = ui.places().side.unwrap();
+    ui.mouse_down(row(&ui, 2), false, &mut acts);
+    ui.mouse_moved(middle(all), &mut acts);
+    ui.set_tracks(songs[1..].to_vec());
+    ui.set_ipods(vec![Arc::new(sample(Path::new("X:/"), 5))]);
+    assert!(ui.is_carrying());
+    ui.mouse_up(middle(all), &mut acts);
+    assert!(matches!(&acts[..], [Act::QueueAt(songs, 0)] if songs[0].title == "s02"));
+    ui.show_ipod(0);
+    ui.mouse_down(row(&ui, 2), false, &mut acts);
+    ui.mouse_moved(middle(all), &mut acts);
+    ui.set_ipods(vec![Arc::new(sample(Path::new("X:/"), 6))]);
+    assert!(ui.is_carrying());
+    ui.set_ipods(vec![]);
+    assert!(!ui.is_carrying() && ui.held == Hit::None);
+
+    // In a playlist the rows are found again.
+    drive(&mut ui);
+    let mut list = ui.lists[0].clone();
+    ui.choose(Some(1));
+    ui.choose_to(3, false);
+    let p = row(&ui, 3);
+    ui.mouse_down(p, false, &mut acts);
+    ui.mouse_moved((p.0, p.1 + 60.0), &mut acts);
+    list.songs.remove(0);
+    ui.set_lists(vec![list]);
+    assert_eq!(ui.carry.as_ref().unwrap().rows, [0, 2]); // the second of two that were the same is the first now
+    ui.let_go();
 }

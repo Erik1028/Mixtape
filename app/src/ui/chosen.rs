@@ -26,7 +26,7 @@ pub(super) enum Out {
 impl Ui {
     /// This one alone, or none.
     pub(super) fn choose(&mut self, i: Option<usize>) {
-        (self.selected, self.anchor) = (i, i);
+        (self.selected, self.anchor, self.taken) = (i, i, false);
         self.several.clear();
     }
 
@@ -46,6 +46,7 @@ impl Ui {
 
     /// These; `at` is the one that was named last. The bar takes some of the list's room: it still has to be seen.
     pub(super) fn choose_rows(&mut self, rows: BTreeSet<usize>, at: usize) {
+        self.taken = false;
         let near = || rows.range(at..).next().or(rows.range(..at).next_back()).copied();
         (self.selected, self.several) = (near(), if rows.len() > 1 { rows } else { BTreeSet::new() });
         if self.several.contains(&at) {
@@ -102,6 +103,11 @@ impl Ui {
         rows.iter().map(|i| found.get(i).copied().unwrap_or(0)).collect()
     }
 
+    /// What these rows are known by; in a playlist also the how manyth it is.
+    pub(super) fn names(&self, rows: &[usize]) -> Vec<(PathBuf, usize)> {
+        rows.iter().zip(self.whiches(rows)).filter_map(|(i, which)| Some((self.name_of(*i)?, which))).collect()
+    }
+
     /// The same songs in the list as it is now.
     pub(super) fn find_again(&self, songs: &[(PathBuf, usize)]) -> Vec<Option<usize>> {
         let mut places: HashMap<(&Path, usize), usize> = HashMap::new();
@@ -112,6 +118,9 @@ impl Ui {
                 places.insert((&song.path, *n), i);
                 *n += 1;
             }
+        }
+        if let Rows::Groups(groups) = &self.rows {
+            places.extend(groups.iter().enumerate().map(|(i, g)| ((Path::new(&g.key), 0), i)));
         }
         songs.iter().map(|(path, which)| places.get(&(path.as_path(), *which)).copied()).collect()
     }
@@ -144,6 +153,10 @@ impl Ui {
         let spots = self.bar_spots.borrow();
         let all = spots.first().filter(|_| self.has_bar())?.1;
         all.has(p).then(|| spots[1..].iter().find(|(_, r)| r.has(p)).map_or(Hit::BarRoom, |(which, _)| Hit::Bar(*which)))
+    }
+
+    pub fn is_on_bar(&self, p: (f32, f32)) -> bool {
+        matches!(self.hit(p), Hit::Bar(_))
     }
 
     pub(super) fn click_bar(&mut self, which: u8, acts: &mut Vec<Act>) {

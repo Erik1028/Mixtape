@@ -121,7 +121,7 @@ impl Lists {
             }
             Change::Order(which, songs, before) => {
                 let i = place(all, which)?;
-                all[i].songs = change::ordered(&all[i].songs, songs, before, |t| Some(t.path.clone())).ok_or_else(|| change::not_in(songs, &which.1))?;
+                all[i].songs = change::ordered(&all[i].songs, songs, before, |t| Some(t.path.clone())).ok_or_else(|| change::not_there(&all[i].songs, songs, &which.1, |t| Some(t.path.clone())))?;
                 change::reordered(&which.1)
             }
             Change::Rename(from, name) => {
@@ -165,10 +165,10 @@ mod tests {
         assert_eq!((titles(&lists, 0).as_str(), titles(&lists, 1).as_str()), ("213", "4"));
         // Another order; the file that isn't there now stays in the list.
         for (moved, before, now) in [(2, Some(0), "231"), (1, None, "312"), (0, Some(2), "132"), (1, Some(0), "213")] {
-            assert_eq!(lists.apply(&Change::Order(first.clone(), vec![(all[moved].clone(), 0)], before.map(|i: usize| (all[i].clone(), 0)))).unwrap(), "“Autóba” is in its new order");
+            assert_eq!(lists.apply(&Change::Order(first.clone(), vec![(all[moved].clone(), 0)], before.into_iter().map(|i: usize| (all[i].clone(), 0)).collect())).unwrap(), "“Autóba” is in its new order");
             assert_eq!((titles(&lists, 0).as_str(), lists.show(&all)[0].lost), (now, 1));
         }
-        assert!(lists.apply(&Change::Order(first.clone(), vec![(all[3].clone(), 0)], None)).is_err());
+        assert!(lists.apply(&Change::Order(first.clone(), vec![(all[3].clone(), 0)], vec![])).is_err());
         lists.apply(&Change::Remove(first.clone(), vec![(all[1].clone(), 0)])).unwrap();
         assert!(lists.apply(&Change::Remove(first.clone(), vec![(all[1].clone(), 0)])).is_err() && lists.apply(&Change::Edit(all.clone(), Default::default())).is_err());
         lists.apply(&Change::Rename(first.clone(), "Haza".into())).unwrap();

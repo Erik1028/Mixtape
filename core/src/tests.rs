@@ -63,6 +63,25 @@ fn reads_what_was_put_in() {
 }
 
 #[test]
+fn an_order_by_hand_counts() {
+    let mut db = Database::parse(&database()).unwrap();
+    let pid = db.create_playlist("Új").unwrap();
+    db.add_to_playlist(pid, &[101, 102]);
+    let mut bytes = db.to_bytes().unwrap();
+    // Sorted by a column in iTunes.
+    let lists: Vec<usize> = (0..bytes.len() - 0x30).filter(|i| bytes[*i..].starts_with(b"mhyp") && bytes[i + 0x1C..i + 0x24] == pid.to_le_bytes()).collect();
+    lists.iter().for_each(|i| bytes[i + 0x2C] = 5);
+    let mut db = Database::parse(&bytes).unwrap();
+    db.reorder_playlist(pid, &[102, 101]);
+    let sorted = |db: &Database| { let b = db.to_bytes().unwrap(); lists.iter().map(|i| b[i + 0x2C]).collect::<Vec<_>>() };
+    assert!(!lists.is_empty() && sorted(&db).iter().all(|n| *n == 5));
+    db.sort_by_hand(pid);
+    db.sort_by_hand(1);
+    assert!(sorted(&db).iter().all(|n| *n == 1));
+    assert_eq!(Library::read(&db.to_bytes().unwrap()).unwrap().playlists.last().unwrap().tracks, [102, 101]);
+}
+
+#[test]
 fn the_master_playlist_is_never_edited() {
     let bytes = database();
     let mut db = Database::parse(&bytes).unwrap();

@@ -194,6 +194,19 @@ impl Ui {
         self.motion.clock = now;
         let mut again = vec![];
         let mut dirty = Dirty::No;
+        if self.keep_place() {
+            dirty = Dirty::All;
+        }
+        // It has become shorter. Not at once after a click: the second half of a double click is for the same row.
+        let most = self.most_scroll();
+        if self.target > most {
+            let left = self.rests.map_or(Duration::ZERO, |until| until.saturating_duration_since(now));
+            if left.is_zero() {
+                self.target = most;
+            } else {
+                again.push(left);
+            }
+        }
         if self.scroll != self.target {
             let away = self.target - self.scroll;
             self.scroll = if away.abs() < 0.5 { self.target } else { self.scroll + away * (1.0 - (-passed.as_secs_f32().min(0.05) * 20.0).exp()) };

@@ -37,8 +37,8 @@ pub enum Change {
     Add(ListName, Vec<Arc<Track>>),
     /// A song may be in a list several times: which of them, from 0.
     Remove(ListName, Vec<(Arc<Track>, usize)>),
-    /// These come before that one, or to the end.
-    Order(ListName, Vec<(Arc<Track>, usize)>, Option<(Arc<Track>, usize)>),
+    /// These come before that one, or before the next if it is gone meanwhile; none: to the end.
+    Order(ListName, Vec<(Arc<Track>, usize)>, Vec<(Arc<Track>, usize)>),
     Rename(ListName, String),
     Delete(ListName),
     Edit(Vec<Arc<Track>>, Edit),
@@ -133,13 +133,14 @@ fn apply(root: &Path, change: &Change, data: &Path) -> Result<String, String> {
         Change::Order(which, songs, before) => {
             let all = &list(which)?.tracks;
             let find = finder(&library);
-            let new = ordered(all, songs, before, |t| find(t)).ok_or_else(|| not_in(songs, &which.1))?;
+            let new = ordered(all, songs, before, |t| find(t)).ok_or_else(|| not_there(all, songs, &which.1, |t| find(t)))?;
             if all.iter().collect::<HashSet<_>>().len() == all.len() {
                 // So each entry keeps what the iPod or iTunes noted there.
                 db.reorder_playlist(which.0, &new);
             } else {
                 db.set_playlist(which.0, &new);
             }
+            db.sort_by_hand(which.0);
             reordered(&which.1)
         }
         Change::Rename(from, name) => {
@@ -190,6 +191,11 @@ pub fn not_in(songs: &[(Arc<Track>, usize)], list: &str) -> String {
     if let [(one, _)] = songs { format!("“{}” isn't in “{list}” any more", one.title) } else { format!("They aren't in “{list}” any more") }
 }
 
+/// Why they can't be put elsewhere.
+pub fn not_there<T: PartialEq>(all: &[T], songs: &[(Arc<Track>, usize)], list: &str, name: impl Fn(&Track) -> Option<T>) -> String {
+    if places(all, songs, name).is_empty() { not_in(songs, list) } else { format!("“{list}” has changed meanwhile") }
+}
+
 /// Where these songs are in a list, in its order; those that aren't there any more are left out.
 pub fn places<T: PartialEq>(all: &[T], songs: &[(Arc<Track>, usize)], name: impl Fn(&Track) -> Option<T>) -> Vec<usize> {
     let place = |(song, which): &(Arc<Track>, usize)| {
@@ -206,13 +212,11 @@ pub fn without<T: Clone>(all: &[T], gone: &[usize]) -> Vec<T> {
     all.iter().enumerate().filter(|(i, _)| gone.binary_search(i).is_err()).map(|(_, t)| t.clone()).collect()
 }
 
-/// The list with these songs before that one, or at its end. None if they aren't there any more.
-pub fn ordered<T: PartialEq + Clone>(all: &[T], songs: &[(Arc<Track>, usize)], before: &Option<(Arc<Track>, usize)>, name: impl Fn(&Track) -> Option<T>) -> Option<Vec<T>> {
+/// The list with these songs before the first of those that is there, or at its end if none is named. None if they
+/// aren't there any more.
+pub fn ordered<T: PartialEq + Clone>(all: &[T], songs: &[(Arc<Track>, usize)], before: &[(Arc<Track>, usize)], name: impl Fn(&Track) -> Option<T>) -> Option<Vec<T>> {
     let moved = places(all, songs, &name);
-    let before = match before {
-        Some(one) => *places(all, std::slice::from_ref(one), &name).first()?,
-        None => all.len(),
-    };
+    let before = if before.is_empty() { all.len() } else { before.iter().find_map(|one| places(all, std::slice::from_ref(one), &name).first().copied())? };
     let at = (0..before).filter(|i| moved.binary_search(i).is_err()).count();
     let mut new = without(all, &moved);
     new.splice(at..at, moved.iter().map(|i| all[*i].clone()));
@@ -300,13 +304,17 @@ mod tests {
         let of = |songs: &[(usize, usize)]| songs.iter().map(|(i, which)| (song(*i), *which)).collect::<Vec<_>>();
         assert_eq!(places(&all, &of(&[(1, 2), (2, 0), (1, 0), (1, 3), (4, 0)]), name), [0, 1, 4]);
         assert_eq!(without(&all, &[0, 4]), [2, 1, 3]);
-        let order = |songs: &[(usize, usize)], before: Option<(usize, usize)>| ordered(&all, &of(songs), &before.map(|b| of(&[b])[0].clone()), name);
-        assert_eq!(order(&[(1, 1)], Some((2, 0))).unwrap(), [1, 1, 2, 3, 1]);
-        assert_eq!(order(&[(3, 0)], Some((1, 0))).unwrap(), [3, 1, 2, 1, 1]);
-        assert_eq!(order(&[(1, 0), (1, 1)], None).unwrap(), [2, 3, 1, 1, 1]);
+        let order = |songs: &[(usize, usize)], before: &[(usize, usize)]| ordered(&all, &of(songs), &of(before), name);
+        assert_eq!(order(&[(1, 1)], &[(2, 0)]).unwrap(), [1, 1, 2, 3, 1]);
+        assert_eq!(order(&[(3, 0)], &[(1, 0)]).unwrap(), [3, 1, 2, 1, 1]);
+        assert_eq!(order(&[(1, 0), (1, 1)], &[]).unwrap(), [2, 3, 1, 1, 1]);
         // Before one of themselves is where that one is.
-        assert_eq!(order(&[(1, 0), (3, 0)], Some((3, 0))).unwrap(), [2, 1, 1, 3, 1]);
-        assert!(order(&[(4, 0)], None).is_none() && order(&[(1, 0)], Some((4, 0))).is_none());
+        assert_eq!(order(&[(1, 0), (3, 0)], &[(3, 0)]).unwrap(), [2, 1, 1, 3, 1]);
+        // The next one, if that one is gone.
+        assert_eq!(order(&[(1, 0)], &[(4, 0), (1, 3), (3, 0), (1, 2)]).unwrap(), [2, 1, 1, 3, 1]);
+        assert!(order(&[(4, 0)], &[]).is_none() && order(&[(1, 0)], &[(4, 0)]).is_none());
+        assert_eq!(not_there(&all, &of(&[(1, 0)]), "x", name), "“x” has changed meanwhile");
+        assert_eq!(not_there(&all, &of(&[(4, 0)]), "x", name), "“4” isn't in “x” any more");
     }
 
     #[test]
@@ -331,7 +339,7 @@ mod tests {
         assert!(apply(Change::Remove(one.clone(), vec![(songs[1].clone(), 0)])).unwrap_err().contains("any more"));
         // Another order, and there and back again; then several out at once, of which one isn't there.
         let order = |moved: &[usize], before: Option<usize>| {
-            apply(Change::Order(one.clone(), moved.iter().map(|i| (songs[*i].clone(), 0)).collect(), before.map(|i| (songs[i].clone(), 0)))).map(|_| titles(&look().playlists[0]))
+            apply(Change::Order(one.clone(), moved.iter().map(|i| (songs[*i].clone(), 0)).collect(), before.into_iter().map(|i| (songs[i].clone(), 0)).collect())).map(|_| titles(&look().playlists[0]))
         };
         let named = |all: &[usize]| all.iter().map(|i| songs[*i].title.clone()).collect::<Vec<_>>();
         assert_eq!(order(&[3], Some(0)).unwrap(), named(&[3, 0, 2]));

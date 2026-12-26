@@ -36,7 +36,7 @@ pub struct Text {
 
 /// The biggest text there can be.
 const WIDTH: i32 = 2048;
-const HEIGHT: i32 = 128;
+const HEIGHT: i32 = 256;
 /// Masks kept; more are only there while they are on screen.
 const KEPT: usize = 700;
 

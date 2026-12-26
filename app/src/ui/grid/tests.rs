@@ -216,3 +216,67 @@ fn names_on_tiles() {
     assert_eq!(["Paper Boats", "1984", "1984 (Remastered)", "the verges and more", "“Ősz”", "Őszi", "???", "", "R 2"].map(letters), ["PB", "19", "19", "TV", "Ő", "Ő", "", "", "R2"]);
     assert!((0..120).all(|i| { let (a, b) = colors(i); a != b && a.2 > 40 }) && hsv(0.0, 1.0, 1.0) == rgb(255, 0, 0) && hsv(120.0, 1.0, 1.0) == rgb(0, 255, 0) && hsv(210.0, 0.0, 1.0) == WHITE);
 }
+
+#[test]
+fn another_width_shows_the_same_albums() {
+    let mut ui = ui((1180.0, 720.0), 1.0);
+    let first = |ui: &Ui| { let list = ui.places().list; (0..ui.rows.len()).find(|i| ui.card(list, *i).bottom() > list.y).unwrap() };
+    let step = |ui: &mut Ui, ms: u32| (0..ms.div_ceil(8)).for_each(|_| { ui.step(ui.motion.clock + MS * 8); });
+    ui.set_motion(true);
+    ui.scroll = 14.0 + 3.0 * ui.grid(ui.places().list).down + 20.0;
+    ui.target = ui.scroll;
+    step(&mut ui, 8);
+    let (was, scroll) = (first(&ui), ui.scroll);
+    assert_eq!(was, 18);
+    for (size, side) in [((900.0, 480.0), false), ((1500.0, 480.0), false), ((1180.0, 480.0), true), ((1180.0, 720.0), false)] {
+        ui.size = size;
+        ui.settle();
+        if ui.side != side {
+            let queue = middle(ui.strip().tools.iter().find(|t| t.0 == Hit::Queue).unwrap().1);
+            click(&mut ui, queue);
+            assert_eq!(ui.side, side);
+        }
+        for _ in 0..40 {
+            step(&mut ui, 8);
+            let (list, i) = (ui.places().list, first(&ui));
+            assert!(i <= was && was < i + ui.grid(list).columns, "{size:?} {side}: {i}");
+        }
+        assert!(ui.scroll <= ui.most_scroll() && ui.target == ui.scroll);
+    }
+    assert_eq!((first(&ui), ui.scroll), (was, scroll));
+    // At the very end there is less to go by, but it is never empty.
+    ui.scroll = ui.most_scroll();
+    ui.target = ui.scroll;
+    step(&mut ui, 8);
+    ui.size = (1900.0, 1000.0);
+    ui.settle();
+    assert!(ui.scroll <= ui.most_scroll() && !ui.seen(ui.places().list).is_empty());
+}
+
+#[test]
+fn keys_and_the_way_back() {
+    let mut ui = ui((1180.0, 720.0), 1.0);
+    ui.set_motion(true);
+    // The menu is beside its card.
+    for _ in 0..5 {
+        ui.key(Key::Down, &mut vec![]);
+    }
+    ui.key(Key::Right, &mut vec![]);
+    ui.key(Key::Menu, &mut vec![]);
+    let (r, all) = (ui.card(ui.places().list, ui.selected.unwrap()), ui.menu_places(ui.menu.as_ref().unwrap()).0);
+    assert!(all.x > r.x && all.x < r.right() && all.y < r.bottom() && all.bottom() > r.y, "{all:?} beside {r:?}");
+    ui.close_menu();
+    ui.key(Key::Home, &mut vec![]);
+    for _ in 0..100 {
+        ui.step(ui.motion.clock + MS * 8);
+    }
+    // Back before the cover has arrived: it doesn't fly again. What is lifted is what is under the mouse.
+    let wishes = { let (mut pixels, mut text) = (vec![0u8; 1180 * 720 * 4], crate::text::Text::new()); ui.paint(&mut Canvas::new(&mut pixels, 1180, 720, &mut text).unwrap()); ui.missing() };
+    wishes.into_iter().for_each(|w| ui.set_thumb(w.key, tile(160, 0.0, ACCENT, WHITE, 0.0)));
+    let p = card(&ui, 1);
+    click(&mut ui, p);
+    ui.step(ui.motion.clock + MS * 40);
+    assert_eq!((ui.is_inside(), ui.flies.is_some(), ui.hover), (true, true, Hit::None));
+    ui.key(Key::Escape, &mut vec![]);
+    assert!(ui.flies.is_none() && ui.hover == Hit::Row(1));
+}

@@ -2,6 +2,24 @@
 
 use super::*;
 
+/// What was begun on an iPod and isn't read back yet.
+pub(super) struct Wait {
+    root: PathBuf,
+    change: Change,
+    /// It is written; the list as it is read next has it.
+    done: bool,
+}
+
+impl Wait {
+    /// It isn't in what was read of these iPods.
+    pub fn is_open(&self, ipods: &[Arc<Ipod>]) -> bool {
+        !self.done && ipods.iter().any(|i| i.root == self.root)
+    }
+}
+
+/// So many of the songs that follow are named with those that are moved.
+const NAMED: usize = 8;
+
 pub(super) struct Carry {
     /// The row that it was taken by.
     row: usize,
@@ -167,8 +185,9 @@ impl Ui {
     /// These rows of a playlist before that one. It is seen at once; the iPod needs a moment for it.
     fn put(&mut self, rows: &[usize], to: usize, acts: &mut Vec<Act>) {
         let (Some(list), Rows::Songs(songs)) = (self.orderable(), &self.rows) else { return };
-        let next = (to..songs.len()).find(|i| !rows.contains(i));
         let moved: HashSet<usize> = rows.iter().copied().collect();
+        let after: Vec<usize> = (to..songs.len()).filter(|i| !moved.contains(i)).take(NAMED).collect();
+        let next = after.first().copied();
         let mut order: Vec<usize> = (0..songs.len()).filter(|i| !moved.contains(i)).collect();
         let at = next.map_or(order.len(), |n| order.iter().position(|i| *i == n).unwrap_or(order.len()));
         order.splice(at..at, rows.iter().copied());
@@ -177,18 +196,88 @@ impl Ui {
         }
         let Rows::Songs(songs) = &self.rows else { return };
         let mut all = rows.to_vec();
-        all.extend(next);
+        all.extend(after);
         let mut named: Vec<(Arc<Track>, usize)> = all.iter().zip(self.whiches(&all)).map(|(i, which)| (songs[*i].clone(), which)).collect();
-        let before = next.and_then(|_| named.pop());
+        let before = named.split_off(rows.len());
         self.rows = Rows::Songs(order.iter().map(|i| songs[*i].clone()).collect());
         self.choose_rows((at..at + rows.len()).collect(), at);
         self.anchor = Some(at);
         acts.push(Act::Change(self.place(), Change::Order(list, named, before)));
     }
 
-    /// What was changed on an iPod wasn't: the list as it is there.
-    pub fn show_again(&mut self) {
-        self.refill(true);
+    /// This is written to an iPod now, or soon: its playlists show it already.
+    pub fn begin(&mut self, root: &Path, change: &Change) {
+        self.waits.push(Wait { root: root.into(), change: change.clone(), done: false });
+        if self.place().as_deref() == Some(root) && matches!(change, Change::Remove(..) | Change::Order(..)) {
+            self.refill(true);
+        }
+    }
+
+    /// The first of them is written; or it couldn't be, then the list is as it was.
+    pub fn ended(&mut self, root: &Path, well: bool) {
+        let Some(i) = self.waits.iter().position(|w| w.root == root && !w.done) else { return };
+        if well {
+            self.waits[i].done = true;
+        } else {
+            self.waits.remove(i);
+            self.taken = false;
+            self.refill(true);
+        }
+    }
+
+    /// The songs of an iPod's playlist, with what is still being written.
+    pub(super) fn as_it_will_be(&self, pid: u64, mut songs: Vec<Arc<Track>>) -> Vec<Arc<Track>> {
+        let Some(ipod) = self.ipod() else { return songs };
+        for wait in self.waits.iter().filter(|w| w.root == ipod.root) {
+            let names: Vec<&Path> = songs.iter().map(|t| t.path.as_path()).collect();
+            let place: HashMap<&Path, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+            let name = |t: &Track| place.get_key_value(t.path.as_path()).map(|(n, _)| *n);
+            let new = match &wait.change {
+                Change::Remove(list, gone) if list.0 == pid => crate::change::without(&names, &crate::change::places(&names, gone, name)),
+                Change::Order(list, moved, before) if list.0 == pid => crate::change::ordered(&names, moved, before, name).unwrap_or(names),
+                _ => continue,
+            };
+            let new = new.iter().map(|n| songs[place[n]].clone()).collect();
+            songs = new;
+        }
+        songs
+    }
+
+    /// The list was built again while a row was held or dragged: it is another one now, or gone.
+    pub(super) fn take_again(&mut self, carry: Option<(Carry, Vec<(PathBuf, usize)>)>) {
+        if let Some((mut carry, names)) = carry {
+            let mut now = self.find_again(&names).into_iter();
+            if let Some(row) = now.next().flatten() {
+                carry.row = row;
+                carry.rows = now.flatten().collect();
+                carry.rows.sort_unstable();
+                self.carry = Some(carry);
+                self.held = Hit::Row(row);
+                return;
+            }
+        }
+        self.let_go();
+    }
+
+    /// What is held, by its name and those of all that are dragged with it.
+    pub(super) fn held_names(&mut self) -> Option<(Carry, Vec<(PathBuf, usize)>)> {
+        let carry = self.carry.take()?;
+        let rows: Vec<usize> = std::iter::once(carry.row).chain(carry.rows.iter().copied()).collect();
+        let names = self.names(&rows);
+        (names.len() == rows.len()).then_some((carry, names))
+    }
+
+    /// The iPods that are connected are others now.
+    pub(super) fn check_carry(&mut self, was: Option<PathBuf>) {
+        if was.is_some_and(|root| self.ipods.iter().all(|(i, _)| i.root != root)) {
+            self.let_go();
+        }
+    }
+
+    /// The iPod that the dragged songs are from.
+    pub(super) fn carried_from(&self) -> Option<PathBuf> {
+        let song = self.carry.as_ref()?.songs.first()?;
+        self.home_of(song).map(|i| self.ipods[i].0.root.clone())
     }
 
     pub(super) fn paint_carry(&self, c: &mut Canvas, l: &Places) {
