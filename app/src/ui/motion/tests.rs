@@ -1,4 +1,5 @@
 use super::*;
+use crate::ipod::Ipod;
 use crate::lyrics::{Answer, parse};
 
 const MS: Duration = Duration::from_millis(1);
@@ -214,4 +215,114 @@ fn the_queue_at_the_side() {
     assert!(click(&mut ui, button).is_empty() && ui.flyout == Some(Flyout::Queue) && ui.side);
     ui.mouse_right((ui.panel(Flyout::Queue).x + 5.0, 200.0));
     assert!(ui.flyout.is_some() && ui.menu.is_none());
+}
+
+/// Whatever is clicked, dragged, written and turned, in whatever order: it goes on, and what is asked for makes sense.
+#[test]
+fn whatever_is_done() {
+    // For a longer run: set MIXTAPE_STEPS.
+    let steps = std::env::var("MIXTAPE_STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(6000);
+    let mut random = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut any = move |n: usize| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random >> 20) as usize % n.max(1)
+    };
+    let mut ui = ui();
+    let songs = ui.here.tracks.clone();
+    ui.folders = vec!["Z:/Zene".into()];
+    let ipod = |name: &str, n: usize| {
+        let mut ipod = Ipod::default();
+        (ipod.root, ipod.name, ipod.songs) = (format!("{name}:/").into(), name.into(), songs[..n].to_vec());
+        Arc::new(ipod)
+    };
+    ui.set_ipods(vec![ipod("Y", 30), ipod("X", 0)]);
+    let words = parse(&(0..30).map(|i| format!("[00:{:02}.00]Some words that are sung, and rather many of them {i}\n", i * 2)).collect::<String>(), 100.0).unwrap();
+    let big = [(860.0, 480.0), (1180.0, 720.0), (1400.0, 900.0), (1000.0, 520.0)];
+    let mut now = ui.motion.clock;
+    let mut held = false;
+    let (mut minis, mut stages, mut sheets) = (0, 0, 0);
+    let mut last = vec![];
+    for step in 0..steps {
+        let mut acts = vec![];
+        let p = (any(ui.size.0 as usize + 20) as f32 - 10.0, if any(3) == 0 { 39.0 } else { any(ui.size.1 as usize + 20) as f32 - 10.0 });
+        // Rather often on a button of the strip.
+        let p = if any(4) == 0 { let t = ui.strip(); middle(t.tools.iter().chain(&t.buttons).nth(any(12) % (t.tools.len() + 5)).unwrap().1) } else { p };
+        let what = any(20);
+        last.push((what, p));
+        match what {
+            0..=6 if !held => {
+                ui.mouse_moved(p, &mut acts);
+                ui.mouse_down(p, any(4) == 0, &mut acts);
+                held = any(3) == 0;
+                if !held {
+                    ui.mouse_up(p, &mut acts);
+                }
+            }
+            7 | 8 if held => {
+                ui.mouse_up(p, &mut acts);
+                held = false;
+            }
+            9 | 10 => drop(ui.mouse_moved(p, &mut acts)),
+            11 => ui.wheel([-9.0, -1.0, 1.0, 4.0][any(4)], &mut acts),
+            12 | 13 => {
+                let keys = [Key::Escape, Key::Escape, Key::Enter, Key::Up, Key::Down, Key::Tab, Key::Space, Key::Left, Key::Right, Key::PageDown, Key::End, Key::Home, Key::Backspace, Key::Delete, Key::Edit, Key::Menu, Key::Find, Key::All];
+                ui.key(keys[any(keys.len())], &mut acts);
+            }
+            14 => ui.mouse_right(p),
+            15 if any(3) == 0 => ui.typed(["s", "1", "ő", "qq"][any(4)]),
+            16 => {
+                ui.now.track = Some(songs[any(60)].clone()).filter(|_| any(9) > 0);
+                (ui.now.playing, ui.now.seconds, ui.now.at) = (any(3) > 0, 100.0, any(100) as f64);
+                (ui.waiting, ui.coming, ui.heard) = (songs[..any(5)].to_vec(), songs[5..5 + any(30)].to_vec(), songs[40..40 + any(9)].to_vec());
+            }
+            17 if any(4) == 0 => ui.set_words([Answer::Found(words.clone()), Answer::Nothing, Answer::NotAsked, Answer::Unheard][any(4)].clone(), 0.3),
+            18 if any(4) == 0 => match any(4) {
+                0 => ui.set_ipods([vec![], vec![ipod("Y", 30)], vec![ipod("Y", 12), ipod("X", 3)]][any(3)].clone()),
+                1 => ui.set_tracks(songs[..any(61)].to_vec()),
+                2 => ui.copying = Some(Progress { to: None, root: "Y:/".into(), done: 1, of: 3, title: "s".into(), stopping: false }).filter(|_| any(2) == 0),
+                _ if !ui.mini => {
+                    ui.size = big[any(4)];
+                    ui.settle();
+                }
+                _ => {}
+            },
+            _ => {
+                now += MS * [8, 8, 40, 300, 7000][any(5)];
+                ui.step(now);
+            }
+        }
+        for act in acts {
+            match act {
+                Act::Mini => {
+                    held = false;
+                    minis += 1;
+                    let to = !ui.mini;
+                    ui.set_mini(to);
+                    ui.size = if to { ([640.0, 680.0, 980.0][any(3)], STRIP) } else { big[any(4)] };
+                }
+                Act::Play(songs, i) => assert!(i < songs.len(), "{last:?}"),
+                Act::Volume(v) => ui.now.volume = Some(v).filter(|v| (0.0..=1.0).contains(v)).unwrap(),
+                Act::Seek(at) => assert!((-0.001..=105.1).contains(&at), "{at}"),
+                Act::Copy(root, _) | Act::Fetch(root, ..) | Act::Eject(root) => assert!(ui.ipods.iter().any(|i| i.0.root == root)),
+                _ => {}
+            }
+        }
+        if ui.mini {
+            ui.size.1 = ui.mini_height();
+        }
+        (stages, sheets) = (stages + ui.has_stage() as usize, sheets + ui.prefs.is_some() as usize);
+        assert!(ui.selected.is_none_or(|i| i < ui.rows.len()) && ui.scroll >= 0.0 && ui.scroll <= ui.most_scroll().max(ui.scroll.min(1e6)));
+        assert!(!(ui.mini && (ui.is_asking() || ui.menu.is_some())), "{:?}", &last[last.len().saturating_sub(6)..]);
+        if step % 16 == 0 {
+            let (w, h) = (ui.size.0 as u32, ui.size.1 as u32);
+            let (mut pixels, mut text) = (vec![0u8; (w * h * 4) as usize], crate::text::Text::new());
+            ui.paint(&mut Canvas::new(&mut pixels, w, h, &mut text).unwrap());
+            if any(2) == 0 {
+                ui.paint_art(&mut Canvas::new(&mut pixels, w, h, &mut text).unwrap());
+            }
+        }
+    }
+    assert!(minis > steps / 400 && stages > steps / 100 && sheets > steps / 100, "{minis} {stages} {sheets}");
 }

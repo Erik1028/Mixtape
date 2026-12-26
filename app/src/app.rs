@@ -816,7 +816,7 @@ impl App {
     }
 
     fn choose_folder(&mut self) {
-        let Some((window, _)) = self.window.as_ref().filter(|_| !self.choosing) else { return };
+        let Some((window, _)) = self.window.as_ref().filter(|_| !self.choosing && !self.away) else { return };
         self.choosing = true;
         let mut dialog = rfd::FileDialog::new().set_title("Your music folder").set_parent(&**window);
         if let Some(folder) = self.settings.folders.first() {
@@ -827,7 +827,7 @@ impl App {
     }
 
     fn choose_converter(&mut self) {
-        let Some((window, _)) = self.window.as_ref().filter(|_| !self.choosing) else { return };
+        let Some((window, _)) = self.window.as_ref().filter(|_| !self.choosing && !self.away) else { return };
         self.choosing = true;
         let mut dialog = rfd::FileDialog::new().set_title("Where is ffmpeg.exe?").add_filter("ffmpeg", &["exe"]).set_parent(&**window);
         if let Some(folder) = self.ui.converter.as_deref().and_then(Path::parent) {
