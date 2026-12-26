@@ -2,11 +2,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod change;
+mod clipboard;
 mod copy;
 mod cover;
 mod draw;
 mod ipod;
 mod library;
+mod lists;
 mod media;
 mod once;
 mod queue;
@@ -55,5 +58,6 @@ fn main() {
     // Two of them would play over each other.
     let away = args.iter().any(|a| a == "--away");
     let Some(_only) = once::Only::new(&data, !away) else { return };
-    app::run(settings, data, ipods, away, !away || args.iter().any(|a| a == "--media"));
+    let lists = lists::Lists::load(&data, &other);
+    app::run(settings, lists, data, ipods, away, !away || args.iter().any(|a| a == "--media"));
 }

@@ -63,6 +63,15 @@ impl Queue {
         *self = Queue { ids: self.ids, ..Queue::new(self.shuffle, self.repeat, self.random) };
     }
 
+    /// An iPod says something else of its songs now: by their files, the same songs as they are now.
+    pub fn renew(&mut self, songs: &std::collections::HashMap<&Path, &Arc<Track>>) {
+        for song in &mut self.list {
+            if let Some(new) = songs.get(song.path.as_path()) {
+                *song = Arc::clone(new);
+            }
+        }
+    }
+
     pub fn shuffle(&self) -> bool {
         self.shuffle
     }

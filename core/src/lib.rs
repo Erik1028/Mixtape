@@ -12,6 +12,8 @@ pub mod play_counts;
 pub mod put;
 pub mod read;
 pub mod safe_write;
+#[cfg(any(test, feature = "sample"))]
+pub mod sample;
 pub mod sign;
 pub mod sysinfo;
 #[cfg(test)]

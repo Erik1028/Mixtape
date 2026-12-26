@@ -208,10 +208,16 @@ pub enum Icon {
     Note,
     Disc,
     Person,
+    /// Lines with a note at the end: a playlist.
+    List,
+    Plus,
+    Star,
     Ipod,
     /// A triangle over a line.
     Eject,
     Back,
+    /// There is more behind it.
+    More,
     Minimize,
     Maximize,
     Restore,
@@ -316,7 +322,26 @@ impl Icon {
                 f.cubic_to(2.6, 7.4, 13.4, 7.4, 13.4, 14.0);
                 f.close();
             }
+            Icon::List => {
+                for (y, x) in [(3.4, 13.6), (7.4, 8.4), (11.4, 6.4)] {
+                    shape(&mut l, &[(2.2, y), (x, y)], false);
+                }
+                f.push_circle(10.2, 12.4, 1.9);
+                shape(&mut l, &[(11.5, 12.4), (11.5, 6.8), (14.0, 7.6)], false);
+            }
+            Icon::Plus => {
+                shape(&mut l, &[(8.0, 3.0), (8.0, 13.0)], false);
+                shape(&mut l, &[(3.0, 8.0), (13.0, 8.0)], false);
+            }
+            Icon::Star => {
+                let points: Vec<_> = (0..10).map(|i| {
+                    let (angle, far) = (i as f32 * std::f32::consts::PI / 5.0, if i % 2 == 0 { 7.4 } else { 3.1 });
+                    (8.0 + far * angle.sin(), 8.5 - far * angle.cos())
+                }).collect();
+                shape(&mut f, &points, true);
+            }
             Icon::Back => shape(&mut l, &[(10.0, 3.0), (5.0, 8.0), (10.0, 13.0)], false),
+            Icon::More => shape(&mut l, &[(6.0, 3.0), (11.0, 8.0), (6.0, 13.0)], false),
             Icon::Minimize => shape(&mut l, &[(2.6, 8.0), (13.4, 8.0)], false),
             Icon::Maximize => rect(&mut l, 3.0, 3.0, 10.0, 10.0),
             Icon::Restore => {

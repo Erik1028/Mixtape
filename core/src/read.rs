@@ -61,6 +61,8 @@ pub struct Playlist {
     /// The one with every song.
     pub is_master: bool,
     pub is_podcast: bool,
+    /// Rules choose its songs.
+    pub is_smart: bool,
     pub sort_order: u32,
     /// [`Track::id`]s, in order.
     pub tracks: Vec<u32>,
@@ -163,8 +165,10 @@ impl Library {
         let mut at = add(at, header);
         for _ in 0..mhods {
             let Some(mhod) = r.chunk(at, b"mhod", r.len())? else { break };
-            if r.u32(at + 0x0C)? == 1 {
-                p.name = r.text(at)?;
+            match r.u32(at + 0x0C)? {
+                1 => p.name = r.text(at)?,
+                50 | 51 => p.is_smart = true,
+                _ => {}
             }
             at = add(at, mhod.total);
         }

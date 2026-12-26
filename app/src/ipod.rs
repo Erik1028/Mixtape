@@ -4,8 +4,9 @@
 
 use crate::library::{self, Found, Track};
 use mixtape_core::device::{Device, System};
-use mixtape_core::put;
+use mixtape_core::edit::Database;
 use mixtape_core::read::Library;
+use mixtape_core::{play_counts, put};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -38,7 +39,7 @@ pub struct Ipod {
     pub songs: Vec<Arc<Track>>,
     pub gone: usize,
     pub videos: usize,
-    pub playlists: Vec<(String, Vec<Arc<Track>>)>,
+    pub playlists: Vec<List>,
     /// Songs in its "Music" folder, which are in no list of iTunes': Rockbox and Encore OS play them.
     pub files: Vec<Arc<Track>>,
     /// These are being read now: so many are to come in all.
@@ -47,10 +48,29 @@ pub struct Ipod {
     pub damaged: usize,
     /// The songs couldn't be read; why.
     pub trouble: Option<String>,
-    /// Why nothing can be copied to it, if so.
+    /// Why nothing can be written to it, if so.
     pub refuses: Option<String>,
     /// Sizes and times of its databases. The same again: nothing has changed.
     stamp: Vec<Option<(u64, SystemTime)>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct List {
+    /// Its lasting identity, if it has one: without it nothing can be changed.
+    pub pid: u64,
+    pub name: String,
+    pub songs: Vec<Arc<Track>>,
+    /// Its songs are chosen by rules, or they are podcasts: it isn't for us to add any.
+    pub fixed: bool,
+    /// So many more songs belong to it, but aren't there.
+    pub lost: usize,
+}
+
+impl List {
+    /// What tells it from the others.
+    pub fn key(&self) -> String {
+        if self.pid != 0 { format!("{:x}", self.pid) } else { format!("\u{1}{}", self.name) }
+    }
 }
 
 impl Ipod {
@@ -252,7 +272,7 @@ fn find(roots: impl Iterator<Item = PathBuf>, known: &[Arc<Ipod>]) -> Vec<Arc<Ip
 
 fn stamp(root: &Path) -> Vec<Option<(u64, SystemTime)>> {
     let of = |name: &str| std::fs::metadata(root.join(name)).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
-    vec![of("iPod_Control/iTunes/iTunesDB"), of("Music"), of(".rockbox/rockbox.ipod")]
+    vec![of("iPod_Control/iTunes/iTunesDB"), of("iPod_Control/iTunes/Play Counts"), of("Music"), of(".rockbox/rockbox.ipod")]
 }
 
 /// What is there, all but the songs outside of its database: those take longer.
@@ -269,7 +289,14 @@ fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
     }
     let mut ipod = Ipod { root: root.into(), name: model.clone(), model, system: system.name(), space, refuses, stamp, ..Ipod::default() };
     let library = match std::fs::read(device.database()) {
-        Ok(bytes) => Library::read(&bytes).map_err(|e| e.to_string()),
+        Ok(bytes) => Library::read(&bytes).map_err(|e| e.to_string()).map(|mut library| {
+            // Stars that were given on the iPod wait there until the list is written.
+            let counts = std::fs::read(device.database().with_file_name("Play Counts")).ok().and_then(|f| play_counts::parse(&f));
+            if let (Some(counts), Ok(database)) = (counts, Database::parse(&bytes)) {
+                play_counts::show(&counts, &database, &mut library);
+            }
+            library
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Library::default()),
         Err(e) => Err(e.to_string()),
     };
@@ -325,7 +352,7 @@ fn fill(ipod: &mut Ipod, device: &Device, library: Library) {
             continue;
         }
         let name = if p.name.trim().is_empty() { "Without a name".into() } else { p.name.trim().to_string() };
-        ipod.playlists.push((name, p.tracks.iter().filter_map(|id| by_id.get(id).cloned()).collect()));
+        ipod.playlists.push(List { pid: p.pid, name, songs: p.tracks.iter().filter_map(|id| by_id.get(id).cloned()).collect(), fixed: p.is_smart || p.is_podcast || p.pid == 0, lost: 0 });
     }
 }
 
@@ -393,11 +420,12 @@ pub mod tests {
             let mut t = Track::named(&format!("p{i}"), if i.is_multiple_of(2) { "Even" } else { "Odd" }, "On the iPod");
             t.path = root.join(format!("iPod_Control/Music/F00/{i}.mp3"));
             t.gone = i >= files;
+            (t.id, t.more) = (i as u32 + 1, Some(Box::default()));
             Arc::new(t)
         };
         let songs: Vec<_> = (0..6).map(song).collect();
         Ipod { root: root.into(), name: "ANNAIPOD".into(), model: "iPod mini (2nd gen)".into(), gone: 6 - files, space: Some((1 << 30, 4 << 30)),
-            playlists: vec![("Party".into(), vec![songs[3].clone(), songs[0].clone(), songs[3].clone()]), ("Empty".into(), vec![])], songs, ..Ipod::default() }
+            playlists: vec![List { pid: 11, name: "Party".into(), songs: vec![songs[3].clone(), songs[0].clone(), songs[3].clone()], ..List::default() }, List { pid: 12, name: "Empty".into(), ..List::default() }], songs, ..Ipod::default() }
     }
 
     #[test]

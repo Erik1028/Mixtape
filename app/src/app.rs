@@ -1,18 +1,22 @@
 //! The window, and everything between it, the player and the files.
 
 use crate::draw::Canvas;
+use crate::change::{Change, Changing};
+use crate::clipboard;
 use crate::copy::{self, Copying, Told};
 use crate::ipod::{self, Ask, Ipod, News};
 use crate::library::{self, Found, Scanner, Track};
+use crate::lists::Lists;
 use crate::media::{Media, Wish};
 use crate::queue::{Do, Queue, Repeat};
 use crate::settings::Settings;
 use crate::text::Text;
-use crate::ui::{Act, Hit, Key, Progress, STRIP, Ui, View};
+use crate::ui::{Act, Hit, Key, Place, Progress, STRIP, Ui, View};
 use crate::{cover, once};
 use image::RgbaImage;
 use mixtape_player::output::Speakers;
 use mixtape_player::{Event, Player};
+use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -36,6 +40,8 @@ enum Msg {
     /// All that are connected.
     Ipods(News),
     Copy(Told),
+    /// An iPod's list was changed, or why it wasn't.
+    Changed(Result<String, String>),
     /// Chosen, or not.
     Folder(Option<PathBuf>),
 }
@@ -63,7 +69,12 @@ struct App {
     ipods: Vec<Arc<Ipod>>,
     /// The thread that looks for them.
     ask: Sender<Ask>,
+    /// The playlists of this computer.
+    lists: Lists,
     copying: Option<Copying>,
+    /// What is being changed on an iPod, and what is still to be.
+    changing: Option<(PathBuf, Changing)>,
+    changes: VecDeque<(PathBuf, Change)>,
     /// The iPod that was pulled out while songs were copied to it: that has been said.
     lost: Option<PathBuf>,
     /// Close when that is done.
@@ -84,19 +95,19 @@ struct App {
 }
 
 /// `ipods` are folders to take for iPods, besides the drives that are some.
-pub fn run(settings: Settings, data: PathBuf, ipods: Vec<PathBuf>, away: bool, media: bool) {
+pub fn run(settings: Settings, lists: Lists, data: PathBuf, ipods: Vec<PathBuf>, away: bool, media: bool) {
     let events = EventLoop::<Msg>::with_user_event().build().expect("an event loop");
     let proxy = events.create_proxy();
     let tell = proxy.clone();
     let player = Player::new(Speakers::default(), Some(data.join("levels.txt")), move |e| drop(tell.send_event(Msg::Player(e))));
     let tell = proxy.clone();
     let ask = ipod::watch(ipods, data.clone(), move |news| drop(tell.send_event(Msg::Ipods(news))));
-    let mut app = App::new(settings, data, proxy, player, ask);
+    let mut app = App::new(settings, lists, data, proxy, player, ask);
     (app.away, app.with_media) = (away, media);
     let _ = events.run_app(&mut app);
 }
 
-fn ui(settings: &Settings, library: &[Arc<Track>], size: (f32, f32), scale: f32) -> Ui {
+fn ui(settings: &Settings, library: &[Arc<Track>], lists: &Lists, size: (f32, f32), scale: f32) -> Ui {
     let mut ui = Ui::new(scale, size, settings.sort);
     ui.has_folder = !settings.folders.is_empty();
     ui.can_convert = copy::ffmpeg().is_some();
@@ -105,6 +116,7 @@ fn ui(settings: &Settings, library: &[Arc<Track>], size: (f32, f32), scale: f32)
     ui.now.shuffle = settings.shuffle;
     ui.sound = settings.sound.clone().unwrap_or_default();
     ui.set_tracks(library.to_vec());
+    ui.set_lists(lists.show(library));
     ui
 }
 
@@ -113,15 +125,15 @@ fn repeat(n: u8) -> Repeat {
 }
 
 impl App {
-    fn new(settings: Settings, data: PathBuf, proxy: EventLoopProxy<Msg>, player: Player, ask: Sender<Ask>) -> App {
+    fn new(settings: Settings, lists: Lists, data: PathBuf, proxy: EventLoopProxy<Msg>, player: Player, ask: Sender<Ask>) -> App {
         let library = library::load(&data.join("library.json"));
-        let mut ui = ui(&settings, &library, (0.0, 0.0), 1.0);
+        let mut ui = ui(&settings, &library, &lists, (0.0, 0.0), 1.0);
         ui.now.repeat = repeat(settings.repeat);
         let random = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
         let now = Instant::now();
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
-            proxy, data, settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, copying: None, lost: None, closing: false, window: None, dirty: Dirty::All, stepped: now,
+            proxy, data, settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, copying: None, changing: None, changes: VecDeque::new(), lost: None, closing: false, window: None, dirty: Dirty::All, stepped: now,
             mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: false,
         };
         app.set_volume();
@@ -279,6 +291,7 @@ impl App {
             let same = self.library.len() == tracks.len() && self.library.iter().zip(&tracks).all(|(a, b)| Arc::ptr_eq(a, b));
             if !same {
                 self.ui.set_tracks(tracks.clone());
+                self.ui.set_lists(self.lists.show(&tracks));
                 self.library = tracks;
                 if done {
                     let (file, tracks) = (self.data.join("library.json"), self.library.clone());
@@ -312,9 +325,64 @@ impl App {
         } else if let Some(come) = come {
             self.ui.say(format!("“{}” is connected", come.name));
         }
+        // What it says of a song may have changed.
+        if self.ui.now.track.is_some() {
+            let new = now.iter().filter(|i| self.ipods.iter().all(|k| !Arc::ptr_eq(i, k)));
+            let songs: HashMap<&Path, &Arc<Track>> = new.flat_map(|i| &i.songs).map(|t| (t.path.as_path(), t)).collect();
+            self.queue.renew(&songs);
+            let same = self.ui.now.track.as_ref().and_then(|t| songs.get(t.path.as_path()).filter(|n| ***n != *t));
+            if let Some(track) = same.map(|t| Arc::clone(t)) {
+                if let Some(media) = &self.media {
+                    media.show_song(&track, self.ui.cover.as_ref());
+                }
+                if let Some((window, _)) = &self.window {
+                    window.set_title(&title(Some(&track)));
+                }
+                self.ui.now.track = Some(track);
+            }
+        }
         self.ipods = now.clone();
         self.ui.set_ipods(now);
         self.dirty = Dirty::All;
+    }
+
+    fn change(&mut self, place: Place, change: Change) {
+        match place {
+            Some(root) => {
+                self.changes.push_back((root, change));
+                self.next_change();
+            }
+            None => {
+                let (Ok(said) | Err(said)) = self.lists.apply(&change);
+                self.ui.say(said);
+                self.ui.set_lists(self.lists.show(&self.library));
+            }
+        }
+    }
+
+    /// One at a time: each reads the list as the one before has left it.
+    fn next_change(&mut self) {
+        if self.changing.is_none() && let Some((root, change)) = self.changes.pop_front() {
+            let proxy = self.proxy.clone();
+            self.changing = Some((root.clone(), Changing::start(root, change, move |done| drop(proxy.send_event(Msg::Changed(done))))));
+        }
+        self.ui.changing = self.changing.iter().map(|c| &c.0).chain(self.changes.iter().map(|c| &c.0)).cloned().collect();
+    }
+
+    fn changed(&mut self, done: Result<String, String>) {
+        let root = self.changing.take().map(|c| c.0);
+        if done.is_err() && let Some(root) = root.filter(|r| !r.is_dir()) {
+            self.changes.retain(|c| c.0 != root);
+        }
+        let (Ok(said) | Err(said)) = done;
+        self.ui.say(said);
+        self.next_change();
+        let _ = self.ask.send(Ask::Look);
+        self.dirty = Dirty::All;
+    }
+
+    fn is_busy(&self) -> bool {
+        self.copying.is_some() || self.changing.is_some()
     }
 
     fn copy(&mut self, root: PathBuf, songs: Vec<Arc<Track>>) {
@@ -453,7 +521,9 @@ impl App {
                 self.does(all);
                 let _ = self.ask.send(Ask::Eject(root));
             }
-            Act::Close if self.copying.is_some() => {
+            Act::Change(place, change) => self.change(place, change),
+            Act::Clip(text) => clipboard::put(&text),
+            Act::Close if self.is_busy() => {
                 // What was copied has to be listed first; that takes a moment.
                 self.closing = true;
                 self.act(Act::StopCopying, events);
@@ -553,7 +623,7 @@ impl App {
             return;
         }
         let Ok(mut buffer) = surface.buffer_mut() else { return };
-        let only_strip = what == Dirty::Strip && buffer.age() == 1;
+        let only_strip = what == Dirty::Strip && buffer.age() == 1 && !self.ui.is_covered();
         if let Some(mut canvas) = Canvas::new(bytemuck::cast_slice_mut(&mut buffer), size.width, size.height, &mut self.text) {
             if only_strip { self.ui.paint_strip(&mut canvas) } else { self.ui.paint(&mut canvas) }
         }
@@ -590,8 +660,8 @@ impl App {
     fn key(&mut self, key: &WinitKey, events: &ActiveEventLoop) {
         let control = self.keys.control_key();
         let key = match key {
-            WinitKey::Named(NamedKey::ArrowLeft) if control => return self.act(Act::Step(false), events),
-            WinitKey::Named(NamedKey::ArrowRight) if control => return self.act(Act::Step(true), events),
+            WinitKey::Named(NamedKey::ArrowLeft) if control && !self.ui.is_writing() => return self.act(Act::Step(false), events),
+            WinitKey::Named(NamedKey::ArrowRight) if control && !self.ui.is_writing() => return self.act(Act::Step(true), events),
             WinitKey::Named(NamedKey::MediaPlayPause) => return self.act(Act::Toggle, events),
             WinitKey::Named(NamedKey::MediaTrackNext) => return self.act(Act::Step(true), events),
             WinitKey::Named(NamedKey::MediaTrackPrevious) => return self.act(Act::Step(false), events),
@@ -608,12 +678,19 @@ impl App {
                 NamedKey::Escape => Key::Escape,
                 NamedKey::Backspace => Key::Backspace,
                 NamedKey::Space => Key::Space,
+                NamedKey::Tab => Key::Tab,
+                NamedKey::Delete => Key::Delete,
+                NamedKey::F2 => Key::Edit,
                 NamedKey::ContextMenu => Key::Menu,
                 NamedKey::F10 if self.keys.shift_key() => Key::Menu,
                 _ => return,
             },
             WinitKey::Character(c) if control && !self.keys.alt_key() => match c.as_str() {
                 "f" | "F" => Key::Find,
+                "a" | "A" => Key::All,
+                "c" | "C" => Key::Copy,
+                "x" | "X" => Key::Cut,
+                "v" | "V" => return self.ui.typed(&clipboard::get().unwrap_or_default()),
                 _ => return,
             },
             // AltGr writes letters too.
@@ -680,7 +757,13 @@ impl ApplicationHandler<Msg> for App {
             }
             Msg::Copy(told) => {
                 self.copy_says(told);
-                if self.closing && self.copying.is_none() {
+                if self.closing && !self.is_busy() {
+                    self.act(Act::Close, events);
+                }
+            }
+            Msg::Changed(done) => {
+                self.changed(done);
+                if self.closing && !self.is_busy() {
                     self.act(Act::Close, events);
                 }
             }
@@ -719,7 +802,10 @@ impl ApplicationHandler<Msg> for App {
                 self.ui.set_scale(scale_factor as f32);
                 self.dirty = Dirty::All;
             }
-            WindowEvent::ModifiersChanged(keys) => self.keys = keys.state(),
+            WindowEvent::ModifiersChanged(keys) => {
+                self.keys = keys.state();
+                (self.ui.shift, self.ui.control) = (self.keys.shift_key(), self.keys.control_key());
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 self.key(&event.logical_key, events);
                 self.dirty = Dirty::All;
@@ -731,7 +817,7 @@ impl ApplicationHandler<Msg> for App {
                 }
                 let icon = match self.edge() {
                     Some(e) => e.into(),
-                    None if self.ui.hover == Hit::Search => CursorIcon::Text,
+                    None if matches!(self.ui.hover, Hit::Search | Hit::Field(_)) => CursorIcon::Text,
                     None => CursorIcon::Default,
                 };
                 if let Some((window, _)) = &self.window {
@@ -820,6 +906,7 @@ impl ApplicationHandler<Msg> for App {
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.copying = None; // waits for it
+        self.changing = None;
         self.save();
         self.player.stop();
     }
@@ -862,7 +949,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
     let (tell, found) = std::sync::mpsc::channel();
     Scanner::default().start(settings.folders.clone(), library::load(&data.join("library.json")), move |f| drop(tell.send(f)));
     let library = found.iter().find_map(|f| if let Found::All(t) = f { Some(t) } else { None }).unwrap_or_default();
-    let mut ui = ui(settings, &library, size, scale);
+    let mut ui = ui(settings, &library, &Lists::load(data, Path::new("")), size, scale);
     let songs = ui.all_songs();
     if page != "empty" && let Some(track) = songs.get(3) {
         ui.now.track = Some(track.clone());
@@ -870,6 +957,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
         ui.set_cover(cover::find(track));
     }
     let mut acts = vec![];
+    let ipods_shown = !ipods.is_empty();
     let ipods: Vec<_> = ipods.iter().filter_map(|i| ipod::look(i, data)).map(Arc::new).collect();
     if let Some(ipod) = ipods.first() {
         // One of its songs is playing.
@@ -917,6 +1005,40 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
             ui.mouse_right((520.0 * scale, y));
             ui.key(Key::Down, &mut acts);
             ui.key(Key::Down, &mut acts);
+        }
+        "lists" | "lists-menu" | "add" | "name" | "delete" | "edit" | "edit-all" | "new-list" => {
+            if ipods_shown && !page.starts_with("lists") {
+                ui.open_tab(0);
+            } else if page.starts_with("lists") || page == "delete" || page == "name" {
+                if ipods_shown { ui.open_tab(3) } else { ui.show(View::Playlists) }
+            }
+            (0..2).for_each(|_| ui.key(Key::Down, &mut acts));
+            let many = |ui: &mut Ui, acts: &mut Vec<Act>, n: usize| (0..n).for_each(|_| ui.key(Key::Down, acts));
+            match page {
+                "lists-menu" | "add" => {
+                    ui.mouse_right((520.0 * scale, 260.0 * scale));
+                    if page == "add" {
+                        many(&mut ui, &mut acts, 4);
+                        ui.key(Key::Enter, &mut acts);
+                    }
+                }
+                "name" | "edit" => ui.key(Key::Edit, &mut acts),
+                "delete" => ui.key(Key::Delete, &mut acts),
+                "edit-all" => {
+                    ui.open_tab(1);
+                    ui.mouse_right((520.0 * scale, 260.0 * scale));
+                    many(&mut ui, &mut acts, 7);
+                    ui.key(Key::Enter, &mut acts);
+                }
+                "new-list" => {
+                    ui.show(View::Albums);
+                    ui.mouse_right((520.0 * scale, 260.0 * scale));
+                    many(&mut ui, &mut acts, 6);
+                    ui.key(Key::Enter, &mut acts);
+                    ui.key(Key::Enter, &mut acts);
+                }
+                _ => {}
+            }
         }
         "message" => ui.say("Can't play “Something”: there is no sound in this file".into()),
         _ => (0..2).for_each(|_| ui.key(Key::Down, &mut acts)),

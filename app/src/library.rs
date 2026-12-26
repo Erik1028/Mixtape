@@ -34,6 +34,25 @@ pub struct Track {
     /// On an iPod: what its picture is found by there.
     #[serde(skip)]
     pub art: (u64, u32),
+    /// On an iPod: its number in the list there, and what else the list says.
+    #[serde(skip)]
+    pub id: u32,
+    #[serde(skip)]
+    pub more: Option<Box<More>>,
+}
+
+/// What can be changed on an iPod's song besides its title, artist and album.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct More {
+    /// Only if the list says it.
+    pub album_artist: String,
+    pub genre: String,
+    pub composer: String,
+    pub year: u32,
+    pub track: u32,
+    pub disc: u32,
+    /// 0 to 5.
+    pub stars: u8,
 }
 
 impl Track {
@@ -64,6 +83,8 @@ impl Track {
     pub fn on_ipod(t: &mixtape_core::read::Track, path: PathBuf, gone: bool) -> Track {
         let text = |s: &Option<String>| s.as_deref().unwrap_or_default().trim().to_string();
         let mut song = Track { path, title: text(&t.title), artist: text(&t.artist), album: text(&t.album), album_artist: text(&t.album_artist), gone, art: (t.dbid, t.image_id), ..Track::default() };
+        song.more = Some(Box::new(More { album_artist: song.album_artist.clone(), genre: text(&t.genre), composer: text(&t.composer), year: t.year, track: t.track_number, disc: t.disc_number, stars: (t.rating / 20).min(5) }));
+        song.id = t.id;
         song.place = t.disc_number.clamp(1, 1000) * 1000 + t.track_number.min(999);
         song.seconds = t.length_ms as f64 / 1000.0;
         if song.title.is_empty() {

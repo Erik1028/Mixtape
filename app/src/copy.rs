@@ -10,7 +10,7 @@ use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey};
 use mixtape_core::Error;
 use mixtape_core::device::Device;
-use mixtape_core::put::{self, Adder, Copied, Song};
+use mixtape_core::put::{self, Writer, Copied, Song};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -104,13 +104,13 @@ impl Drop for Temp {
 
 fn copy(root: &Path, songs: &[Arc<Track>], ffmpeg: Option<&Path>, data: &Path, stop: &AtomicBool, tell: &dyn Fn(Told)) -> Outcome {
     let mut outcome = Outcome::default();
-    let mut adder = match open(root) {
-        Ok(adder) => adder,
+    let mut writer = match open(root) {
+        Ok(writer) => writer,
         Err(why) => return Outcome { trouble: Some(why), ..outcome },
     };
     let unfinished = data.join("unfinished.json");
     let left: Vec<Copied> = std::fs::read(&unfinished).ok().and_then(|f| serde_json::from_slice(&f).ok()).unwrap_or_default();
-    let cleaned = adder.clean(&left);
+    let cleaned = writer.clean(&left);
     // Those that are on another iPod wait for that one.
     let mut copied = if cleaned > 0 { vec![] } else { left };
     let before = copied.len();
@@ -147,7 +147,7 @@ fn copy(root: &Path, songs: &[Arc<Track>], ffmpeg: Option<&Path>, data: &Path, s
                     outcome.trouble = Some("The iPod is full".into());
                     return Err(String::new());
                 }
-                adder.add(&file, &song, &go_on).map_err(|e| {
+                writer.add(&file, &song, &go_on).map_err(|e| {
                     if !root.join("iPod_Control").is_dir() {
                         outcome.trouble = Some("The iPod was disconnected".into());
                     } else if matches!(&e, Error::Io(e) if e.kind() == ErrorKind::StorageFull) {
@@ -172,7 +172,7 @@ fn copy(root: &Path, songs: &[Arc<Track>], ffmpeg: Option<&Path>, data: &Path, s
     let _ = std::fs::remove_dir(&temp);
     if outcome.copied > 0 {
         tell(Told::At(outcome.copied + outcome.failed.len(), String::new()));
-        if let Err(why) = adder.save() {
+        if let Err(why) = writer.save() {
             outcome.copied = 0;
             let why = if root.join("iPod_Control").is_dir() { why.to_string() } else { "The iPod was disconnected before its song list was written".into() };
             outcome.trouble = Some(why);
@@ -190,12 +190,13 @@ fn copy(root: &Path, songs: &[Arc<Track>], ffmpeg: Option<&Path>, data: &Path, s
     outcome
 }
 
-fn open(root: &Path) -> Result<Adder, String> {
+/// The iPod there, to be written to: the only way to it.
+pub fn open(root: &Path) -> Result<Writer, String> {
     if !ipod::may_write(root) {
         return Err("This is a test: a real iPod is only read".into());
     }
     let device = Device::find(root, ipod::space(root).map_or(0, |s| s.1)).ok_or("The iPod isn't there")?;
-    Adder::open(device).map_err(|e| e.to_string())
+    Writer::open(device).map_err(|e| e.to_string())
 }
 
 /// The file that is to be copied, what the iPod is told of it, and the file to delete afterwards.

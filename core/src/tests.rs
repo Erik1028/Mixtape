@@ -1,14 +1,14 @@
 //! What `compare/` can't show: writing to a disk, and what is refused. All in folders of their own under %TEMP%.
 
-use crate::chunk::{header, put_u32, text_mhod};
+use crate::chunk::put_u32;
 use crate::device::{Device, Generation, System};
 use crate::edit::{Database, NewTrack, TrackEdit};
 use crate::play_counts::{self, Entry};
-use crate::put::{self, Adder, Song};
+use crate::put::{self, Song, Writer};
 use crate::read::Library;
 use crate::safe_write::{self, Expected};
 use crate::sign::{self, Scheme};
-use crate::{Error, hash58, mac_time, sysinfo};
+use crate::{Error, hash58, mac_time, sample, sysinfo};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,29 +19,7 @@ fn database() -> Vec<u8> {
 }
 
 fn database_with(header_len: usize) -> Vec<u8> {
-    let mut b = header(b"mhbd", header_len);
-    b[0x10] = 0x13;
-    b[0x14] = 3;
-    for kind in 1..=3u8 {
-        let mut set = header(b"mhsd", 0x60);
-        set[0x0C] = kind;
-        set.extend(header(if kind == 1 { b"mhlt" } else { b"mhlp" }, 0x5C));
-        if kind > 1 {
-            for (name, master, pid) in [("iPod", 1, 0x90), ("Favourites", 0, 0x91)] {
-                let mut list = header(b"mhyp", 0x6C);
-                (list[0x0C], list[0x14], list[0x1C], list[0x2C]) = (1, master, pid, 1);
-                list.extend(text_mhod(1, name));
-                let len = list.len() as u32;
-                put_u32(&mut list, 8, len).unwrap();
-                set.extend(list);
-                set[0x68] += 1;
-            }
-        }
-        let len = set.len() as u32;
-        put_u32(&mut set, 8, len).unwrap();
-        b.extend(set);
-    }
-    let mut db = Database::parse(&b).unwrap();
+    let mut db = sample::empty(header_len, &[("Favourites", 0x91)]);
     for (id, title) in [(101, "Bohemian Rhapsody"), (102, "Képzeld el")] {
         db.add_track(&NewTrack { id, title, artist: "Valaki", location: ":iPod_Control:Music:F00:A.mp3", media_type: 1, ..Default::default() }).unwrap();
     }
@@ -315,20 +293,20 @@ fn songs_are_put_onto_an_ipod() {
 
     let song = Song { title: "Őszi séta".into(), artist: "A".into(), album: "B".into(), album_artist: "Various".into(), genre: "Pop".into(), composer: "C".into(), year: 1999, track_number: 3, total_tracks: 9, disc_number: 2, total_discs: 2,
         length_ms: 1234, bitrate: 256, sample_rate: 44100, kind: put::MP3, has_lyrics: true };
-    let open = || Adder::open(Device::find(&root, 0).unwrap());
-    let mut adder = open().unwrap();
-    adder.add(&one, &song, &|| true).unwrap();
-    adder.add(&two, &Song { title: "two".into(), kind: put::AAC, ..Song::default() }, &|| true).unwrap();
+    let open = || Writer::open(Device::find(&root, 0).unwrap());
+    let mut writer = open().unwrap();
+    writer.add(&one, &song, &|| true).unwrap();
+    writer.add(&two, &Song { title: "two".into(), kind: put::AAC, ..Song::default() }, &|| true).unwrap();
     assert_eq!(fs::read(&list).unwrap(), db, "nothing is listed before it is saved");
     // One that isn't there, an empty one, and one that is stopped halfway: they leave nothing behind.
     let there = files().len();
     fs::write(folder.file("empty.mp3"), "").unwrap();
     let asked = std::cell::Cell::new(0);
     let twice = || asked.replace(asked.get() + 1) < 2;
-    assert!(adder.add(&folder.file("none.mp3"), &song, &|| true).is_err() && adder.add(&folder.file("empty.mp3"), &song, &|| true).is_err());
-    assert!(matches!(adder.add(&one, &song, &twice), Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted));
+    assert!(writer.add(&folder.file("none.mp3"), &song, &|| true).is_err() && writer.add(&folder.file("empty.mp3"), &song, &|| true).is_err());
+    assert!(matches!(writer.add(&one, &song, &twice), Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted));
     assert_eq!((files().len(), there), (old.len() + 2, old.len() + 2));
-    assert_eq!(adder.save().unwrap(), 2);
+    assert_eq!(writer.save().unwrap(), 2);
 
     let bytes = fs::read(&list).unwrap();
     assert_eq!(sign::matches(&bytes, guid), Some(true));
@@ -358,14 +336,30 @@ fn songs_are_put_onto_an_ipod() {
 
     // Given up, or the list was changed by somebody else: all is as it was.
     let old = files();
-    let mut adder = open().unwrap();
-    adder.add(&one, &song, &|| true).unwrap();
-    drop(adder);
+    let mut writer = open().unwrap();
+    writer.add(&one, &song, &|| true).unwrap();
+    drop(writer);
     assert_eq!(files(), old);
-    let mut adder = open().unwrap();
-    adder.add(&one, &song, &|| true).unwrap();
+    let mut writer = open().unwrap();
+    writer.add(&one, &song, &|| true).unwrap();
     fs::write(&list, &db).unwrap();
-    assert!(matches!(adder.save(), Err(Error::Refused(_))) && files() == old && fs::read(&list).unwrap() == db);
+    assert!(matches!(writer.save(), Err(Error::Refused(_))) && files() == old && fs::read(&list).unwrap() == db);
+
+    // Changes alone: the plays that were counted go in with them, and nothing is written when nothing is different.
+    let now = || fs::read(&list).unwrap();
+    assert_eq!((open().unwrap().save().unwrap(), now() == db), (0, true));
+    fs::write(&counts, &played).unwrap();
+    let mut writer = open().unwrap();
+    let first = before.tracks[0].id;
+    assert!(writer.database().edit_track(first, &TrackEdit { title: Some("Más"), rating: Some(100), ..TrackEdit::default() }));
+    let pid = writer.database().create_playlist("Új").unwrap();
+    assert!(writer.database().add_to_playlist(pid, &[first]));
+    assert_eq!(writer.save().unwrap(), 0);
+    let after = Library::read(&now()).unwrap();
+    assert_eq!((after.tracks[0].title.as_deref(), after.tracks[0].rating, after.tracks[0].play_count, counts.exists()), (Some("Más"), 100, before.tracks[0].play_count + 3, false));
+    assert!(after.tracks[1..].iter().zip(&before.tracks[1..]).all(|(a, b)| a.play_count == b.play_count + 3 && a.title == b.title) && sign::matches(&now(), guid) == Some(true));
+    let new = after.playlists.iter().find(|p| p.pid == pid).unwrap();
+    assert_eq!((new.name.as_str(), &new.tracks, new.is_smart, after.playlists.len()), ("Új", &vec![first], false, before.playlists.len() + 1));
 
     // Those that are never written to.
     let refused = || matches!(open(), Err(Error::Refused(_)));

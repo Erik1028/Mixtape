@@ -81,6 +81,24 @@ impl Text {
         size.cx
     }
 
+    /// How far from the left each place between letters is, the one before the first and the one after the last too.
+    pub fn stops(&mut self, font: Font, text: &str) -> Vec<f32> {
+        self.choose(font);
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let mut ends = vec![0i32; wide.len()];
+        let mut size = SIZE::default();
+        if !wide.is_empty() {
+            // SAFETY: there is one number for each letter that is passed.
+            let _ = unsafe { GetTextExtentExPointW(self.dc, PCWSTR(wide.as_ptr()), wide.len() as i32, 0, None, Some(ends.as_mut_ptr()), &mut size) };
+        }
+        let mut n = 0;
+        let after = |c: char| {
+            n += c.len_utf16();
+            ends[n - 1] as f32
+        };
+        [0.0].into_iter().chain(text.chars().map(after)).collect()
+    }
+
     /// The text, cut off with three dots if it is wider than `max`.
     pub fn mask(&mut self, font: Font, text: &str, max: i32) -> &Mask {
         let max = max.clamp(0, WIDTH);

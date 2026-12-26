@@ -7,6 +7,10 @@ edition.workspace = true
 [dependencies]
 sha1 = "0.10"
 
+[features]
+# Small databases for tests.
+sample = []
+
 [[bin]]
 name = "mixtape-cli"
 path = "src/bin/cli.rs"

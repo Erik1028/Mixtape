@@ -102,13 +102,11 @@ impl Settings {
     }
 }
 
-/// Replace a file in one step, so that there is always a whole one.
-pub fn write(file: &Path, bytes: &[u8]) {
+/// Replace a file in one step, so that there is always a whole one. False if it couldn't be.
+pub fn write(file: &Path, bytes: &[u8]) -> bool {
     let new = file.with_extension("new");
     let _ = file.parent().map(std::fs::create_dir_all);
-    if std::fs::write(&new, bytes).is_ok() {
-        let _ = std::fs::rename(&new, file);
-    }
+    std::fs::write(&new, bytes).and_then(|_| std::fs::rename(&new, file)).is_ok()
 }
 
 #[cfg(test)]

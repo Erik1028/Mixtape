@@ -41,7 +41,7 @@ fn for_a_song() {
     let p = row(&ui, 2);
     assert_eq!((title(&ui, 0), title(&ui, 2)), ("s00", "s02"));
     ui.mouse_right(p);
-    assert_eq!((texts(&ui), ui.selected), (["Play", "Play next", "Add to queue", "Go to album", "Go to artist", "Show in folder"].map(String::from).to_vec(), Some(2)));
+    assert_eq!((texts(&ui), ui.selected), (["Play", "Play next", "Add to queue", "Add to playlist", "Go to album", "Go to artist", "Show in folder"].map(String::from).to_vec(), Some(2)));
     // As a double click: the list goes on after it.
     assert!(matches!(&choose(&mut ui, "Play")[..], [Act::Play(songs, 2)] if songs.len() == 64 && songs[2].title == "s02"));
     ui.mouse_right(p);
@@ -127,7 +127,7 @@ fn by_the_keys() {
     ui.key(Key::Menu, &mut acts);
     assert!(ui.selected == Some(63) && ui.hover == Hit::Menu(0) && ui.scroll == ui.most_scroll());
     ui.key(Key::Up, &mut acts);
-    assert_eq!(ui.hover, Hit::Menu(texts(&ui).len() as u8 - 1)); // around
+    assert_eq!(ui.hover, Hit::Menu(texts(&ui).len() as u16 - 1)); // around
     (0..2).for_each(|_| ui.key(Key::Down, &mut acts));
     ui.key(Key::Enter, &mut acts);
     assert!(matches!(&acts[..], [Act::Queue(songs, true)] if songs.len() == 1) && ui.menu.is_none());
@@ -141,7 +141,7 @@ fn for_albums_artists_and_the_song_that_plays() {
     let mut ui = ui();
     ui.show(View::Albums);
     ui.mouse_right(row(&ui, 0));
-    assert_eq!(texts(&ui), ["Open", "Play", "Shuffle", "Play next", "Add to queue"]);
+    assert_eq!(texts(&ui), ["Open", "Play", "Shuffle", "Play next", "Add to queue", "Add to playlist"]);
     assert!(matches!(&choose(&mut ui, "Play")[..], [Act::Play(songs, 0)] if songs.len() == 2 && songs[0].title == "Exit"));
     ui.mouse_right(row(&ui, 0));
     assert!(matches!(&choose(&mut ui, "Add to queue")[..], [Act::Queue(songs, false)] if songs.len() == 2));
@@ -158,7 +158,7 @@ fn for_albums_artists_and_the_song_that_plays() {
     assert!(ui.menu.is_none(), "nothing plays");
     ui.now.track = Some(ui.here.tracks[10].clone());
     ui.mouse_right((deck.x + 60.0, deck.y + 20.0));
-    assert_eq!(texts(&ui), ["Go to album", "Go to artist", "Show in folder"]);
+    assert_eq!(texts(&ui), ["Add to playlist", "Go to album", "Go to artist", "Show in folder"]);
     assert!(!ui.menu.as_ref().unwrap().items[0].line, "no line at the top");
     choose(&mut ui, "Go to album");
     assert_eq!((ui.rows.len(), title(&ui, ui.selected.unwrap())), (60, ui.here.tracks[10].title.as_str()));
@@ -216,7 +216,7 @@ fn with_an_ipod() {
     ui.mouse_right(row(&ui, 0));
     assert!(matches!(&choose(&mut ui, "Play")[..], [Act::Play(songs, 0)] if songs.iter().map(|t| t.title.as_str()).eq(["p3", "p0", "p3"])));
     ui.mouse_right(row(&ui, 1));
-    assert!(texts(&ui)[1..].iter().all(|t| t.starts_with('-')), "an empty one: {:?}", texts(&ui));
+    assert_eq!(texts(&ui)[1..], ["-Play", "-Shuffle", "-Play next", "-Add to queue", "-Add to playlist", "Rename…", "Delete…"], "an empty one");
     ui.close_menu();
     ui.mouse_right({ let r = ui.places().ipods[0]; (r.x + 30.0, r.y + 9.0) });
     assert!(matches!(&choose(&mut ui, "Eject")[..], [Act::Eject(root)] if root == Path::new("X:/")));
@@ -240,8 +240,197 @@ fn it_is_always_inside_the_window() {
             let (all, items) = ui.menu_places(menu);
             assert!(all.x > 0.0 && all.y > 0.0 && all.right() < w && all.bottom() < h, "{w} {h} {scale} {p:?}: {all:?}");
             assert!(items.windows(2).all(|p| p[0].bottom() <= p[1].y) && items[0].y > all.y && items.last().unwrap().bottom() < all.bottom());
-            assert!(items.len() == 7 && menu.items.iter().filter(|i| i.line).count() == 2);
+            assert!(items.len() == 8 && menu.items.iter().filter(|i| i.line).count() == 3);
             ui.close_menu();
         }
     }
+}
+
+fn lists(ui: &mut Ui, n: usize) {
+    let songs = ui.here.tracks[..2].to_vec();
+    ui.set_lists((1..=n).map(|i| List { pid: i as u64, name: format!("L{i}"), songs: if i == 1 { vec![songs[0].clone(), songs[1].clone(), songs[0].clone()] } else { vec![] }, ..List::default() }).collect());
+}
+
+/// Through "Add to playlist" to this item there.
+fn add(ui: &mut Ui, p: (f32, f32), text: &str) -> Vec<Act> {
+    ui.mouse_right(p);
+    let menu = ui.menu.as_ref().unwrap();
+    let r = ui.menu_places(menu).1[menu.items.iter().position(|i| i.pick == Pick::AddTo).unwrap()];
+    let mut acts = vec![];
+    ui.mouse_down((r.x + 30.0, r.y + 10.0), false, &mut acts);
+    assert!(acts.is_empty() && ui.menu.is_some());
+    choose(ui, text)
+}
+
+#[test]
+fn into_a_playlist() {
+    let mut ui = ui();
+    lists(&mut ui, 2);
+    let p = row(&ui, 1);
+    let acts = add(&mut ui, p, "L2");
+    assert!(matches!(&acts[..], [Act::Change(None, Change::Add((2, name), songs))] if name == "L2" && songs.len() == 1 && songs[0].title == "s01"));
+    assert!(add(&mut ui, p, "New playlist…").is_empty() && ui.is_writing());
+    ui.typed("Új");
+    let mut acts = vec![];
+    ui.key(Key::Enter, &mut acts);
+    assert!(matches!(&acts[..], [Act::Change(None, Change::NewList(name, songs))] if name == "Új" && songs.len() == 1));
+    // An album; and the song that plays.
+    ui.show(View::Albums);
+    let p = row(&ui, 0);
+    assert!(matches!(&add(&mut ui, p, "L1")[..], [Act::Change(None, Change::Add(_, songs))] if songs.len() == 2));
+    ui.now.track = Some(ui.here.tracks[3].clone());
+    let deck = ui.places().deck;
+    assert!(matches!(&add(&mut ui, (deck.x + 60.0, deck.y + 20.0), "L1")[..], [Act::Change(None, Change::Add(_, songs))] if songs[0].title == "Alone"));
+
+    // By the keys, with more playlists than fit: always the chosen one is seen.
+    lists(&mut ui, 60);
+    ui.show(View::Songs);
+    ui.selected = Some(0);
+    let mut acts = vec![];
+    [Key::Menu, Key::Down, Key::Down, Key::Down, Key::Enter].iter().for_each(|k| ui.key(*k, &mut acts));
+    assert_eq!((ui.hover, ui.menu.as_ref().unwrap().items.len()), (Hit::Menu(0), 61));
+    let seen = |ui: &Ui| ui.menu_places(ui.menu.as_ref().unwrap()).1.iter().enumerate().filter(|(_, r)| r.w > 0.0).map(|(i, _)| i).collect::<Vec<_>>();
+    let many = seen(&ui).len();
+    assert!(many > 15 && many < 30);
+    for by in [Key::Up, Key::Down, Key::Down, Key::Down] {
+        ui.key(by, &mut acts);
+        let Hit::Menu(i) = ui.hover else { panic!() };
+        let all = ui.menu_places(ui.menu.as_ref().unwrap()).0;
+        assert!(seen(&ui).contains(&(i as usize)) && all.y > 0.0 && all.bottom() < 720.0);
+    }
+    (0..40).for_each(|_| ui.key(Key::Down, &mut acts));
+    assert_eq!((ui.hover, seen(&ui).last()), (Hit::Menu(42), Some(&42)));
+    ui.wheel(-50.0, &mut acts);
+    assert_eq!(seen(&ui).last(), Some(&60));
+    ui.wheel(50.0, &mut acts);
+    assert_eq!(seen(&ui)[0], 0);
+    assert!(acts.is_empty() && ui.target == 0.0);
+    (0..42).for_each(|_| ui.key(Key::Down, &mut acts));
+    let Hit::Menu(i) = ui.hover else { panic!() };
+    ui.key(Key::Enter, &mut acts);
+    assert!(matches!(&acts[..], [Act::Change(None, Change::Add((pid, _), _))] if *pid == i as u64) && ui.menu.is_none());
+}
+
+#[test]
+fn in_a_playlist_and_among_them() {
+    let mut ui = ui();
+    lists(&mut ui, 3);
+    ui.show(View::Playlists);
+    // Beside them all: only a new one.
+    let empty = row(&ui, 9);
+    ui.mouse_right(empty);
+    assert_eq!(texts(&ui), ["New playlist…"]);
+    choose(&mut ui, "New playlist…");
+    ui.key(Key::Escape, &mut vec![]);
+    ui.mouse_right(row(&ui, 1));
+    choose(&mut ui, "Rename…");
+    ui.typed("Másik");
+    let mut acts = vec![];
+    ui.key(Key::Enter, &mut acts);
+    assert!(matches!(&acts[..], [Act::Change(None, Change::Rename((2, _), name))] if name == "Másik"));
+    ui.mouse_right(row(&ui, 2));
+    choose(&mut ui, "Delete…");
+    ui.key(Key::Enter, &mut acts);
+    assert!(matches!(&acts[1..], [Act::Change(None, Change::Delete((3, _)))]));
+    // It is gone now: the one that took its place is selected, here the one before it.
+    lists(&mut ui, 2);
+    assert_eq!((ui.selected, ui.rows.len()), (Some(1), 2));
+    ui.key(Key::Delete, &mut acts);
+    assert!(ui.is_writing() && acts.len() == 2);
+    ui.key(Key::Escape, &mut acts);
+    ui.key(Key::Edit, &mut acts);
+    assert!(ui.is_writing());
+    ui.key(Key::Escape, &mut acts);
+
+    // Inside: the second time that the song is in it.
+    acts.clear();
+    ui.selected = Some(0);
+    ui.key(Key::Enter, &mut acts);
+    assert!(ui.is_inside() && ui.rows.len() == 3 && matches!(&ui.view, View::Playlist(k) if k == "1"));
+    ui.mouse_right(row(&ui, 2));
+    assert!(matches!(&choose(&mut ui, "Remove from this playlist")[..], [Act::Change(None, Change::Remove((1, _), song, 1))] if song.title == title(&ui, 0)));
+    ui.selected = Some(1);
+    ui.key(Key::Delete, &mut acts);
+    assert!(matches!(&acts[..], [Act::Change(None, Change::Remove((1, _), song, 0))] if song.title == title(&ui, 1)));
+    // While searching "Delete" isn't for the list; and in no other list is there anything to take out.
+    ui.typing = true;
+    ui.key(Key::Delete, &mut acts);
+    ui.typing = false;
+    ui.show(View::Songs);
+    ui.selected = Some(1);
+    [Key::Delete, Key::Edit, Key::Tab, Key::All, Key::Copy].iter().for_each(|k| ui.key(*k, &mut acts));
+    assert!(acts.len() == 1 && ui.dialog.is_none());
+    // The list that is shown is deleted.
+    ui.show(View::Playlists);
+    ui.open(0, &mut acts);
+    ui.set_lists(vec![]);
+    assert!(ui.view == View::Playlists && ui.rows.len() == 0 && ui.selected.is_none());
+}
+
+#[test]
+fn an_ipods_own_playlists() {
+    let mut ui = ui();
+    lists(&mut ui, 2);
+    let mut ipod = sample(Path::new("X:/"), 6);
+    ipod.playlists.push(List { pid: 13, name: "Rules".into(), songs: ipod.songs[..1].to_vec(), fixed: true, lost: 0 });
+    let mut loose = Track::named("loose", "A", "B");
+    loose.path = "X:/Music/a.flac".into();
+    ipod.files = vec![Arc::new(loose)];
+    ui.set_ipods(vec![Arc::new(ipod.clone())]);
+    ui.show_ipod(0);
+    let p = row(&ui, 0);
+    ui.mouse_right(p);
+    let menu = ui.menu.as_ref().unwrap();
+    let r = ui.menu_places(menu).1[menu.items.iter().position(|i| i.pick == Pick::AddTo).unwrap()];
+    ui.mouse_down((r.x + 30.0, r.y + 10.0), false, &mut vec![]);
+    assert_eq!(texts(&ui), ["New playlist…", "Party", "Empty"], "its own, and none that rules fill");
+    assert!(matches!(&choose(&mut ui, "Party")[..], [Act::Change(Some(root), Change::Add((11, _), _))] if root == Path::new("X:/")));
+    ui.mouse_right(p);
+    choose(&mut ui, "Edit info…");
+    assert!(ui.is_writing());
+    ui.key(Key::Escape, &mut vec![]);
+    // An album: all its songs, those without a file too.
+    let mut some = ipod.clone();
+    some.songs = sample(Path::new("X:/"), 2).songs;
+    ui.set_ipods(vec![Arc::new(some)]);
+    ui.open_tab(1);
+    ui.mouse_right(row(&ui, 0));
+    choose(&mut ui, "Edit info…");
+    ui.key(Key::Tab, &mut vec![]);
+    ui.typed("Más");
+    let mut acts = vec![];
+    ui.key(Key::Enter, &mut acts);
+    assert!(matches!(&acts[..], [Act::Change(Some(_), Change::Edit(songs, _))] if songs.len() == 3 && songs[2].gone), "{acts:?}");
+    // Rules fill it: it can be renamed or deleted, but nothing taken out.
+    ui.set_ipods(vec![Arc::new(ipod.clone())]);
+    ui.open_tab(3);
+    ui.mouse_right(row(&ui, 2));
+    assert!(texts(&ui).contains(&"Delete…".into()));
+    ui.close_menu();
+    ui.open(2, &mut acts);
+    ui.mouse_right(row(&ui, 0));
+    assert!(!texts(&ui).contains(&"Remove from this playlist".into()));
+    ui.close_menu();
+    ui.key(Key::Delete, &mut acts);
+    assert_eq!(acts.len(), 1);
+    // Songs of its folder are in no list.
+    ui.open_tab(4);
+    ui.mouse_right(row(&ui, 0));
+    assert_eq!(texts(&ui), ["Play", "Play next", "Add to queue", "Show in folder"]);
+    ui.close_menu();
+    // One that isn't written to says why; and has no tab for playlists if it has none.
+    ipod.refuses = Some("Not this one".into());
+    ui.set_ipods(vec![Arc::new(ipod.clone())]);
+    ui.open_tab(0);
+    ui.mouse_right(p);
+    let menu = ui.menu.as_ref().unwrap();
+    let r = ui.menu_places(menu).1[menu.items.iter().position(|i| i.pick == Pick::AddTo).unwrap()];
+    ui.mouse_down((r.x + 30.0, r.y + 10.0), false, &mut acts);
+    assert!(ui.menu.is_none() && ui.message.as_ref().unwrap().0 == "Not this one" && acts.len() == 1);
+    ipod.playlists.clear();
+    ui.set_ipods(vec![Arc::new(ipod.clone())]);
+    assert!(!ui.tabs().contains(&View::Playlists));
+    ipod.refuses = None;
+    ui.set_ipods(vec![Arc::new(ipod)]);
+    assert!(ui.tabs().contains(&View::Playlists));
 }

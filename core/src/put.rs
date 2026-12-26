@@ -1,5 +1,5 @@
-//! Putting songs onto an iPod: first the files, then the database that lists them. Until the database is written, all
-//! that was copied can be taken back, and is, if anything goes wrong.
+//! Writing to an iPod: songs, and changes to what its database says. First the files, then the database that lists
+//! them. Until the database is written, all that was copied can be taken back, and is, if anything goes wrong.
 
 use crate::device::{Device, Generation, Generation::*, System};
 use crate::edit::{Database, NewTrack, TrackEdit};
@@ -40,20 +40,20 @@ pub struct Song {
 pub fn refusal(device: &Device, system: &System) -> Option<String> {
     let model = device.model.unwrap_or("iPod");
     Some(match (system, device.scheme, device.signature_matches) {
-        (System::Encore(_) | System::Rockbox(_), ..) => format!("This iPod runs {}: copying to its Music folder isn't done yet", system.name().unwrap_or_default()),
-        _ if device.generation == Generation::Unknown => "It isn't known which iPod this is, so nothing is copied to it".into(),
-        _ if device.generation == Generation::Shuffle => "Copying to an iPod shuffle isn't done yet".into(),
+        (System::Encore(_) | System::Rockbox(_), ..) => format!("This iPod runs {}, and its songs can't be changed from here yet", system.name().unwrap_or_default()),
+        _ if device.generation == Generation::Unknown => "It isn't known which iPod this is, so nothing is written to it".into(),
+        _ if device.generation == Generation::Shuffle => "An iPod shuffle can't be written to yet".into(),
         // The later ones want it signed: if it isn't, something is wrong already.
         (_, Scheme::None, _) if matches!(device.generation, Fourth | Photo | Mini1 | Mini2 | Video | Nano1 | Nano2) => return None,
         (_, Scheme::Hash58, Some(true)) if !matches!(device.generation, Nano5 | Nano6 | Nano7) => return None,
         // It would show no songs at all afterwards.
         (_, Scheme::None | Scheme::Hash58, _) if !matches!(device.generation, Nano5 | Nano6 | Nano7) => format!("This {model} wants its list signed, and that can't be done for it yet"),
-        _ => format!("The song list of an {model} can't be signed, so nothing is copied to it"),
+        _ => format!("The song list of an {model} can't be signed, so nothing is written to it"),
     })
 }
 
-/// Songs on their way to an iPod. Dropped without [`Adder::save`], the files it copied are deleted again.
-pub struct Adder {
+/// An iPod that is being changed. Dropped without [`Writer::save`], the files it copied are deleted again.
+pub struct Writer {
     device: Device,
     database: Database,
     /// The database as it was, to see that nobody else has written it meanwhile.
@@ -69,8 +69,8 @@ pub struct Adder {
 /// A file that was copied: where the list says it is, and its size.
 pub type Copied = (String, u32);
 
-impl Adder {
-    pub fn open(device: Device) -> Result<Adder> {
+impl Writer {
+    pub fn open(device: Device) -> Result<Writer> {
         if let Some(why) = refusal(&device, &System::find(&device.root)) {
             return Err(Error::Refused(why));
         }
@@ -95,16 +95,26 @@ impl Adder {
         if folders.is_empty() {
             folders = (0..20).map(|i| (format!("F{i:02}"), 0)).collect();
         }
-        Ok(Adder { device, database, was, warnings: library.warnings.len(), counted, folders, copied: vec![] })
+        Ok(Writer { device, database, was, warnings: library.warnings.len(), counted, folders, copied: vec![] })
     }
 
     /// The iPod was pulled out once before the list was written, and these were left: nothing names them. Delete them.
     pub fn clean(&self, left: &[Copied]) -> usize {
-        let Ok(library) = Library::read(&self.was) else { return 0 };
+        let Ok(library) = self.library() else { return 0 };
         let is_listed = |location: &str| library.tracks.iter().any(|t| t.location.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(location)));
         let ours = |(location, size): &&Copied| location.starts_with(":iPod_Control:Music:") && !is_listed(location) && *size > 0;
         let files = left.iter().filter(ours).filter_map(|(location, size)| Some((self.device.file(location)?, *size as u64)));
         files.filter(|(file, size)| fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() == *size) && fs::remove_file(file).is_ok()).count()
+    }
+
+    /// What it lists, as it was found.
+    pub fn library(&self) -> Result<Library> {
+        Library::read(&self.was)
+    }
+
+    /// To change what it says of the songs and playlists it has.
+    pub fn database(&mut self) -> &mut Database {
+        &mut self.database
     }
 
     /// Copy a file and list it. `go_on` is asked all the time; once it says no, this ends with "interrupted".
@@ -173,17 +183,18 @@ impl Adder {
         Ok((format!(":iPod_Control:Music:{}:{name}", folder.0), to, small))
     }
 
-    /// Write the list with all that was added. How many songs that were.
+    /// Write the list with all that was added and changed. How many songs were added. Nothing is written if it is the
+    /// same as before.
     pub fn save(mut self) -> Result<usize> {
         let added = self.copied.len();
-        if added == 0 {
+        let mut bytes = self.database.to_bytes()?;
+        if bytes == self.was {
             return Ok(0);
         }
         let place = self.device.database();
         if fs::read(&place)? != self.was {
             return Err(Error::Refused("Another program has changed the iPod's song list meanwhile, so it was left alone".into()));
         }
-        let mut bytes = self.database.to_bytes()?;
         sign::sign(&mut bytes, self.device.scheme, self.device.guid.as_deref())?;
         let expected = Expected { tracks: self.database.track_count(), masters: Database::parse(&self.was)?.master_count(), warnings: self.warnings };
         match safe_write::write(&place, &bytes, expected) {
@@ -205,7 +216,7 @@ impl Adder {
     }
 }
 
-impl Drop for Adder {
+impl Drop for Writer {
     fn drop(&mut self) {
         self.copied.iter().for_each(|f| drop(fs::remove_file(f)));
     }
