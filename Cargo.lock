@@ -921,6 +921,7 @@ dependencies = [
  "bytemuck",
  "image",
  "lofty",
+ "mixtape-core",
  "mixtape-player",
  "rfd",
  "serde",

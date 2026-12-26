@@ -61,6 +61,13 @@ impl Media {
         }
     }
 
+    /// Nothing is there to play.
+    pub fn show_nothing(&mut self) {
+        self.playing = None;
+        let clear = || self.controls.DisplayUpdater()?.ClearAll();
+        let _ = clear().and_then(|()| self.controls.SetIsEnabled(false));
+    }
+
     pub fn show_song(&self, track: &Arc<Track>, cover: Option<&RgbaImage>) {
         let show = || -> Result<()> {
             self.controls.SetIsEnabled(true)?;

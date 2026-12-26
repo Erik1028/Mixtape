@@ -1,6 +1,7 @@
 //! The window, and everything between it, the player and the files.
 
 use crate::draw::Canvas;
+use crate::ipod::{self, Ask, Ipod};
 use crate::library::{self, Found, Scanner, Track};
 use crate::media::{Media, Wish};
 use crate::queue::{Do, Queue, Repeat};
@@ -15,6 +16,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -30,6 +32,8 @@ enum Msg {
     Wish(Wish),
     Found(Found),
     Cover(PathBuf, Option<RgbaImage>),
+    /// All that are connected.
+    Ipods(Vec<Arc<Ipod>>),
     /// Chosen, or not.
     Folder(Option<PathBuf>),
 }
@@ -54,6 +58,9 @@ struct App {
     queue: Queue,
     scanner: Scanner,
     library: Vec<Arc<Track>>,
+    ipods: Vec<Arc<Ipod>>,
+    /// The thread that looks for them.
+    ask: Sender<Ask>,
     window: Option<(Rc<Window>, Surface)>,
     dirty: Dirty,
     stepped: Instant,
@@ -69,12 +76,15 @@ struct App {
     unsaved: bool,
 }
 
-pub fn run(settings: Settings, data: PathBuf, away: bool, media: bool) {
+/// `ipods` are folders to take for iPods, besides the drives that are some.
+pub fn run(settings: Settings, data: PathBuf, ipods: Vec<PathBuf>, away: bool, media: bool) {
     let events = EventLoop::<Msg>::with_user_event().build().expect("an event loop");
     let proxy = events.create_proxy();
     let tell = proxy.clone();
     let player = Player::new(Speakers::default(), Some(data.join("levels.txt")), move |e| drop(tell.send_event(Msg::Player(e))));
-    let mut app = App::new(settings, data, proxy, player);
+    let tell = proxy.clone();
+    let ask = ipod::watch(ipods, data.clone(), move |all| drop(tell.send_event(Msg::Ipods(all))));
+    let mut app = App::new(settings, data, proxy, player, ask);
     (app.away, app.with_media) = (away, media);
     let _ = events.run_app(&mut app);
 }
@@ -95,7 +105,7 @@ fn repeat(n: u8) -> Repeat {
 }
 
 impl App {
-    fn new(settings: Settings, data: PathBuf, proxy: EventLoopProxy<Msg>, player: Player) -> App {
+    fn new(settings: Settings, data: PathBuf, proxy: EventLoopProxy<Msg>, player: Player, ask: Sender<Ask>) -> App {
         let library = library::load(&data.join("library.json"));
         let mut ui = ui(&settings, &library, (0.0, 0.0), 1.0);
         ui.now.repeat = repeat(settings.repeat);
@@ -103,7 +113,7 @@ impl App {
         let now = Instant::now();
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
-            proxy, data, settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, window: None, dirty: Dirty::All, stepped: now,
+            proxy, data, settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, window: None, dirty: Dirty::All, stepped: now,
             mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: false,
         };
         app.set_volume();
@@ -149,7 +159,10 @@ impl App {
         if self.ui.now.track.as_ref().is_some_and(|t| t.path == track.path) {
             return;
         }
-        self.settings.last = Some((track.path.clone(), 0.0));
+        // An iPod's song isn't there the next time, most likely.
+        if self.ipod_with(&track).is_none() {
+            self.settings.last = Some((track.path.clone(), 0.0));
+        }
         if let Some(media) = &self.media {
             media.show_song(&track, None);
         }
@@ -157,14 +170,20 @@ impl App {
         if let Some((window, _)) = &self.window {
             window.set_title(&title(Some(&track)));
         }
-        let (proxy, path) = (self.proxy.clone(), track.path.clone());
+        let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let cover = cover::find(&path);
-            let _ = proxy.send_event(Msg::Cover(path, cover));
+            let cover = cover::find(&track);
+            let _ = proxy.send_event(Msg::Cover(track.path.clone(), cover));
         });
     }
 
     fn player_says(&mut self, event: Event) {
+        // The iPod was pulled out: Windows says so a little later. No use in trying the next songs.
+        let here = |s: &App| s.queue.current().and_then(|t| s.ipod_with(t)).is_none_or(|i| i.root.is_dir());
+        if matches!(event, Event::Failed { .. }) && !here(self) {
+            let _ = self.ask.send(Ask::Look);
+            return self.forget_song();
+        }
         let (all, failed) = self.queue.event(&event);
         let starts = all.iter().any(|d| matches!(d, Do::Start(..)));
         self.does(all);
@@ -184,6 +203,9 @@ impl App {
 
     /// Ask the player where it is. True if that looks different.
     fn look_at_player(&mut self) -> bool {
+        if self.ui.now.track.is_none() {
+            return false; // what it had may still be there for a moment
+        }
         let p = self.player.position();
         let now = &mut self.ui.now;
         let before = (now.playing, now.at, now.seconds);
@@ -244,8 +266,49 @@ impl App {
         self.dirty = Dirty::All;
     }
 
+    // ---- the iPods ----
+
+    /// The one that this song is on.
+    fn ipod_with(&self, track: &Track) -> Option<&Arc<Ipod>> {
+        self.ipods.iter().find(|i| track.path.starts_with(&i.root))
+    }
+
+    fn see_ipods(&mut self, now: Vec<Arc<Ipod>>) {
+        let new = |a: &[Arc<Ipod>], b: &[Arc<Ipod>]| a.iter().find(|a| b.iter().all(|b| a.root != b.root)).cloned();
+        let (come, gone) = (new(&now, &self.ipods), new(&self.ipods, &now));
+        if let Some(gone) = gone {
+            let lost = self.ui.now.track.as_ref().is_some_and(|t| t.path.starts_with(&gone.root));
+            if lost {
+                self.forget_song();
+            }
+            self.ui.say(format!("“{}” is no longer connected{}", gone.name, if lost { ", so its song stopped" } else { "" }));
+        } else if let Some(come) = come {
+            self.ui.say(format!("“{}” is connected", come.name));
+        }
+        self.ipods = now.clone();
+        self.ui.set_ipods(now);
+        self.dirty = Dirty::All;
+    }
+
+    /// Its file is gone for good: nothing is playing, and nothing follows.
+    fn forget_song(&mut self) {
+        self.player.stop();
+        self.queue.clear();
+        (self.ui.now.track, self.ui.now.playing, self.ui.now.at, self.ui.now.seconds) = (None, false, 0.0, 0.0);
+        self.ui.set_cover(None);
+        if let Some(media) = &mut self.media {
+            media.show_nothing();
+        }
+        if let Some((window, _)) = &self.window {
+            window.set_title(&title(None));
+        }
+        self.dirty = Dirty::All;
+    }
+
     fn save(&mut self) {
-        if let Some((_, at)) = &mut self.settings.last {
+        if let (Some((path, at)), Some(track)) = (&mut self.settings.last, &self.ui.now.track)
+            && *path == track.path
+        {
             *at = self.ui.now.at;
         }
         self.settings.sort = self.ui.sort;
@@ -309,7 +372,10 @@ impl App {
                 self.does(all);
             }
             Act::Folder => self.choose_folder(),
-            Act::Rescan => self.scan(),
+            Act::Rescan => {
+                let _ = self.ask.send(Ask::Look);
+                self.scan();
+            }
             Act::Close => {
                 self.save();
                 events.exit();
@@ -374,11 +440,12 @@ impl App {
         let size = window.inner_size();
         self.ui.size = (size.width as f32, size.height as f32);
         self.window = Some((window.clone(), surface));
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         #[cfg(windows)]
-        if self.with_media {
-            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            let proxy = self.proxy.clone();
-            if let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) {
+        if let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) {
+            ipod::listen(handle.hwnd.get(), self.ask.clone());
+            if self.with_media {
+                let proxy = self.proxy.clone();
                 self.media = Media::new(handle.hwnd.get(), move |w| drop(proxy.send_event(Msg::Wish(w))));
             }
             if let (Some(media), Some(track)) = (&self.media, &self.ui.now.track) {
@@ -518,6 +585,7 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
             Msg::Player(event) => self.player_says(event),
+            Msg::Ipods(all) => self.see_ipods(all),
             Msg::Found(found) => self.found(found),
             Msg::Cover(path, cover) => {
                 if self.ui.now.track.as_ref().is_some_and(|t| t.path == path) {
@@ -622,7 +690,9 @@ impl ApplicationHandler<Msg> for App {
             self.dirty = Dirty::All;
         }
         let seen = self.window.as_ref().is_some_and(|(w, _)| !w.is_minimized().unwrap_or(false));
-        if let Some(media) = &mut self.media {
+        if let Some(media) = &mut self.media
+            && self.ui.now.track.is_some()
+        {
             media.show_playing(self.ui.now.playing);
         }
         if self.look_at_player() && self.dirty == Dirty::No {
@@ -643,8 +713,8 @@ impl ApplicationHandler<Msg> for App {
     }
 }
 
-/// The window as a picture, with whatever the settings and the library hold.
-pub fn render(settings: &Settings, data: &Path, file: &Path, size: (f32, f32), scale: f32, page: &str) {
+/// The window as a picture, with whatever the settings, the library and the iPods hold.
+pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, size: (f32, f32), scale: f32, page: &str) {
     let (tell, found) = std::sync::mpsc::channel();
     Scanner::default().start(settings.folders.clone(), library::load(&data.join("library.json")), move |f| drop(tell.send(f)));
     let library = found.iter().find_map(|f| if let Found::All(t) = f { Some(t) } else { None }).unwrap_or_default();
@@ -653,10 +723,27 @@ pub fn render(settings: &Settings, data: &Path, file: &Path, size: (f32, f32), s
     if page != "empty" && let Some(track) = songs.get(3) {
         ui.now.track = Some(track.clone());
         (ui.now.playing, ui.now.seconds, ui.now.at) = (true, track.seconds, track.seconds * 0.4);
-        ui.set_cover(cover::find(&track.path));
+        ui.set_cover(cover::find(track));
     }
     let mut acts = vec![];
+    let ipods: Vec<_> = ipods.iter().filter_map(|i| ipod::look(i, data)).map(Arc::new).collect();
+    if let Some(ipod) = ipods.first() {
+        // One of its songs is playing.
+        if let Some(track) = ipod.songs.iter().chain(&ipod.files).find(|t| !t.gone) {
+            ui.now.track = Some(track.clone());
+            ui.now.seconds = track.seconds;
+            ui.set_cover(cover::find(track));
+        }
+        ui.set_ipods(ipods);
+        ui.show_ipod(0);
+    }
     match page {
+        "tab1" | "tab2" | "tab3" | "tab4" => ui.open_tab(page.as_bytes()[3] - b'0'),
+        "list" => {
+            ui.open_tab(3);
+            ui.key(Key::Down, &mut acts);
+            ui.key(Key::Enter, &mut acts);
+        }
         "albums" => ui.show(View::Albums),
         "artists" => ui.show(View::Artists),
         "album" => {

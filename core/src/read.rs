@@ -42,6 +42,8 @@ pub struct Track {
     pub added: u32,
     pub last_played: u32,
     pub has_lyrics: bool,
+    /// Its picture's number, or 0; see [`crate::artwork`].
+    pub image_id: u32,
 }
 
 impl Track {
@@ -220,6 +222,9 @@ fn read_track(r: &Reader, at: i32) -> Result<Track> {
     }
     if header >= 0xB4 {
         t.has_lyrics = r.u8(at + 0xB0)? != 0;
+    }
+    if header >= 0x164 {
+        t.image_id = r.u32(at + 0x160)?;
     }
 
     let mut at = add(at, header);

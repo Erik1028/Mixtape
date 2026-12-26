@@ -1,5 +1,6 @@
 //! The picture of a song: from its file, or beside it in the folder.
 
+use crate::library::Track;
 use image::RgbaImage;
 use lofty::file::TaggedFileExt;
 use lofty::picture::PictureType;
@@ -8,8 +9,16 @@ use std::path::Path;
 /// No bigger than this is ever shown.
 const MOST: u32 = 512;
 
-pub fn find(song: &Path) -> Option<RgbaImage> {
-    inside(song).or_else(|| beside(song))
+pub fn find(song: &Track) -> Option<RgbaImage> {
+    inside(&song.path).or_else(|| on_ipod(song)).or_else(|| beside(&song.path))
+}
+
+/// iTunes leaves the pictures out of the files and gives the iPod small ones of its own.
+fn on_ipod(song: &Track) -> Option<RgbaImage> {
+    let control = song.path.ancestors().find(|a| a.ends_with("iPod_Control"))?;
+    let picture = mixtape_core::artwork::find(control.parent()?, song.art.0, song.art.1)?;
+    let pixels = picture.rgb.as_chunks::<3>().0.iter().flat_map(|[r, g, b]| [*r, *g, *b, 255]).collect();
+    RgbaImage::from_raw(picture.width, picture.height, pixels)
 }
 
 fn inside(song: &Path) -> Option<RgbaImage> {

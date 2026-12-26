@@ -1,15 +1,18 @@
-//! Mixtape's engine. This first part is the iPod's own database (`iPod_Control/iTunes/iTunesDB`): read it, edit it
+//! Mixtape's engine: which iPod a drive is ([`device`]), and its own database (`iPod_Control/iTunes/iTunesDB`): read it, edit it
 //! without disturbing what isn't understood, sign it, and put it on the iPod without ever leaving a broken one there.
 //!
 //! It answers byte for byte like the C# app's `Mixtape.Core`; `compare/` is the proof.
 
+pub mod artwork;
 mod chunk;
+pub mod device;
 pub mod edit;
 pub mod hash58;
 pub mod play_counts;
 pub mod read;
 pub mod safe_write;
 pub mod sign;
+pub mod sysinfo;
 #[cfg(test)]
 mod tests;
 

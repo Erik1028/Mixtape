@@ -1,12 +1,13 @@
 //! What `compare/` can't show: writing to a disk, and what is refused. All in folders of their own under %TEMP%.
 
 use crate::chunk::{header, put_u32, text_mhod};
+use crate::device::{Device, Generation, System};
 use crate::edit::{Database, NewTrack, TrackEdit};
 use crate::play_counts::{self, Entry};
 use crate::read::Library;
 use crate::safe_write::{self, Expected};
 use crate::sign::{self, Scheme};
-use crate::{Error, hash58, mac_time};
+use crate::{Error, hash58, mac_time, sysinfo};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -221,4 +222,69 @@ fn times() {
     assert_eq!(mac_time::to_unix(0), None);
     assert_eq!(mac_time::to_unix(mac_time::from_unix(1_800_000_000)), Some(1_800_000_000));
     assert_eq!((mac_time::from_unix(-3_000_000_000), mac_time::from_unix(i64::MAX)), (0, 0));
+}
+
+/// A folder like an iPod, with this in its SysInfo.
+fn ipod(folder: &Folder, info: &str, db: &[u8]) -> PathBuf {
+    let root = folder.file("ipod");
+    for name in ["iPod_Control/Device", "iPod_Control/iTunes", "iPod_Control/Artwork", ".rockbox"] {
+        fs::create_dir_all(root.join(name)).unwrap();
+    }
+    fs::write(root.join("iPod_Control/Device/SysInfo"), info).unwrap();
+    fs::write(root.join("iPod_Control/iTunes/iTunesDB"), db).unwrap();
+    root
+}
+
+#[test]
+fn which_ipod_it_is() {
+    let folder = Folder::new("device");
+    let mut db = database();
+    let guid = "000A270013579BDF";
+    sign::sign(&mut db, Scheme::Hash58, Some(guid)).unwrap();
+    let root = ipod(&folder, &format!("ModelNumStr: xMB562LL/A\nFirewireGuid: 0x{guid}\npszSerialNumber: X1\n"), &db);
+    let d = Device::find(&root, 0).unwrap();
+    assert_eq!((d.generation, d.model, d.scheme, d.signature_matches), (Generation::Classic2, Some("iPod classic (120 GB)"), Scheme::Hash58, Some(true)));
+    assert_eq!((d.guid.as_deref(), d.serial.as_deref()), (Some(guid), Some("X1")));
+    assert!(Device::find(&folder.0, 0).is_none() && d.database().is_file());
+
+    // Without a word about itself: by its pictures, and the nano 3 from the classic by its size.
+    let root = ipod(&folder, "", &database());
+    fs::write(root.join("iPod_Control/Artwork/F1061_1.ithmb"), "").unwrap();
+    let kind = |bytes| Device::find(&root, bytes).map(|d| (d.generation, d.known_by.unwrap(), d.scheme)).unwrap();
+    assert_eq!(kind(8_000_000_000), (Generation::Nano3, "photo formats", Scheme::None)); // its database isn't signed
+    assert_eq!(kind(120_000_000_000).0, Generation::Classic1);
+
+    // Where files are; and nothing outside the iPod.
+    assert_eq!(d.file(":iPod_Control:Music:F00:Á.mp3"), Some(root.join("iPod_Control").join("Music").join("F00").join("Á.mp3")));
+    assert!([":iPod_Control:..:..:x", "", ":a:b/../c", "::", ":C\\x"].iter().all(|l| d.file(l).is_none()));
+
+    assert_eq!(System::find(&root).name(), None);
+    fs::write(root.join(".rockbox/rockbox.ipod"), b"\0\0\0\0EncoreOS\0about\0Encore OS\x002.x\0Encore OS\x000.10.13\0Encore OS\0").unwrap();
+    assert_eq!(System::find(&root).name().as_deref(), Some("Encore OS 0.10.13"));
+}
+
+#[test]
+fn property_lists_cut_off_anywhere_do_no_harm() {
+    let xml = "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><!-- <key>no</key> --><key>Formats</key><array><dict><key>FamilyID</key><integer>9</integer></dict></array><key>FamilyID</key><integer>6</integer><key>On</key><true/><key>Empty</key><dict/><key>Name</key><string>a &amp;lt; b</string></dict></plist>";
+    let values = sysinfo::plist(xml.as_bytes()).unwrap();
+    let mut all: Vec<_> = values.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    all.sort();
+    assert_eq!(all, ["familyid=6", "name=a &lt; b", "on=1"]);
+    assert!((0..xml.find("</dict></plist>").unwrap()).all(|n| sysinfo::plist(&xml.as_bytes()[..n]).is_none()));
+
+    // {"FamilyID": 6, "Ő": "é"}, binary.
+    let mut b = b"bplist00\xd2\x01\x02\x03\x04\x58FamilyID\x61\x01\x50\x10\x06\x61\x00\xe9".to_vec();
+    b.extend([8, 13, 22, 25, 27]);
+    b.extend([0, 0, 0, 0, 0, 0, 1, 1]);
+    b.extend([5u64, 0, 30].iter().flat_map(|n| n.to_be_bytes()));
+    let values = sysinfo::plist(&b).unwrap();
+    assert!(values["familyid"] == "6" && values["Ő"] == "é", "{values:?}");
+    for at in 0..b.len() {
+        let _ = sysinfo::plist(&b[..at]);
+        for value in [0, 1, 0x1F, 0x5F, 0x6F, 0xDF, 0xFF] {
+            let mut bad = b.clone();
+            bad[at] = value;
+            let _ = sysinfo::plist(&bad); // no panic is all
+        }
+    }
 }

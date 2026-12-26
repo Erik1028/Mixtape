@@ -5,9 +5,10 @@ An attempt at Mixtape's next version, beside the C# app, which stays the real on
 | Part | State |
 |---|---|
 | 1. The iPod's database: read, edit, sign, save safely, play counts | done, the same as the C# app byte for byte |
-| 2. Finding and identifying iPods, copying songs, tags, artwork | - |
+| 2. iPods: which one it is, its songs, playlists and pictures | read and played, never written to |
+| 2b. Copying songs, tags and pictures to it, ejecting it | - |
 | 3. The player | plays without gaps or fades songs into each other, all equally loud if wished, equalizer; finds its way back when the sound output goes |
-| 4. The window | a first, simple one: the music folder, albums, artists, search, the player and its sound, Windows' media buttons |
+| 4. The window | a first, simple one: the music folder, albums, artists, search, iPods, the player and its sound, Windows' media buttons |
 
     cargo build --release                                  target\release\mixtape-cli.exe
     cargo build --release -p mixtape-app                   target\release\mixtape-rust.exe, the window
@@ -16,13 +17,20 @@ An attempt at Mixtape's next version, beside the C# app, which stays the real on
     cargo run -p mixtape-player --profile quick --example try -- levels <songs...>    compare with ffmpeg -af ebur128
     dotnet build compare\compare.csproj -c Release         the C# side; needs ..\Mixtape-phone built (or -p:AppDir=...)
     python -I compare\run.py <iTunesDB>                    both side by side: random edits, signatures, damaged files
+    python -I compare\ipods.py <iTunesDB>                  both on many folders made to look like all kinds of iPods
 
 `mixtape-cli` only reads: every edit it makes is to a copy in memory.
 
 The window keeps its settings, the list of songs and how loud they are (`levels.txt`) in `%APPDATA%\Mixtape-rust`. On its
 first start it reads the music folder, the volume, shuffle, equalizer, crossfade and levelling from the C# app's
 settings; it never writes there. If it ever stops by itself, the reason
-is in `crash.txt` beside its settings. For tests: `--data-dir`, `--folder`, `--away` and `--render` (see `app/src/main.rs`).
+is in `crash.txt` beside its settings. For tests: `--data-dir`, `--folder`, `--ipod`, `--away` and `--render` (see `app/src/main.rs`).
+
+An iPod is a drive with the folder `iPod_Control`. The app looks when it starts, when Windows says that something was
+plugged in or out, and on Rescan. No file on an iPod is ever opened for writing. The tags of songs in its `Music` folder
+(for Rockbox and Encore OS; iTunes doesn't list them) are kept in `ipod-*.json` beside the settings. When it is pulled
+out while one of its songs plays, the music stops. Not there yet: plays and stars, videos, the photos, the FireWire
+number asked from the iPod itself (needed only to write to a classic or a nano), iPods formatted by a Mac.
 
 Known gaps of the player: Opus and WMA files aren't played; AAC (.m4a) begins with 23 ms of silence, so two of them
 don't join without a gap; a jump in an Ogg Vorbis file lands 23 ms off. Text is drawn by Windows (`app/src/text.rs`);
@@ -38,4 +46,6 @@ Linux needs its own version of that file and of `once.rs`.
   beginning gets too loud. A song not measured yet is judged by six short parts of it, in about 20 ms.
 - Too loud after the equalizer is turned down for a moment, not cut off.
 - In a crossfade the title changes in the middle, not at the end. A fade is never longer than half of the next song.
+- What an iPod says about itself in a damaged `SysInfoExtended` is read as far as it makes sense, or not at all; the C#
+  app sometimes takes other parts of it. While nothing is written, only what is shown depends on it.
 - After a save the file is compared with what was to be written, besides the checks the C# app makes.

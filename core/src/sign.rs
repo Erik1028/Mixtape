@@ -55,6 +55,18 @@ pub fn matches(database: &[u8], guid: &str) -> Option<bool> {
     Some(&ours[SIGNATURE] == there)
 }
 
+/// How a database says it is signed; None when it isn't one or says something new.
+pub fn scheme_of(database: &[u8]) -> Option<Scheme> {
+    let number = database.get(0x30..0x32).filter(|_| database.starts_with(b"mhbd"))?;
+    Some(match u16::from_le_bytes([number[0], number[1]]) {
+        0 => Scheme::None,
+        1 => Scheme::Hash58,
+        2 => Scheme::Hash72,
+        3 => Scheme::HashAb,
+        _ => return None,
+    })
+}
+
 /// 16 hex digits, with or without 0x.
 fn parse_guid(text: &str) -> Option<[u8; 8]> {
     let text = text.trim();

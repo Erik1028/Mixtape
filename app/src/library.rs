@@ -28,6 +28,12 @@ pub struct Track {
     /// All that a search looks at, folded.
     #[serde(skip)]
     pub words: String,
+    /// On an iPod: listed, but its file isn't there.
+    #[serde(skip)]
+    pub gone: bool,
+    /// On an iPod: what its picture is found by there.
+    #[serde(skip)]
+    pub art: (u64, u32),
 }
 
 impl Track {
@@ -52,6 +58,21 @@ impl Track {
         }
         t.path = path;
         t.ready()
+    }
+
+    /// One that an iPod's database lists.
+    pub fn on_ipod(t: &mixtape_core::read::Track, path: PathBuf, gone: bool) -> Track {
+        let text = |s: &Option<String>| s.as_deref().unwrap_or_default().trim().to_string();
+        let mut song = Track { path, title: text(&t.title), artist: text(&t.artist), album: text(&t.album), album_artist: text(&t.album_artist), gone, art: (t.dbid, t.image_id), ..Track::default() };
+        song.place = t.disc_number.clamp(1, 1000) * 1000 + t.track_number.min(999);
+        song.seconds = t.length_ms as f64 / 1000.0;
+        if song.title.is_empty() {
+            song.title = song.path.file_stem().unwrap_or_default().to_string_lossy().into();
+        }
+        if song.album_artist.is_empty() {
+            song.album_artist = song.artist.clone();
+        }
+        song.ready()
     }
 
     fn ready(mut self) -> Track {
@@ -138,7 +159,7 @@ impl Scanner {
     }
 }
 
-fn scan(folders: &[PathBuf], known: &[Arc<Track>], go_on: &(dyn Fn() -> bool + Sync), tell: &dyn Fn(Found)) -> Option<Vec<Arc<Track>>> {
+pub fn scan(folders: &[PathBuf], known: &[Arc<Track>], go_on: &(dyn Fn() -> bool + Sync), tell: &dyn Fn(Found)) -> Option<Vec<Arc<Track>>> {
     // A folder that can't be opened now (its drive is not there) keeps the songs it had.
     let away: Vec<&PathBuf> = folders.iter().filter(|f| std::fs::read_dir(f).is_err()).collect();
     let mut kept: Vec<_> = known.iter().filter(|t| away.iter().any(|f| t.path.starts_with(f))).cloned().collect();

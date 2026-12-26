@@ -1,6 +1,7 @@
 //! The engine from the command line. It never writes to an iPod: it reads the database it is given, and all it changes
 //! is a copy in memory. `fuzz`, `edits` and `sign` print what `compare/` prints for the C# app, line for line.
 
+use mixtape_core::device::{Device, System};
 use mixtape_core::edit::{Cover, Database, NewTrack, TrackEdit};
 use mixtape_core::play_counts::{self, Entry};
 use mixtape_core::read::Library;
@@ -21,9 +22,10 @@ fn main() {
         ["fuzz", db, seed, count] => fuzz(db, number(seed), number(count)),
         ["edits", db, seed, count] => edits(db, number(seed), number(count)),
         ["sign", db, seed, count] => signatures(db, number(seed), number(count)),
+        ["ipods", folder] => ipods(folder),
         ["bench", db, songs] => bench(db, number(songs)),
         _ => {
-            eprintln!("mixtape-cli list|dump|check <iTunesDB>\nmixtape-cli fuzz|edits|sign <iTunesDB> <seed> <count>\nmixtape-cli bench <iTunesDB> <songs>");
+            eprintln!("mixtape-cli list|dump|check <iTunesDB>\nmixtape-cli fuzz|edits|sign <iTunesDB> <seed> <count>\nmixtape-cli bench <iTunesDB> <songs>\nmixtape-cli ipods <a folder with folders like iPods, or a drive>");
             std::process::exit(2);
         }
     };
@@ -72,6 +74,29 @@ fn check(path: &str) -> Done {
 }
 
 // ---- the same as in compare/Program.cs ----
+
+/// What each of the folders is, or the drive itself.
+fn ipods(folder: &str) -> Done {
+    let mut roots: Vec<_> = std::fs::read_dir(folder)?.map(|f| Ok(f?.path())).collect::<Done<_>>()?;
+    roots.sort();
+    if roots.iter().any(|r| r.ends_with("iPod_Control")) {
+        roots = vec![folder.into()];
+    }
+    let mut out = String::new();
+    for root in roots {
+        let name = root.file_name().unwrap_or_default().to_string_lossy();
+        let Some(d) = Device::find(&root, 0) else {
+            writeln!(out, "{name} no")?;
+            continue;
+        };
+        let text = |s: Option<&str>| s.unwrap_or("~").to_string();
+        let matches = d.signature_matches.map_or("~".into(), |m| m.to_string());
+        let system = System::find(&root).name().unwrap_or("Apple".into());
+        writeln!(out, "{name}|{:?}|{}|{}|{}|{}|{}|{:?}|{matches}|{system}", d.generation, text(d.model), text(d.known_by), text(d.model_number.as_deref()),
+            text(d.serial.as_deref()), text(d.guid.as_deref()), d.scheme)?;
+    }
+    say(&out)
+}
 
 struct Dice(u64);
 

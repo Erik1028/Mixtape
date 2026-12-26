@@ -4,6 +4,7 @@
 mod app;
 mod cover;
 mod draw;
+mod ipod;
 mod library;
 mod media;
 mod once;
@@ -17,6 +18,7 @@ use std::path::PathBuf;
 
 /// `--data-dir <folder>`  settings and library somewhere else, and nothing taken from the other Mixtape
 /// `--folder <folder>`    the music folder, for this time
+/// `--ipod <folder>`      a folder that is taken for an iPod, as if it were a drive
 /// `--away`               the window far from all screens and without the keyboard, for tests
 /// `--media`              with `--away`: Windows' media buttons all the same
 /// `--render <file.png> <width> <height> <scale> <page>`  a picture of the window instead of the window
@@ -34,17 +36,18 @@ fn main() {
         let from = std::backtrace::Backtrace::force_capture();
         settings::write(&log, format!("{when} {}\n{why}\n{from}\n", env!("CARGO_PKG_VERSION")).as_bytes());
     }));
+    let ipods: Vec<PathBuf> = after("--ipod", 1).into_iter().map(PathBuf::from).collect();
     let mut settings = Settings::load(&data, &other);
     if let Some(folder) = after("--folder", 1) {
         settings.folders = vec![folder.into()];
     }
     if let Some(file) = after("--render", 1) {
         let number = |n: usize, or: f32| after("--render", n).and_then(|v| v.parse().ok()).unwrap_or(or);
-        app::render(&settings, &data, file.as_ref(), (number(2, 1180.0), number(3, 720.0)), number(4, 1.0), after("--render", 5).map_or("songs", |p| p));
+        app::render(&settings, &data, &ipods, file.as_ref(), (number(2, 1180.0), number(3, 720.0)), number(4, 1.0), after("--render", 5).map_or("songs", |p| p));
         return;
     }
     // Two of them would play over each other.
     let away = args.iter().any(|a| a == "--away");
     let Some(_only) = once::Only::new(&data, !away) else { return };
-    app::run(settings, data, away, !away || args.iter().any(|a| a == "--media"));
+    app::run(settings, data, ipods, away, !away || args.iter().any(|a| a == "--media"));
 }

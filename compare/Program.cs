@@ -7,7 +7,7 @@ using System.Text;
 using iPodCommander;
 
 var o = new StringBuilder();
-byte[] file = File.ReadAllBytes(args[1]);
+byte[] file = args[0] == "ipods" ? [] : File.ReadAllBytes(args[1]);
 ulong a = args.Length > 2 ? ulong.Parse(args[2]) : 0, n = args.Length > 3 ? ulong.Parse(args[3]) : 0;
 switch (args[0])
 {
@@ -16,8 +16,23 @@ switch (args[0])
     case "edits": Edits(); break;
     case "sign": Signatures(); break;
     case "bench": Bench(); break;
+    case "ipods": Ipods(); break;
 }
 using (var stdout = Console.OpenStandardOutput()) stdout.Write(new UTF8Encoding(false).GetBytes(o.ToString()));
+
+// The system's name is not in Mixtape.Core but in the Windows app; run.py knows what it must be.
+void Ipods()
+{
+    foreach (string root in Directory.GetDirectories(args[1]).Order(StringComparer.Ordinal))
+    {
+        string name = Path.GetFileName(root);
+        var p = DeviceDetector.Build(root)?.Profile;
+        if (p is null) { o.Append($"{name} no\n"); continue; }
+        static string Text(string? s) => string.IsNullOrEmpty(s) ? "~" : s;
+        string scheme = p.Scheme == ChecksumScheme.HashAB ? "HashAb" : p.Scheme.ToString();
+        o.Append($"{name}|{p.Generation}|{Text(p.ModelName)}|{Text(p.IdentifiedBy)}|{Text(p.ModelNumber)}|{Text(p.SerialNumber)}|{Text(p.FirewireGuid)}|{scheme}|{p.Hash58Verified?.ToString().ToLowerInvariant() ?? "~"}\n");
+    }
+}
 
 static string Digest(byte[] b) => Convert.ToHexString(SHA1.HashData(b), 0, 8).ToLowerInvariant();
 static string DigestText(string s) => Digest(Encoding.UTF8.GetBytes(s));

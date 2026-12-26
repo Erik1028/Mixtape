@@ -208,6 +208,7 @@ pub enum Icon {
     Note,
     Disc,
     Person,
+    Ipod,
     Back,
     Minimize,
     Maximize,
@@ -228,6 +229,14 @@ impl Icon {
         let rect = |p: &mut PathBuilder, x: f32, y: f32, w: f32, h: f32| p.push_rect(tiny_skia::Rect::from_xywh(x, y, w, h).expect("a size"));
         match self {
             Icon::Play => shape(&mut f, &[(4.0, 2.2), (13.6, 8.0), (4.0, 13.8)], true),
+            Icon::Ipod => {
+                // The case, the screen, and the wheel.
+                if let Some(case) = rounded(Rect::new(3.6, 1.6, 8.8, 12.8), 1.6) {
+                    l.push_path(&case);
+                }
+                rect(&mut f, 5.6, 3.6, 4.8, 3.2);
+                l.push_circle(8.0, 10.7, 1.9);
+            }
             Icon::Pause => {
                 rect(&mut f, 3.6, 2.6, 3.2, 10.8);
                 rect(&mut f, 9.2, 2.6, 3.2, 10.8);

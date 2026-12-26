@@ -55,6 +55,11 @@ impl Queue {
         self.order.get(self.at).map(|i| &self.list[*i])
     }
 
+    /// Nothing to play any more.
+    pub fn clear(&mut self) {
+        *self = Queue { ids: self.ids, ..Queue::new(self.shuffle, self.repeat, self.random) };
+    }
+
     pub fn shuffle(&self) -> bool {
         self.shuffle
     }
