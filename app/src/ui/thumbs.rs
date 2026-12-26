@@ -3,8 +3,8 @@
 use super::*;
 use crate::draw::fitted;
 
-/// So many bytes of them are kept.
-const MOST: usize = 72 << 20;
+/// So many bytes of them are kept, on a screen without a scale: a few windows full of cards.
+const MOST: f32 = (40 << 20) as f32;
 const COMES: Duration = Duration::from_millis(220);
 
 /// A picture that is missing: what it is known by, how big in pixels and how round, and a song that has it.
@@ -92,7 +92,7 @@ impl Ui {
         if let Some(old) = t.have.insert(key, Thumb { picture, fitted: None, came: now, used }) {
             t.bytes -= size(&old.picture) + size(&old.fitted);
         }
-        if t.bytes > MOST {
+        if t.bytes as f32 > MOST * self.scale * self.scale {
             // Those that weren't seen for the longest time go.
             let mut all: Vec<u64> = t.have.values().map(|t| t.used).collect();
             all.sort_unstable();
