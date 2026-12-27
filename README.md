@@ -12,9 +12,9 @@ Mixtape's next version. Until it can do all that the C# app can, that one stays 
 | 2e. Copying songs and playlists from it to this computer | done, tried on folders like iPods only |
 | 2f. Playlists by rules, and its own page: the Doctor, tidying of tags, notes, going back to an earlier list, a report | done, tried on folders like iPods only |
 | 3. The player | plays without gaps or fades songs into each other, all equally loud if wished, equalizer; finds its way back when the sound output goes |
-| 4. The window | the music folder, albums, artists, playlists, search, iPods, a menu on the right button, the player and its sound, the queue, lyrics, a sleep timer, settings, a small window, Windows' media buttons, covers as a grid, several songs at once, Home, Listening, stars and counts of plays, Cover Flow, covers from the internet, Discord, three looks, English and Hungarian; what changes moves |
-| 5. Covers and photos in an iPod's own form | the engine only (`core/src/pictures.rs`), the same as the C# app byte for byte; nothing in the window yet |
-| 6. Still only in the C# app | videos and photos, covers for the iPod, the phone, what an iPod with Encore OS takes |
+| 4. The window | the music folder, albums, artists, playlists, search, iPods, a menu on the right button, the player and its sound, the queue, lyrics, a sleep timer, settings, a small window, Windows' media buttons, covers as a grid, several songs at once, Home, Listening, stars and counts of plays, Cover Flow, covers from the internet, Discord, videos, Mixtape for iPhone (`phone.rs`), the watch of OrbitOverlay in VR (`remote.rs`), three looks, English and Hungarian; what changes moves |
+| 5. Covers, lyrics, photos and videos for iPods | done, the pictures the same as those of the C# app byte for byte; tried on folders like iPods only |
+| 6. Still only in the C# app | what an iPod with Encore OS takes besides music (calendars, photos, videos, pictures for its background); the ids of an iPod classic or nano 3-4 that was never in iTunes; photos that are there twice |
 
     cargo build --release                                  target\release\mixtape-cli.exe
     cargo build --release -p mixtape-app                   target\release\mixtape-rust.exe, the window
@@ -131,6 +131,11 @@ put songs after the present one, before the rest of the list; "Up next" on the s
 Known gaps of the player: AAC (.m4a) begins with 23 ms of silence, so two of them
 don't join without a gap; a jump in an Ogg Vorbis file lands 23 ms off. Text is drawn by Windows (`app/src/text.rs`);
 Linux needs its own version of that file and of `once.rs`.
+
+Mixtape for iPhone asks a small server for songs (`app/src/phone.rs`, port 8780; it is off until it is turned on in the settings,
+and a phone needs the key from the QR code there). OrbitOverlay's watch asks through a pipe of this computer that only programs of
+the same Windows user can open (`app/src/remote.rs`; what they say to each other is in its `docs/mixtape-remote.md`). Tests use
+`MIXTAPE_PHONE=127.0.0.1:port` and `MIXTAPE_REMOTE=name`; a program that was started with `--away` has neither.
 
 ## Where it differs from the C# app on purpose
 
