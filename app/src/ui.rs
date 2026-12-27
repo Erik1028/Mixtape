@@ -1378,7 +1378,7 @@ impl Ui {
             return match () {
                 () if clear.has(p) && !self.query.is_empty() => Hit::ClearSearch,
                 () if l.search.has(p) => Hit::Search,
-                () if l.rescan.has(p) && !self.folders.is_empty() => Hit::Rescan,
+                () if l.rescan.has(p) => Hit::Rescan,
                 () if l.folder.has(p) => Hit::Folder,
                 () => {
                     let of = |all: &[Rect]| all.iter().position(|r| r.has(p)).map(|i| i as u8);
@@ -2650,7 +2650,7 @@ impl Ui {
         if self.look.is_classic() {
             self.rule(c, l.rail.x, l.rescan.y - 5.0 * s, l.rail.w);
         }
-        self.button(c, l.rescan, None, t("Rescan"), Hit::Rescan, false, self.folders.is_empty());
+        self.button(c, l.rescan, None, t("Rescan"), Hit::Rescan, false, false);
         self.button(c, l.folder, None, t("Folder…"), Hit::Folder, self.folders.is_empty(), false);
     }
 

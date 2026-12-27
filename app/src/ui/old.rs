@@ -506,7 +506,7 @@ impl Ui {
         match i {
             0 => {
                 m.add(Pick::AddFolder, t("Add a folder…"), true);
-                m.add(Pick::Click(Hit::Rescan), t("Read again"), !self.folders.is_empty());
+                m.add(Pick::Click(Hit::Rescan), t("Read again"), true);
                 m.add(Pick::Click(Hit::NewList), t("New playlist…"), self.view == View::Playlists && shows);
                 m.group(|m| m.add(Pick::Click(Hit::Settings), t("Settings…"), true));
                 m.group(|m| m.add(Pick::Exit, t("Exit"), true));

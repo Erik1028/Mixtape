@@ -106,7 +106,7 @@ With any of the switches for tests a real iPod is neither shown nor written to (
 folders and folders with a letter given by `subst`.
 
 How often a song of this computer was heard, and its stars, are in `plays.json` beside the settings (`app/src/plays.rs`); on the
-first start those of the C# app are taken over. A song counts once half of it was heard, or four minutes. An iPod counts for
+first start the counts of the C# app are taken over (it had no stars for songs of the computer). A song counts once half of it was heard, or four minutes. An iPod counts for
 itself; what it has noted since the last change to its list is shown, and goes into the list with the next change.
 
 A playlist by rules (`app/src/smart.rs`) is an ordinary one for the iPod. Its rules are on this computer, in `smart.json`

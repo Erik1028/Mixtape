@@ -4,11 +4,15 @@
 use crate::phone::Link;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// The file is there but couldn't be read, so it isn't written this time.
+    #[serde(skip)]
+    pub is_held: bool,
     pub folders: Vec<PathBuf>,
     pub volume: f32,
     pub muted: bool,
@@ -106,7 +110,7 @@ impl Default for Sound {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None, sound: None, side: false, compact: None, cards: true, flow: 1, left: false, ffmpeg: None, sharp: None, words: None, mini: None, online: None, covers: None, discord: None, phone: None, pictures: None, language: None, look: None, coarse: true, background: None, accent: None, shifts: BTreeMap::new() }
+        Settings { is_held: false, folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None, sound: None, side: false, compact: None, cards: true, flow: 1, left: false, ffmpeg: None, sharp: None, words: None, mini: None, online: None, covers: None, discord: None, phone: None, pictures: None, language: None, look: None, coarse: true, background: None, accent: None, shifts: BTreeMap::new() }
     }
 }
 
@@ -214,8 +218,19 @@ pub fn base() -> PathBuf {
 
 impl Settings {
     pub fn load(folder: &Path, other: &Path) -> Settings {
-        if let Ok(bytes) = read(&folder.join("settings.json")) {
-            let mut settings: Settings = serde_json::from_slice(&bytes).unwrap_or_default();
+        let file = folder.join("settings.json");
+        let found = read(&file);
+        // It is there, but can't be read now: it isn't to be written over with less.
+        let is_held = found.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+        let known = found.ok().and_then(|bytes| {
+            let known = serde_json::from_slice::<Settings>(&bytes);
+            if known.is_err() {
+                // Not ours to throw away: somebody may still save something of it.
+                let _ = std::fs::rename(&file, file.with_extension("damaged.json"));
+            }
+            known.ok()
+        });
+        if let Some(mut settings) = known {
             // Settings from before there was any of this.
             settings.sound.get_or_insert_with(|| Other::load(other).sound());
             if settings.online.is_none() {
@@ -256,10 +271,13 @@ impl Settings {
         let mut other = Other::load(other);
         let (sound, covers, discord) = (Some(other.sound()), Some(other.online_covers.unwrap_or(true)), Some(other.discord()));
         let ([background, accent], language, look) = (other.colors(), other.language(), other.look());
-        Settings { phone: Some(other.phone()), pictures: Some(other.pictures()), sound, language, look, covers, discord, background, accent, sharp: other.sharp(), words: Some(other.lyrics_to_ipod.unwrap_or(true)), compact: Some(other.compact), ffmpeg: other.ffmpeg_path.filter(|f| f.is_file()), online: Some(other.online_lyrics.unwrap_or(true)), shifts: other.lyric_sync, folders: other.local_music_folders, volume: other.volume.unwrap_or(0.5).clamp(0.0, 1.0), shuffle: other.shuffle, ..Settings::default() }
+        Settings { phone: Some(other.phone()), pictures: Some(other.pictures()), sound, language, look, covers, discord, background, accent, is_held, sharp: other.sharp(), words: Some(other.lyrics_to_ipod.unwrap_or(true)), compact: Some(other.compact), ffmpeg: other.ffmpeg_path.filter(|f| f.is_file()), online: Some(other.online_lyrics.unwrap_or(true)), shifts: other.lyric_sync, folders: other.local_music_folders, volume: other.volume.unwrap_or(0.5).clamp(0.0, 1.0), shuffle: other.shuffle, ..Settings::default() }
     }
 
     pub fn save(&self, folder: &Path) {
+        if self.is_held {
+            return;
+        }
         if let Ok(json) = serde_json::to_vec_pretty(self) {
             write(&folder.join("settings.json"), &json);
         }
@@ -282,7 +300,13 @@ pub fn read(file: &Path) -> std::io::Result<Vec<u8>> {
 pub fn write(file: &Path, bytes: &[u8]) -> bool {
     let new = file.with_extension("new");
     let _ = file.parent().map(std::fs::create_dir_all);
-    std::fs::write(&new, bytes).and_then(|_| std::fs::rename(&new, file)).is_ok()
+    // On the disk before it takes the old one's place: else a power cut could leave an empty file.
+    let put = || {
+        let mut out = std::fs::File::create(&new)?;
+        out.write_all(bytes)?;
+        out.sync_all()
+    };
+    put().and_then(|_| std::fs::rename(&new, file)).is_ok()
 }
 
 #[cfg(test)]
@@ -318,6 +342,12 @@ mod tests {
         std::fs::remove_file(&other).unwrap();
         std::fs::write(folder.join("settings.json"), "{ damaged").unwrap();
         assert_eq!(Settings::load(&folder, &other), fresh);
+        assert_eq!(std::fs::read(folder.join("settings.damaged.json")).unwrap(), b"{ damaged");
+        // It is there and can't be read (here: a folder of that name): nothing is written in its place.
+        std::fs::create_dir(folder.join("settings.json")).unwrap();
+        let held = Settings::load(&folder, &other);
+        held.save(&folder);
+        assert!(held.is_held && held.volume == fresh.volume && folder.join("settings.json").is_dir() && !folder.join("settings.new").exists());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

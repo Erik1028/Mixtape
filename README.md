@@ -14,20 +14,22 @@ A music player for Windows that also looks after **click-wheel iPods**: copy mus
 
 ## New since 1.0
 
-Mixtape 1.0 is written anew in Rust. It is one file of 11 MB instead of 187 and needs no .NET. The first time it starts it takes over your music folder, playlists, stars and counts of plays from the earlier Mixtape and leaves that one's files as they are.
+Mixtape 1.0 is written anew in Rust. It is one file of 11 MB instead of 187 and needs no .NET. The first time it starts it takes over your music folders, playlists, settings and counts of plays from the earlier Mixtape and leaves that one's files as they are.
 
 **What 1.0 doesn't do yet.** For these, [0.24.1](https://github.com/Erik1028/Mixtape/releases/tag/v0.24.1) stays there to download:
 
 - **iPods with Rockbox or Encore OS** can be browsed, played and copied from, but nothing is written to them.
-- **iPod classic, nano 3G and 4G** can be written to only if their FireWire ID is on them, as it is after iTunes has set them up. If it isn't: open the iPod in 0.24.1 once and press *Read device ID* on its page. That puts the ID on the iPod, and 1.0 finds it there.
+- **iPod classic, nano 3G and 4G** can be written to only if their FireWire ID is on them, and often it isn't. Then open the iPod in 0.24.1 once and press *Read device ID* on its page. That puts the ID on the iPod, and 1.0 finds it there.
+- **iPods whose model Mixtape can't tell, the 1G–3G and the shuffle**: nothing is written to them. An iPod mini or 4G that was only used with Windows can be one of those, if no model number is on it. 0.24.1 writes to them if their list isn't signed.
+- **Smaller things**: photos that are there twice aren't looked for, a playlist can't be saved as a picture, and the calendars, photos and videos for Encore OS are missing.
 - **Linux**: the AppImage is still the one of 0.24.1.
 
 ## What it does
 
 **On this computer**
-- Plays MP3, AAC, Apple Lossless, FLAC, Ogg Vorbis, Opus, WMA, WAV and AIFF, without gaps or fading into each other, all equally loud if you like, with a 10-band equalizer and a sleep timer
+- Plays MP3, AAC, Apple Lossless, FLAC, Ogg Vorbis, Opus, WMA, WAV and AIFF, without gaps (between two AAC files 23 ms are left) or fading into each other, all equally loud if you like, with a 10-band equalizer and a sleep timer
 - Songs, albums and artists with covers, Cover Flow, playlists, stars, counts of plays, and a page of what you listen to
-- Synced lyrics from the file or lrclib.net, missing covers from Apple's music search and the Cover Art Archive; both can be switched off
+- Synced lyrics from the file or lrclib.net, missing covers from Apple's music search, MusicBrainz and its Cover Art Archive; both can be switched off
 - A small window, Windows' media keys, what you play on Discord (with an application ID of your own)
 - Three looks (modern in several colors, Windows 95, and Cyber), English and Hungarian
 
@@ -49,9 +51,9 @@ Those with a click wheel that Windows shows as a drive.
 
 | iPod | Look, play, copy from it | Write to it |
 | --- | --- | --- |
-| 4G, photo, mini, 5G and 5.5G (video), nano 1G / 2G | ✅ | ✅ |
+| 4G, photo, mini, 5G and 5.5G (video), nano 1G / 2G | ✅ | ✅ if Mixtape can tell which one it is |
 | classic, nano 3G / 4G | ✅ | ✅ if its FireWire ID is on it (see above) |
-| nano 5G and later | ✅ | ❌ its signature can't be made |
+| nano 5G and later | not tried; the 5G and 6G keep their list in a form that Mixtape doesn't read yet | ❌ |
 | 1G–3G, shuffle | ✅ | ❌ not tried yet |
 | any with Rockbox or Encore OS | ✅ | ❌ not yet; 0.24.1 can |
 

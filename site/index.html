@@ -129,19 +129,19 @@
 
 <section class="block" id="ipods">
 <h2>Which iPods</h2>
-<p style="color:var(--dim);margin-top:10px;max-width:44em">Click-wheel models that show up as a drive in Windows. Every one can be read and its songs copied off; writing depends on how its database has to be signed.</p>
+<p style="color:var(--dim);margin-top:10px;max-width:44em">Click-wheel models that show up as a drive in Windows. Most can be read and their songs copied off; writing depends on how the database has to be signed.</p>
 <div class="tbl" style="margin-top:18px">
 <table>
 <thead><tr><th scope="col">iPod</th><th scope="col">Signature</th><th scope="col">Add music</th></tr></thead>
 <tbody data-stagger="90">
-<tr><td>4G, photo, mini, 5G and 5.5G (video), nano 1G / 2G</td><td>none</td><td class="yes">Yes</td></tr>
-<tr><td>Classic, nano 3G / 4G</td><td>hash58</td><td class="yes">Yes, if iTunes has set it up*</td></tr>
-<tr><td>nano 5G and later</td><td>hash72 / hashAB</td><td class="no">Read only</td></tr>
-<tr><td>1G–3G, and any with Rockbox or Encore OS</td><td>none</td><td class="no">Read only for now</td></tr>
+<tr><td>4G, photo, mini, 5G and 5.5G (video), nano 1G / 2G</td><td>none</td><td class="yes">Yes, if its model can be told</td></tr>
+<tr><td>Classic, nano 3G / 4G</td><td>hash58</td><td class="yes">Yes, once its ID is on it*</td></tr>
+<tr><td>nano 5G and later</td><td>hash72 / hashAB</td><td class="no">No, and not every one can be read</td></tr>
+<tr><td>1G–3G, shuffle, and any with Rockbox or Encore OS</td><td>none</td><td class="no">Read only for now</td></tr>
 </tbody>
 </table>
 </div>
-<p class="cap">* Its ID has to be on it. If it isn't, <a href="https://github.com/Erik1028/Mixtape/releases/tag/v0.24.1">Mixtape 0.24.1</a> puts it there once (<i>Read device ID</i>); that version also writes to iPods with Encore OS. Mixtape 1.0 is new: on real hardware it has copied to an iPod mini so far, everything else was tried on made-up iPods. The iPod shuffle and the iPod touch aren't supported.</p>
+<p class="cap">* Often it isn't. Then <a href="https://github.com/Erik1028/Mixtape/releases/tag/v0.24.1">Mixtape 0.24.1</a> puts it there once (<i>Read device ID</i>); that version also writes to iPods with Encore OS. Mixtape 1.0 is new: on real hardware it has copied to an iPod mini so far, everything else was tried on made-up iPods. The iPod touch isn't supported.</p>
 </section>
 
 <section class="block two" id="install" data-reveal>
@@ -151,7 +151,7 @@
 <li><a href="https://github.com/Erik1028/Mixtape/releases/latest/download/Mixtape.exe" data-asset="^Mixtape\.exe$">Download Mixtape.exe<span class="size"> (11 MB)</span></a> and run it. No installer, nothing to set up.</li>
 <li>Plug in your iPod.</li>
 </ol>
-<p class="aside">Windows 10 or 11, 64-bit. If you used an earlier Mixtape, 1.0 takes over its music folder, playlists, stars and counts of plays. Converting FLAC, OGG, Opus, WMA and videos for the iPod needs <a href="https://ffmpeg.org/">FFmpeg</a> (<code>winget install Gyan.FFmpeg</code>), which Mixtape finds by itself. Lyrics and missing covers are looked up online by artist and title; Settings can turn that off.</p>
+<p class="aside">Windows 10 or 11, 64-bit. If you used an earlier Mixtape, 1.0 takes over its music folders, playlists, settings and counts of plays. Converting FLAC, OGG, Opus, WMA and videos for the iPod needs <a href="https://ffmpeg.org/">FFmpeg</a> (<code>winget install Gyan.FFmpeg</code>), which Mixtape finds by itself. Lyrics are looked up online by artist, title and length, missing covers by artist and album; Settings can turn both off.</p>
 <p class="aside">Windows SmartScreen may warn, because Mixtape isn't signed: <i>More info › Run anyway</i>. Copy what is on your iPod to a safe place before you change it for the first time. Problems? See <a href="https://github.com/Erik1028/Mixtape/blob/main/TROUBLESHOOTING.md">Troubleshooting</a>.</p>
 <p class="aside">Found a bug, or have an idea? <a href="https://github.com/Erik1028/Mixtape/issues/new">Tell me on GitHub</a>. To hear about new versions, follow the <a href="https://github.com/Erik1028/Mixtape/releases.atom">releases feed</a> (RSS) or watch the repository's releases on GitHub.</p>
 </div>
@@ -159,7 +159,7 @@
 
 <section class="block" data-reveal>
 <h2>Latest update</h2>
-<div class="latest" id="latest"><span class="v">v1.0.0</span><div><h3>Written anew in Rust</h3><p>Mixtape is one file of 11 MB now instead of 187 and needs no .NET. It takes over your music folder, playlists, stars and counts of plays from the earlier version.</p><p><a href="https://github.com/Erik1028/Mixtape/releases/tag/v1.0.0">Release notes</a> · 27 Dec 2026</p></div></div>
+<div class="latest" id="latest"><span class="v">v1.0.0</span><div><h3>Written anew in Rust</h3><p>Mixtape is one file of 11 MB now instead of 187 and needs no .NET. It takes over your music folders, playlists, settings and counts of plays from the earlier version.</p><p><a href="https://github.com/Erik1028/Mixtape/releases/tag/v1.0.0">Release notes</a> · 27 Dec 2026</p></div></div>
 </section>
 
 </main>

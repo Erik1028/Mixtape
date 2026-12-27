@@ -1577,6 +1577,8 @@ impl App {
         }
         if let Some((x, y, w, h)) = self.settings.window.filter(|(x, y, w, _)| is_seen(events, *x, *y, *w)) {
             look = look.with_position(PhysicalPosition::new(x, y)).with_inner_size(LogicalSize::new(w, h));
+        } else if let Some(((x, y), (w, h))) = room(events).map(|(room, scale)| first_place(room, scale)) {
+            look = look.with_position(PhysicalPosition::new(x, y)).with_inner_size(PhysicalSize::new(w, h));
         }
         if self.away {
             look = look.with_position(PhysicalPosition::new(-9000, -9000));
@@ -1792,6 +1794,26 @@ fn is_seen(events: &ActiveEventLoop, x: i32, y: i32, w: u32) -> bool {
         let (p, s) = (m.position(), m.size());
         x + 100 < p.x + s.width as i32 && x + (w as f64 * m.scale_factor()) as i32 > p.x + 100 && y >= p.y - 10 && y + 60 < p.y + s.height as i32
     })
+}
+
+/// What the taskbar leaves of the first screen (left, top, right, bottom, in pixels), and the screen's scale.
+fn room(events: &ActiveEventLoop) -> Option<((i32, i32, i32, i32), f64)> {
+    let screen = events.primary_monitor()?;
+    let (p, s) = (screen.position(), screen.size());
+    let all = (p.x, p.y, p.x + s.width as i32, p.y + s.height as i32);
+    Some((crate::system::room().unwrap_or(all), screen.scale_factor()))
+}
+
+/// Where the window opens the very first time, and its size: in the middle, and no larger than there is room for. The
+/// button for the music folder is at its lower end.
+fn first_place((left, top, right, bottom): (i32, i32, i32, i32), scale: f64) -> ((i32, i32), (u32, u32)) {
+    let fit = |from: i32, to: i32, wish: f64, least: f64| {
+        let (all, edge) = ((to - from) as f64, 12.0 * scale);
+        let long = (wish * scale).min(all - 2.0 * edge).max(least * scale);
+        (from + ((all - long) / 2.0).max(0.0) as i32, long as u32)
+    };
+    let ((x, w), (y, h)) = (fit(left, right, 1180.0, 860.0), fit(top, bottom, 720.0, 480.0));
+    ((x, y), (w, h))
 }
 
 fn title(track: Option<&Track>) -> String {
@@ -2525,6 +2547,20 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_window_fits_the_screen() {
+        // A large screen: as wished, in the middle.
+        assert_eq!(first_place((0, 0, 1920, 1040), 1.0), ((370, 160), (1180, 720)));
+        // A laptop with 1920 by 1080 at 150 %, one at 125 %, and a small one, each with a taskbar; and one with it at the left.
+        for (room, scale) in [((0, 0, 1920, 1008), 1.5), ((0, 0, 1366, 718), 1.25), ((0, 0, 1366, 728), 1.0), ((60, 0, 1366, 768), 1.0)] {
+            let ((x, y), (w, h)) = first_place(room, scale);
+            assert!(x >= room.0 && y >= room.1 && x + w as i32 <= room.2 && y + h as i32 <= room.3, "{room:?} {x} {y} {w} {h}");
+            assert!(w as f64 >= 860.0 * scale && h as f64 >= 480.0 * scale);
+        }
+        // Too small for the smallest window: its upper left corner is in sight.
+        assert_eq!(first_place((0, 0, 1024, 560), 1.5), ((0, 0), (1290, 720)));
+    }
 
     #[test]
     fn how_the_copying_went() {

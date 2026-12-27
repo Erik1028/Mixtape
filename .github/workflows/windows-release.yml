@@ -3,7 +3,8 @@ name: Windows build
 # Builds Mixtape.exe on GitHub's computers, so that anybody can see what a release was made from.
 #
 # A release is made by hand from what this built, after it was tried: push it to a branch "try-…" (or start this workflow), download
-# "Mixtape-windows", then `gh release create vX.Y.Z Mixtape.exe THIRD-PARTY.txt`. Nothing here changes a release, so what
+# "Mixtape-windows", push main, then `gh release create vX.Y.Z --target <the commit> Mixtape.exe THIRD-PARTY.txt`. The order
+# matters: a tag on a commit of the C# version would start its workflows. Nothing here changes a release, so what
 # people download is the very file that was tried.
 #
 # Signing (not yet, it needs an account first): SignPath's or Azure Trusted Signing's action goes between "Build" and
