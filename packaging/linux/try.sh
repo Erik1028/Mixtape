@@ -40,7 +40,7 @@ printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' > "$HOME/.as
 pactl set-default-sink out
 loud() { timeout 2 parec -d out.monitor --format=s16le --rate=44100 --channels=1 2>/dev/null | ffmpeg -v info -f s16le -ar 44100 -ac 1 -i - -af volumedetect -f null - 2>&1 | sed -n 's/.*max_volume: \(-\?[0-9]*\).*/\1/p'; }
 
-for page in home songs albums words settings1 mini home@95 home@cyber; do
+for page in home songs albums words settings1 mini songs@classic home@cyber; do
     "$app" --data-dir "$HOME/pictures" --folder "$music" --render "$out/render-$page.png" 1180 720 1 "$page" || say "BAD  render $page"
 done
 
@@ -56,7 +56,8 @@ picture 1-started
 window=$(xdotool search --name Mixtape | tail -1)
 xdotool windowactivate --sync "$window"
 xdotool key ctrl+f; xdotool type "Song 3"; sleep 1; picture 2-search
-xdotool mousemove --window "$window" 700 250 click --repeat 2 --delay 60 1; sleep 2; picture 3-playing
+at() { xdotool mousemove --window "$window" "$1" "$2" click "${@:3}"; }
+at 700 200 --repeat 2 --delay 60 1; sleep 2; picture 3-playing
 playerctl metadata >>"$out/notes.txt" 2>&1
 is "it plays" '[ "$(playerctl status)" = Playing ]'
 v=$(loud); say "     loudest: ${v:-nothing} dB"
@@ -71,7 +72,7 @@ is "its cover is there" '[ -s "$(playerctl metadata mpris:artUrl | sed s,file://
 wait_for "! kill -0 $second"
 is "a second one goes away" "! kill -0 $second"
 xdotool key F11; sleep 1; picture 4-full; xdotool key F11
-xdotool key ctrl+m; sleep 1; picture 5-mini; xdotool key ctrl+m; sleep 1
+at 1032 39 1; sleep 1; picture 5-mini
 pid=$(pgrep -f 'bin/mixtape --data-dir' | head -1)
 say "     memory: $(awk '/VmRSS/ {print int($2 / 1024)}' "/proc/$pid/status") MB, processor: $(ps -o %cpu= -p "$pid") %"
 kill "$pid"; wait_for "! kill -0 $pid"
@@ -93,7 +94,20 @@ if [ -e /etc/polkit-1/localauthority ] && command -v udisksctl >/dev/null; then
     window=$(xdotool search --name Mixtape | tail -1)
     xdotool windowactivate --sync "$window"
     picture 6-ipod
-    cp -r "$place/iPod_Control/iTunes" "$out/iTunes" 2>/dev/null
+    is "the iPod was found" 'grep -q "$place" /proc/self/mounts'
+    # All songs, the button that copies them, and yes. Two of them have to be converted.
+    songs() { grep -ao mhit "$place/iPod_Control/iTunes/iTunesDB" | wc -l; }
+    at 110 213 1; sleep 1; at 886 109 1; sleep 1; picture 7-question; xdotool key Return
+    for _ in $(seq 80); do [ "$(songs)" = 14 ] && break; sleep 0.25; done
+    sleep 1; picture 8-copied
+    say "     songs on it: $(songs), files: $(find "$place/iPod_Control/Music" -type f | wc -l)"
+    is "all songs are on the iPod" '[ "$(songs)" = 14 ] && [ "$(find "$place/iPod_Control/Music" -type f | wc -l)" = 14 ]'
+    find "$place" -type f | sed "s,$place,," | sort >"$out/ipod.txt"
+    # Its menu: open, copy all, eject.
+    at 110 409 3; sleep 1; picture 9-menu; xdotool key Down Down Down Return
+    wait_for '! grep -q "$place" /proc/self/mounts'; sleep 1; picture 10-ejected
+    is "it is ejected" '! grep -q "$place" /proc/self/mounts'
+    is "its files are whole" 'fsck.vfat -n "$HOME/pod.img"'
     pid=$(pgrep -f 'bin/mixtape --folder' | head -1)
     kill "$pid"; wait_for "! kill -0 $pid"
     cat "$HOME/.config/Mixtape-rust/crash.txt" 2>/dev/null >>"$out/notes.txt"
