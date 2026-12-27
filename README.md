@@ -1,6 +1,6 @@
 # 🎵 Mixtape
 
-A music player for Windows that also looks after **click-wheel iPods**: copy music, videos and photos onto them, copy songs back, make playlists, pick covers. It reads and writes the iPod's own database directly. No iTunes, no Apple Devices app.
+A music player for Windows and Linux that also looks after **click-wheel iPods**: copy music, videos and photos onto them, copy songs back, make playlists, pick covers. It reads and writes the iPod's own database directly. No iTunes, no Apple Devices app.
 
 **[Download Mixtape.exe](https://github.com/Erik1028/Mixtape/releases/latest)** (11 MB, nothing to install) · [Website](https://erik1028.github.io/Mixtape/)
 
@@ -22,7 +22,6 @@ Mixtape 1.0 is written anew in Rust. It is one file of 11 MB instead of 187 and 
 - **iPod classic, nano 3G and 4G** can be written to only if their FireWire ID is on them, and often it isn't. Then open the iPod in 0.24.1 once and press *Read device ID* on its page. That puts the ID on the iPod, and 1.0 finds it there.
 - **iPods whose model Mixtape can't tell, the 1G–3G and the shuffle**: nothing is written to them. An iPod mini or 4G that was only used with Windows can be one of those, if no model number is on it. 0.24.1 writes to them if their list isn't signed.
 - **Smaller things**: photos that are there twice aren't looked for, a playlist can't be saved as a picture, and the calendars, photos and videos for Encore OS are missing.
-- **Linux**: the AppImage is still the one of 0.24.1.
 
 ## What it does
 
@@ -30,7 +29,7 @@ Mixtape 1.0 is written anew in Rust. It is one file of 11 MB instead of 187 and 
 - Plays MP3, AAC, Apple Lossless, FLAC, Ogg Vorbis, Opus, WMA, WAV and AIFF, without gaps (between two AAC files 23 ms are left) or fading into each other, all equally loud if you like, with a 10-band equalizer and a sleep timer
 - Songs, albums and artists with covers, Cover Flow, playlists, stars, counts of plays, and a page of what you listen to
 - Synced lyrics from the file or lrclib.net, missing covers from Apple's music search, MusicBrainz and its Cover Art Archive; both can be switched off
-- A small window, Windows' media keys, what you play on Discord (with an application ID of your own)
+- A small window, the computer's media keys, what you play on Discord (with an application ID of your own)
 - Three looks (modern in several colors, Windows 95, and Cyber), English and Hungarian
 
 **On an iPod**
@@ -47,7 +46,7 @@ Mixtape 1.0 is written anew in Rust. It is one file of 11 MB instead of 187 and 
 
 ## Which iPods
 
-Those with a click wheel that Windows shows as a drive.
+Those with a click wheel that the computer shows as a drive.
 
 | iPod | Look, play, copy from it | Write to it |
 | --- | --- | --- |
@@ -72,9 +71,21 @@ Windows shows a blue box, "Windows protected your PC", because Mixtape isn't sig
 
 To convert FLAC and videos for an iPod it needs FFmpeg: `winget install Gyan.FFmpeg`, and Mixtape finds it by itself.
 
+**On Linux** (64-bit, from 2022 or later: Steam Deck in desktop mode, Ubuntu 22.04, Debian 12, Fedora 36, Mint 21) make the AppImage executable and start it:
+
+```sh
+chmod +x Mixtape-x86_64.AppImage
+./Mixtape-x86_64.AppImage
+```
+
+- FFmpeg comes from your distribution (`sudo apt install ffmpeg`, on many it is there already). On Linux it also plays WMA and shows the picture of videos.
+- An iPod is mounted and ejected through udisks, as the file manager does it. One that was formatted by a Mac can usually only be read.
+- iPhone photos (HEIC) can't be put on an iPod there, and OrbitOverlay's watch doesn't reach Mixtape.
+- It was tried on GitHub's computers with made-up music and a drive made to look like an iPod, not yet with a real iPod.
+
 ## Build it
 
-[Rust](https://rustup.rs/) 1.100 or later and the C++ build tools of Visual Studio, on Windows:
+[Rust](https://rustup.rs/) 1.100 or later, and on Windows the C++ build tools of Visual Studio, on Linux a C compiler, `pkg-config` and ALSA's headers (`sudo apt install build-essential pkg-config libasound2-dev`):
 
 ```sh
 git clone https://github.com/Erik1028/Mixtape.git
@@ -82,7 +93,7 @@ cd Mixtape
 cargo build --release -p mixtape-app
 ```
 
-The program is `target\release\mixtape-rust.exe`. How it works inside, the tests and the comparison with the earlier version are in [docs/inside.md](docs/inside.md). The earlier version in C#, with the Linux app, is in the branch [`csharp`](https://github.com/Erik1028/Mixtape/tree/csharp).
+The program is `target\release\mixtape-rust.exe`, on Linux `target/release/mixtape-rust`; `packaging/linux/make.sh` makes the AppImage of it. How it works inside, the tests and the comparison with the earlier version are in [docs/inside.md](docs/inside.md). The earlier version in C# is in the branch [`csharp`](https://github.com/Erik1028/Mixtape/tree/csharp).
 
 ## Credits
 

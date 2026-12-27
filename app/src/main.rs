@@ -79,6 +79,8 @@ fn main() {
         let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let from = std::backtrace::Backtrace::force_capture();
         settings::write(&log, format!("{when} {}\n{why}\n{from}\n", env!("CARGO_PKG_VERSION")).as_bytes());
+        #[cfg(not(windows))]
+        eprintln!("Mixtape has to stop: {why}\nMore is in {}", log.display());
         // Whatever it was in the middle of: a half of a program does more harm than none.
         std::process::abort();
     }));
