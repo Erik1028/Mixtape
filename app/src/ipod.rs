@@ -2,6 +2,7 @@
 //! A thread of its own looks when it starts, when Windows says that a drive came or went, and when asked.
 #![allow(unsafe_code)]
 
+use crate::album::{self, Album};
 use crate::library::{self, Found, Track};
 use crate::words::{say, t};
 use mixtape_core::device::{Device, System};
@@ -40,7 +41,13 @@ pub struct Ipod {
     /// What its database lists, and how many of those have no file.
     pub songs: Vec<Arc<Track>>,
     pub gone: usize,
-    pub videos: usize,
+    /// They are played in another way than songs, and so they are no songs here.
+    pub videos: Vec<Arc<Track>>,
+    /// Whether this iPod shows any, by what it is or by what is on it.
+    pub shows_videos: bool,
+    /// None if it shows none, or if they can't be read: then why.
+    pub photos: Option<Arc<Album>>,
+    pub no_photos: Option<String>,
     pub playlists: Vec<List>,
     /// Songs in its "Music" folder, which are in no list of iTunes': Rockbox and Encore OS play them.
     pub files: Vec<Arc<Track>>,
@@ -54,7 +61,7 @@ pub struct Ipod {
     pub refuses: Option<String>,
     pub facts: Facts,
     /// Sizes and times of its databases. The same again: nothing has changed.
-    stamp: Vec<Option<(u64, SystemTime)>>,
+    stamp: Vec<Stamp>,
     /// When it was begun to read them.
     pub read: Option<Instant>,
 }
@@ -347,13 +354,19 @@ fn find(roots: impl Iterator<Item = PathBuf>, known: &[Arc<Ipod>]) -> Vec<Arc<Ip
     roots.filter_map(read).collect()
 }
 
-fn stamp(root: &Path) -> Vec<Option<(u64, SystemTime)>> {
-    let of = |name: &str| std::fs::metadata(root.join(name)).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
-    vec![of("iPod_Control/iTunes/iTunesDB"), of("iPod_Control/iTunes/Play Counts"), of("Music"), of(".rockbox/rockbox.ipod")]
+/// Size and time of a file: the same again, and it is the same file still.
+pub type Stamp = Option<(u64, SystemTime)>;
+
+pub fn stamp_of(file: &Path) -> Stamp {
+    std::fs::metadata(file).ok().and_then(|m| Some((m.len(), m.modified().ok()?)))
+}
+
+fn stamp(root: &Path) -> Vec<Stamp> {
+    ["iPod_Control/iTunes/iTunesDB", "iPod_Control/iTunes/Play Counts", "Music", ".rockbox/rockbox.ipod", "Photos/Photo Database"].map(|f| stamp_of(&root.join(f))).into()
 }
 
 /// What is there, all but the songs outside of its database: those take longer.
-fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
+fn read(root: &Path, stamp: Vec<Stamp>) -> Option<Ipod> {
     let (space, now) = (space(root), Instant::now());
     let device = Device::find(root, space.map_or(0, |s| s.1))?;
     let model = device.model.or(device.model_number.as_deref()).unwrap_or("iPod").to_string();
@@ -413,6 +426,16 @@ fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
             ipod.stamp.clear(); // try again the next time
         }
     }
+    // Another system than Apple's doesn't look at them: there they are shown only if some are left from before.
+    let is_apples = matches!(system, System::Apple);
+    ipod.shows_videos = is_apples && device.generation.shows_films() || !ipod.videos.is_empty();
+    let any = album::database(root).is_file();
+    if any || is_apples && device.generation.shows_photos() {
+        match Album::read(root, device.generation) {
+            Ok(album) => ipod.photos = Some(Arc::new(album)).filter(|a| is_apples || !a.list.is_empty()),
+            Err(why) => ipod.no_photos = Some(why),
+        }
+    }
     Some(ipod)
 }
 
@@ -440,12 +463,10 @@ fn fill(ipod: &mut Ipod, device: &Device, library: Library) {
     let mut by_id = HashMap::new();
     for t in &library.tracks {
         if t.is_video() {
-            ipod.videos += 1;
             ipod.facts.used[1] += t.file_size as u64;
-            continue;
         }
         let location = t.location.as_deref().unwrap_or_default();
-        if let Some(kind) = not_for_encore(t) {
+        if let Some(kind) = not_for_encore(t).filter(|_| !t.is_video()) {
             match ipod.facts.skipped.iter_mut().find(|s| s.0 == kind) {
                 Some((_, n)) => *n += 1,
                 None => ipod.facts.skipped.push((kind, 1)),
@@ -453,10 +474,14 @@ fn fill(ipod: &mut Ipod, device: &Device, library: Library) {
         }
         let file = device.file(location);
         let gone = !file.as_deref().is_some_and(|f| is_there(location, f));
-        ipod.gone += gone as usize;
+        ipod.gone += (gone && !t.is_video()) as usize;
         // Without a file it still needs a path of its own: that is what tells songs apart.
         let path = file.unwrap_or_else(|| device.root.join(format!("song {} without a file", t.id)));
         let track = Arc::new(Track::on_ipod(t, path, gone));
+        if track.film {
+            ipod.videos.push(track);
+            continue;
+        }
         by_id.insert(t.id, track.clone());
         ipod.songs.push(track);
     }

@@ -36,6 +36,8 @@ pub struct Song {
     /// "AAC audio file".
     pub kind: &'static str,
     pub has_lyrics: bool,
+    /// It is a video.
+    pub film: bool,
 }
 
 /// Why nothing is ever written to this iPod; None if it may be.
@@ -270,7 +272,7 @@ impl Writer {
         self.database.add_track(&NewTrack {
             id, dbid: random().max(1), title: &song.title, artist: &song.artist, album: &song.album, genre: &song.genre, file_type: song.kind, location: &location,
             file_size: size, length_ms: song.length_ms, bitrate: song.bitrate, sample_rate: song.sample_rate.min(u16::MAX as u32), year: song.year,
-            track_number: song.track_number, total_tracks: song.total_tracks, is_mp3: song.kind == MP3, media_type: 1, added: mac_time::from_unix(now), has_lyrics: song.has_lyrics, cover: None,
+            track_number: song.track_number, total_tracks: song.total_tracks, is_mp3: song.kind == MP3, media_type: if song.film { 2 } else { 1 }, added: mac_time::from_unix(now), has_lyrics: song.has_lyrics, cover: None,
         })?;
         let some = |s: &str| !s.is_empty();
         self.database.edit_track(id, &TrackEdit {
@@ -496,6 +498,7 @@ pub const AAC: &str = "AAC audio file";
 pub const LOSSLESS: &str = "Apple Lossless audio file";
 pub const WAV: &str = "WAV audio file";
 pub const AIFF: &str = "AIFF audio file";
+pub const FILM: &str = "MPEG-4 video file";
 
 /// To compare places: an iPod doesn't tell large letters from small ones, nor how many colons are in front.
 pub fn plain(location: &str) -> String {

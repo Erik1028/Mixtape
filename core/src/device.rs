@@ -30,6 +30,17 @@ pub enum Generation {
 
 use Generation::*;
 
+impl Generation {
+    /// It has a screen with colors, and shows photos on it.
+    pub fn shows_photos(self) -> bool {
+        self.shows_films() || matches!(self, Photo | Nano1 | Nano2)
+    }
+
+    pub fn shows_films(self) -> bool {
+        matches!(self, Video | Nano3 | Nano4 | Nano5 | Nano6 | Nano7 | Classic1 | Classic2 | Classic3)
+    }
+}
+
 /// By the four signs in the middle of the model number: "MA146LL/A", "xM9807".
 const MODELS: [(&str, Generation, &str); 11] = [
     ("9160 9436 9435 9434 9437", Mini1, "iPod mini (1st gen)"),

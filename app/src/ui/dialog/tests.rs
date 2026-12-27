@@ -131,7 +131,7 @@ fn songs_are_deleted_from_the_ipod_after_a_question() {
     assert_eq!((&ui.view, ui.selected), (&View::Artists, None));
     ui.selected = Some(0);
     // Not while songs are copied to it; and in a playlist the key is for the playlist.
-    ui.copying = Some(Progress { to: Some("X".into()), root: "X:/".into(), done: 0, of: 1, title: String::new(), stopping: false });
+    ui.copying = Some(Progress { to: Some("X".into()), root: "X:/".into(), done: 0, of: 1, ..Progress::default() });
     press(&mut ui, &[Key::Delete]);
     assert!(ui.dialog.is_none() && ui.message.as_ref().unwrap().0.contains("still being copied"));
     ui.copying = None;
@@ -290,7 +290,7 @@ fn not_while_something_is_in_the_way() {
     ui.show_ipod(0);
     let song = ui.ipods[0].0.songs[0].clone();
     let said = |ui: &mut Ui| ui.message.take().map(|m| m.0).unwrap_or_default();
-    ui.copying = Some(Progress { to: Some("X".into()), root: "X:/".into(), done: 0, of: 2, title: String::new(), stopping: false });
+    ui.copying = Some(Progress { to: Some("X".into()), root: "X:/".into(), done: 0, of: 2, ..Progress::default() });
     ui.ask_info(vec![song.clone()]);
     assert!(ui.dialog.is_none() && said(&mut ui).contains("still being copied"));
     ui.ask_new_list(None, vec![]); // this computer's don't mind
@@ -299,7 +299,7 @@ fn not_while_something_is_in_the_way() {
     // It begins while the question is open: what was written stays.
     ui.ask_info(vec![song.clone()]);
     ui.typed("Új");
-    ui.copying = Some(Progress { to: Some("X".into()), root: "X:/".into(), done: 0, of: 2, title: String::new(), stopping: false });
+    ui.copying = Some(Progress { to: Some("X".into()), root: "X:/".into(), done: 0, of: 2, ..Progress::default() });
     assert!(press(&mut ui, &[Key::Enter]).is_empty() && line(&ui, "Title").field.text() == "Új" && said(&mut ui).contains("still being copied"));
     ui.copying = None;
     // Read again: the question stays. Gone: it goes too.

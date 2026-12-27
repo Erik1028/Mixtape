@@ -4,8 +4,11 @@ use crate::draw::Canvas;
 use crate::care::{self, Care, Seen};
 use crate::change::{Change, Changing};
 use crate::clipboard;
-use crate::copy::{self, Copying, Order, Outcome, Piece, Told, Wanted};
+use crate::album;
+use crate::copy::{self, Copying, Kind, Order, Outcome, Piece, Told, Wanted};
 use crate::fetch;
+use crate::films;
+use crate::photo;
 use crate::ipod::{self, Ask, Ipod, News, Sign};
 use crate::library::{self, Found, Scanner, Track};
 use crate::look::Style;
@@ -32,8 +35,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -72,6 +74,8 @@ enum Msg {
     /// What was dropped on this iPod's page.
     Dropped(PathBuf, Vec<Arc<Track>>),
     Converter(Option<PathBuf>),
+    /// Photos or videos for the iPod there.
+    More(PathBuf, Kind, Vec<PathBuf>),
     /// What came of something for that iPod.
     Care(PathBuf, Care, Result<Seen, String>),
     /// Where the report of an iPod is now, or why it isn't; None if nobody wants it any more.
@@ -154,6 +158,8 @@ struct App {
     /// The key that is held went down while a note was written.
     in_text: bool,
     choosing: bool,
+    /// Then Windows knows the folder.
+    has_chosen: bool,
     /// For tests: where nobody is disturbed.
     away: bool,
     with_media: bool,
@@ -183,6 +189,7 @@ fn ui(settings: &Settings, library: &[Arc<Track>], lists: &Lists, size: (f32, f3
     let mut ui = Ui::new(scale, size, settings.sort);
     ui.folders = settings.folders.clone();
     ui.converter = copy::ffmpeg(settings.ffmpeg.as_deref());
+    ui.sharp = settings.sharp.unwrap_or(false);
     ui.can_convert = ui.converter.is_some();
     ui.tall = !settings.compact.unwrap_or(false);
     (ui.cards, ui.left, ui.flow_mode) = (settings.cards, settings.left, settings.flow.min(2));
@@ -220,7 +227,7 @@ impl App {
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
             proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, smarts, plays, ear: Ear::default(), copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, noting: vec![], window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, discord: None, pipe: std::env::var("MIXTAPE_DISCORD_PIPE").unwrap_or("discord-ipc".into()), played: false, looked: Instant::now(), past: vec![], ebbs: None,
-            mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), in_text: false, choosing: false, away: false, with_media: false, media: None, unsaved: None, moved: false, dropped: vec![],
+            mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), in_text: false, choosing: false, has_chosen: false, away: false, with_media: false, media: None, unsaved: None, moved: false, dropped: vec![],
         };
         app.set_volume();
         app.set_sound();
@@ -593,9 +600,10 @@ impl App {
                 match &change {
                     Change::DeleteSongs(songs) => self.ui.say(match &songs[..] {
                         [one] => say!("Deleting “{}”…", one.title),
+                        all if all.iter().all(|t| t.film) => say!("Deleting {} videos…", all.len()),
                         all => say!("Deleting {} songs…", all.len()),
                     }),
-                    Change::Cure(_) | Change::Tidy(_) | Change::Restore { .. } => self.ui.say(t("Writing to the iPod…").into()),
+                    Change::Cure(_) | Change::Tidy(_) | Change::DeletePhotos(_) | Change::Restore { .. } => self.ui.say(t("Writing to the iPod…").into()),
                     _ => {}
                 }
                 self.ui.begin(&root, &change);
@@ -679,17 +687,49 @@ impl App {
 
     fn copy(&mut self, root: PathBuf, order: Order) {
         let Some(ipod) = self.ipods.iter().find(|i| i.root == root).filter(|_| self.copying.is_none()) else { return };
-        self.ui.copying = Some(Progress { to: Some(ipod.name.clone()), root: root.clone(), done: 0, of: order.songs.len(), title: String::new(), stopping: false });
+        self.ui.copying = Some(Progress { to: Some(ipod.name.clone()), root: root.clone(), of: order.songs.len(), ..Progress::default() });
         let proxy = self.proxy.clone();
         let order = Order { smarts: self.smarts.all.clone(), ..order };
         self.copying = Some(Copying::start(root, order, self.ui.converter.clone(), self.data.clone(), move |t| drop(proxy.send_event(Msg::Copy(t)))));
+    }
+
+    /// Photos or videos; how many they are turns out on the way.
+    fn add_more(&mut self, root: PathBuf, kind: Kind, paths: Vec<PathBuf>) {
+        if !self.ui.may_add(&root) || paths.is_empty() {
+            return;
+        }
+        let Some(ipod) = self.ipods.iter().find(|i| i.root == root).filter(|_| self.copying.is_none()) else { return };
+        self.ui.copying = Some(Progress { kind, to: Some(ipod.name.clone()), root: root.clone(), ..Progress::default() });
+        let (proxy, data, ffmpeg, sharp) = (self.proxy.clone(), self.data.clone(), self.ui.converter.clone(), self.ui.sharp);
+        let add = move |stop: &AtomicBool, tell: &dyn Fn(Told)| match kind {
+            Kind::Photos => album::add(&root, &paths, stop, tell),
+            _ => films::add(&root, &paths, sharp, ffmpeg.as_deref(), &data, stop, tell),
+        };
+        self.copying = Some(Copying::run(add, move |t| drop(proxy.send_event(Msg::Copy(t)))));
+    }
+
+    fn choose_more(&mut self, root: PathBuf, kind: Kind, folder: bool) {
+        let Some((window, _)) = self.window.as_ref().filter(|_| !self.choosing && !self.away) else { return };
+        self.choosing = true;
+        let photos = kind == Kind::Photos;
+        let (title, name, endings) = if photos { (t("Photos for the iPod"), t("Pictures"), &photo::ENDINGS[..]) } else { (t("Videos for the iPod"), t("Videos"), &films::ENDINGS[..]) };
+        let mut dialog = rfd::FileDialog::new().set_title(title).set_parent(&**window);
+        if let Some(place) = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(if photos { "Pictures" } else { "Videos" })).filter(|p| p.is_dir() && !self.has_chosen) {
+            dialog = dialog.set_directory(place);
+        }
+        self.has_chosen = true;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let paths = if folder { dialog.pick_folders() } else { dialog.add_filter(name, endings).pick_files() };
+            let _ = proxy.send_event(Msg::More(root, kind, paths.unwrap_or_default()));
+        });
     }
 
     fn fetch(&mut self, root: PathBuf, folder: PathBuf, order: Order) {
         if self.copying.is_some() {
             return;
         }
-        self.ui.copying = Some(Progress { to: None, root: root.clone(), done: 0, of: order.songs.len(), title: String::new(), stopping: false });
+        self.ui.copying = Some(Progress { root: root.clone(), of: order.songs.len(), ..Progress::default() });
         self.wanted = order.lists.clone();
         let proxy = self.proxy.clone();
         self.copying = Some(fetch::start(root, folder, order, move |t| drop(proxy.send_event(Msg::Copy(t)))));
@@ -726,12 +766,9 @@ impl App {
     fn copy_says(&mut self, told: Told) {
         self.dirty = Dirty::All;
         let mut outcome = match told {
-            Told::At(done, title) => {
-                if let Some(progress) = &mut self.ui.copying {
-                    (progress.done, progress.title) = (done, title);
-                }
-                return;
-            }
+            Told::Of(n) => return self.ui.copying.iter_mut().for_each(|p| p.of = n),
+            Told::Part(part) => return self.ui.copying.iter_mut().for_each(|p| p.part = part),
+            Told::At(done, title) => return self.ui.copying.iter_mut().for_each(|p| (p.done, p.title, p.part) = (done, title.clone(), 0.0)),
             Told::Done(outcome) => outcome,
         };
         self.copying = None;
@@ -860,7 +897,7 @@ impl App {
                 }
             }
             Act::Internet => {
-                self.settings.covers = Some(self.ui.finds_covers);
+                (self.settings.covers, self.settings.sharp) = (Some(self.ui.finds_covers), Some(self.ui.sharp));
                 self.keep();
                 if art::allow(self.ui.finds_covers) {
                     // Those from the internet come or go.
@@ -971,6 +1008,8 @@ impl App {
                 self.scan();
             }
             Act::Copy(root, order) => self.copy(root, order),
+            Act::ChooseMore(root, kind, folder) => self.choose_more(root, kind, folder),
+            Act::AddMore(root, kind, paths) => self.add_more(root, kind, paths),
             Act::Fetch(root, folder, order) => self.fetch(root, folder, order),
             Act::StopCopying => {
                 if let Some(copying) = &self.copying {
@@ -1515,6 +1554,11 @@ impl ApplicationHandler<Msg> for App {
                 }
                 self.dirty = Dirty::All;
             }
+            Msg::More(root, kind, paths) => {
+                self.choosing = false;
+                self.add_more(root, kind, paths);
+                self.dirty = Dirty::All;
+            }
             Msg::Converter(file) => {
                 self.choosing = false;
                 self.dirty = Dirty::All;
@@ -1770,7 +1814,7 @@ fn selecting(path: &Path) -> String {
 /// `to` is an iPod's name, or None for this computer.
 fn said(o: &Outcome, to: Option<&str>) -> String {
     let all = o.copied + o.lists.len();
-    let songs = count(o.copied, "song");
+    let songs = o.kind.count(o.copied);
     let what = match (&o.lists[..], o.copied) {
         ([], _) => songs,
         ([one], 0) => say!("The playlist “{}”", one),
@@ -1791,7 +1835,12 @@ fn said(o: &Outcome, to: Option<&str>) -> String {
         (None, Some((title, why))) if o.failed.len() == 1 => say!("{}, but not “{}”: {}", copied, title, why),
         (None, Some((title, why))) => say!("{}, {} were not. “{}”: {}", copied, o.failed.len(), title, why),
         (None, None) if o.stopped => say!("Stopped. {}", copied),
-        (None, None) if all == 0 && o.there > 0 => return t("They were on this computer already").into(),
+        (None, None) if all == 0 && o.there > 0 => return match to {
+            None => t("They were on this computer already").into(),
+            Some(to) if o.there == 1 => say!("It is on “{}” already", to),
+            Some(to) => say!("They are on “{}” already", to),
+        },
+        (None, None) if o.there > 0 && let Some(to) = to => say!("{} were copied to “{}”, {} were there already", what, to, o.there),
         (None, None) if o.there == 1 => say!("{}, 1 was here already", copied),
         (None, None) if o.there > 0 => say!("{}, {} were here already", copied, o.there),
         (None, None) => copied,
@@ -1839,6 +1888,15 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
         ui.show_ipod(0);
     }
     match page {
+        "videos" => ui.open_page(View::Videos),
+        "photos" | "photo" | "photos-some" => {
+            ui.open_page(View::Photos);
+            match page {
+                "photo" => [Key::Right, Key::Right, Key::Right, Key::Enter].into_iter().for_each(|k| ui.key(k, &mut acts)),
+                "photos-some" => (0..3).for_each(|_| ui.key(Key::Right, &mut acts)),
+                _ => {}
+            }
+        }
         "tab1" | "tab2" | "tab3" | "tab4" => ui.open_tab(page.as_bytes()[3] - b'0'),
         "list" => {
             ui.open_tab(3);
@@ -1957,7 +2015,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
             ui.show(if page == "albums-ask" { View::Albums } else { View::Songs });
             ui.key(Key::Down, &mut acts);
             if page == "copying" {
-                ui.copying = Some(Progress { to: Some("Anna iPodja".into()), root: PathBuf::new(), done: 4, of: 12, title: "Signal Fire".into(), stopping: false });
+                ui.copying = Some(Progress { to: Some("Anna iPodja".into()), done: 4, of: 12, title: "Signal Fire".into(), ..Progress::default() });
             } else {
                 ui.ask();
             }
@@ -2025,7 +2083,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
         if i == 1 {
             // The small pictures, as they come to the real window a moment later.
             for wish in ui.missing() {
-                let made = cover::find(&wish.song, &wish.others).and_then(|c| crate::draw::picture(&c, wish.size(), wish.shape, wish.radius));
+                let made = cover::made(&wish);
                 ui.set_thumb(wish.key, made);
             }
         }

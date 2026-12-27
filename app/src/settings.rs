@@ -35,6 +35,8 @@ pub struct Settings {
     pub left: bool,
     /// The program that converts songs, if it had to be chosen.
     pub ffmpeg: Option<PathBuf>,
+    /// Videos are made 640 by 480 for the iPod, not 320 by 240. None until it is taken over from the other Mixtape.
+    pub sharp: Option<bool>,
     /// The same of the small window, but only its width.
     pub mini: Option<(i32, i32, u32)>,
     /// Lyrics may be looked for on the internet.
@@ -89,7 +91,7 @@ impl Default for Sound {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None, sound: None, side: false, compact: None, cards: true, flow: 1, left: false, ffmpeg: None, mini: None, online: None, covers: None, discord: None, language: None, look: None, coarse: true, background: None, accent: None, shifts: BTreeMap::new() }
+        Settings { folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None, sound: None, side: false, compact: None, cards: true, flow: 1, left: false, ffmpeg: None, sharp: None, mini: None, online: None, covers: None, discord: None, language: None, look: None, coarse: true, background: None, accent: None, shifts: BTreeMap::new() }
     }
 }
 
@@ -110,6 +112,7 @@ struct Other {
     lyric_sync: BTreeMap<String, i32>,
     compact: bool,
     ffmpeg_path: Option<PathBuf>,
+    video_quality: String,
     theme_variant: Option<String>,
     language: String,
     accent: Option<String>,
@@ -129,6 +132,10 @@ impl Other {
     /// Without another Mixtape there is a blue one, as this one was at first.
     fn colors(&mut self) -> [Option<String>; 2] {
         [self.theme_variant.take().or(Some("Midnight".into())), self.accent.take().or(Some("Blue".into()))]
+    }
+
+    fn sharp(&self) -> Option<bool> {
+        Some(self.video_quality.eq_ignore_ascii_case("High"))
     }
 
     fn language(&self) -> Option<String> {
@@ -171,6 +178,9 @@ impl Settings {
                 let other = Other::load(other);
                 (settings.compact, settings.ffmpeg) = (Some(other.compact), other.ffmpeg_path.filter(|f| f.is_file()));
             }
+            if settings.sharp.is_none() {
+                settings.sharp = Other::load(other).sharp();
+            }
             if settings.background.is_none() {
                 [settings.background, settings.accent] = Other::load(other).colors();
             }
@@ -189,7 +199,7 @@ impl Settings {
         let mut other = Other::load(other);
         let (sound, covers, discord) = (Some(other.sound()), Some(other.online_covers.unwrap_or(true)), Some(other.discord()));
         let ([background, accent], language, look) = (other.colors(), other.language(), other.look());
-        Settings { sound, language, look, covers, discord, background, accent, compact: Some(other.compact), ffmpeg: other.ffmpeg_path.filter(|f| f.is_file()), online: Some(other.online_lyrics.unwrap_or(true)), shifts: other.lyric_sync, folders: other.local_music_folders, volume: other.volume.unwrap_or(0.5).clamp(0.0, 1.0), shuffle: other.shuffle, ..Settings::default() }
+        Settings { sound, language, look, covers, discord, background, accent, sharp: other.sharp(), compact: Some(other.compact), ffmpeg: other.ffmpeg_path.filter(|f| f.is_file()), online: Some(other.online_lyrics.unwrap_or(true)), shifts: other.lyric_sync, folders: other.local_music_folders, volume: other.volume.unwrap_or(0.5).clamp(0.0, 1.0), shuffle: other.shuffle, ..Settings::default() }
     }
 
     pub fn save(&self, folder: &Path) {
@@ -227,9 +237,9 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("mixtape-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let other = folder.join("other.json");
-        let fresh = Settings { look: Some("modern".into()), covers: Some(true), discord: Some(OnDiscord::default()), sound: Some(Sound::default()), online: Some(true), compact: Some(false), background: Some("Midnight".into()), accent: Some("Blue".into()), ..Settings::default() };
+        let fresh = Settings { look: Some("modern".into()), covers: Some(true), discord: Some(OnDiscord::default()), sound: Some(Sound::default()), online: Some(true), compact: Some(false), sharp: Some(false), background: Some("Midnight".into()), accent: Some("Blue".into()), ..Settings::default() };
         assert_eq!(Settings::load(&folder, &other), fresh);
-        write(&other, br##"{"LocalMusicFolders":["E:\\Music"],"Volume":0.31,"Language":"hu","CyberSkin":true,"Shuffle":true,"PhoneKey":"x","EqEnabled":true,"EqGains":[6,5.5,-40],"CrossfadeEnabled":true,"CrossfadeSeconds":4,"NormalizeVolume":true,"MonoOutput":true,"Compact":true,"FfmpegPath":"","OnlineLyrics":false,"OnlineCovers":false,"DiscordRichPresence":true,"DiscordAppId":" 123 ","DiscordCoverArt":true,"ThemeVariant":"Mocha","Accent":"#FF8000","LyricSync":{"ab12":-400},"Sort":{"a":[1]}}"##);
+        write(&other, br##"{"LocalMusicFolders":["E:\\Music"],"Volume":0.31,"Language":"hu","CyberSkin":true,"Shuffle":true,"PhoneKey":"x","EqEnabled":true,"EqGains":[6,5.5,-40],"CrossfadeEnabled":true,"CrossfadeSeconds":4,"NormalizeVolume":true,"MonoOutput":true,"Compact":true,"FfmpegPath":"","VideoQuality":"High","OnlineLyrics":false,"OnlineCovers":false,"DiscordRichPresence":true,"DiscordAppId":" 123 ","DiscordCoverArt":true,"ThemeVariant":"Mocha","Accent":"#FF8000","LyricSync":{"ab12":-400},"Sort":{"a":[1]}}"##);
         let mut s = Settings::load(&folder, &other);
         assert_eq!((s.folders.len(), s.volume, s.shuffle, s.repeat), (1, 0.31, true, 0));
         let sound = Sound { eq: true, bands: [6.0, 5.5, -12.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], fade: true, fade_seconds: 4.0, even: true, mono: true };
@@ -245,7 +255,7 @@ mod tests {
         assert_eq!(Settings::load(&folder, &other), s);
         // One from the first version: the sound is taken over now, all else stays.
         std::fs::write(folder.join("settings.json"), r#"{"volume":0.2}"#).unwrap();
-        assert_eq!(Settings::load(&folder, &other), Settings { volume: 0.2, language: Some("hu".into()), look: Some("cyber".into()), covers: Some(false), discord: Some(discord), sound: Some(sound), online: Some(false), compact: Some(true), background: Some("Mocha".into()), accent: Some("#FF8000".into()), shifts, ..Settings::default() });
+        assert_eq!(Settings::load(&folder, &other), Settings { volume: 0.2, language: Some("hu".into()), look: Some("cyber".into()), covers: Some(false), discord: Some(discord), sound: Some(sound), online: Some(false), compact: Some(true), sharp: Some(true), background: Some("Mocha".into()), accent: Some("#FF8000".into()), shifts, ..Settings::default() });
         std::fs::remove_file(&other).unwrap();
         std::fs::write(folder.join("settings.json"), "{ damaged").unwrap();
         assert_eq!(Settings::load(&folder, &other), fresh);

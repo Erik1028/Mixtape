@@ -369,7 +369,7 @@ fn whatever(style: Style, seed: u64) {
                 4 => ui.set_lists(vec![list(1, &songs[..any(50)]), list(2, &songs[any(50)..])]),
                 0 => ui.set_ipods([vec![], vec![ipod("Y", 30)], vec![ipod("Y", 12), ipod("X", 3)]][any(3)].clone()),
                 1 => ui.set_tracks(songs[..any(61)].to_vec()),
-                2 => ui.copying = (any(2) == 0).then_some(Progress { to: None, root: "Y:/".into(), done: 1, of: 3, title: "s".into(), stopping: false }),
+                2 => ui.copying = (any(2) == 0).then_some(Progress { to: None, root: "Y:/".into(), done: 1, of: 3, title: "s".into(), ..Progress::default() }),
                 _ if !ui.mini => {
                     ui.size = big[any(4)];
                     ui.settle();

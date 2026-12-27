@@ -502,7 +502,7 @@ impl Ui {
         m.top = Some(i);
         m.wide = 210.0;
         let shows = !self.hides_page();
-        let (songs, any) = (matches!(self.rows, Rows::Songs(_)) && shows, self.rows.len() > 0 && shows);
+        let (songs, any) = (self.can_be_several() && shows, self.rows.len() > 0 && shows);
         match i {
             0 => {
                 m.add(Pick::AddFolder, t("Add a folder…"), true);

@@ -338,7 +338,7 @@ fn songs_are_put_onto_an_ipod() {
     let old = files();
 
     let song = Song { title: "Őszi séta".into(), artist: "A".into(), album: "B".into(), album_artist: "Various".into(), genre: "Pop".into(), composer: "C".into(), year: 1999, track_number: 3, total_tracks: 9, disc_number: 2, total_discs: 2,
-        length_ms: 1234, bitrate: 256, sample_rate: 44100, kind: put::MP3, has_lyrics: true };
+        length_ms: 1234, bitrate: 256, sample_rate: 44100, kind: put::MP3, has_lyrics: true, film: false };
     let open = || Writer::open(Device::find(&root, 0).unwrap());
     let mut writer = open().unwrap();
     writer.add(&one, &song, &|| true, &mut drop).unwrap();

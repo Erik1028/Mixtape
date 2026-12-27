@@ -27,9 +27,15 @@ fn main() {
         ["sign", db, seed, count] => signatures(db, number(seed), number(count)),
         ["ipods", folder] => ipods(folder),
         ["bench", db, songs] => bench(db, number(songs)),
+        ["films", ref files @ ..] => {
+            for file in files {
+                println!("{file}: {:?}", mixtape_core::film::look(Path::new(file)));
+            }
+            Ok(())
+        }
         ["pictures", root, of, what, ref with @ ..] => pictures(Path::new(root), of, what, with),
         _ => {
-            eprintln!("mixtape-cli list|dump|check <iTunesDB>\nmixtape-cli fuzz|edits|sign <iTunesDB> <seed> <count>\nmixtape-cli bench <iTunesDB> <songs>\nmixtape-cli ipods <a folder with folders like iPods, or a drive>\nmixtape-cli pictures <a folder like an iPod> photos|songs add <width>x<height>... | delete <number>... | list");
+            eprintln!("mixtape-cli list|dump|check <iTunesDB>\nmixtape-cli fuzz|edits|sign <iTunesDB> <seed> <count>\nmixtape-cli bench <iTunesDB> <songs>\nmixtape-cli ipods <a folder with folders like iPods, or a drive>\nmixtape-cli pictures <a folder like an iPod> photos|songs add <width>x<height>... | delete <number>... | list\nmixtape-cli films <video>...");
             std::process::exit(2);
         }
     };

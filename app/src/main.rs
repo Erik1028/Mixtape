@@ -1,6 +1,7 @@
 //! Mixtape, written in Rust: a window over the music folder and a player.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod album;
 mod app;
 mod art;
 mod care;
@@ -13,6 +14,7 @@ mod discord;
 mod doctor;
 mod draw;
 mod fetch;
+mod films;
 mod ipod;
 mod left;
 mod letters;
@@ -23,6 +25,7 @@ mod lyrics;
 mod media;
 mod notes;
 mod once;
+mod photo;
 mod pixels;
 mod plays;
 mod queue;

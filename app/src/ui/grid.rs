@@ -36,6 +36,7 @@ pub(super) struct Grid {
     /// From one card to the next, and to the one under it.
     across: f32,
     pub down: f32,
+    gap: f32,
 }
 
 /// What is shown for a name without a cover: its first letters, and always the same one of many colors.
@@ -75,7 +76,7 @@ struct Face<'a>(Option<&'a Arc<Track>>, String, &'a str);
 impl Ui {
     /// The page shows cards.
     pub(super) fn is_grid(&self) -> bool {
-        self.cards && self.can_be_grid()
+        self.cards && self.can_be_grid() || self.view == View::Photos
     }
 
     pub(super) fn can_be_grid(&self) -> bool {
@@ -84,24 +85,25 @@ impl Ui {
 
     pub(super) fn grid(&self, list: Rect) -> Grid {
         let s = |v: f32| (v * self.scale).round();
-        let (gap, room) = (s(GAP), list.w - 2.0 * s(SIDE));
+        let photos = self.view == View::Photos;
+        let (gap, room) = (s(if photos { photos::GAP } else { GAP }), list.w - 2.0 * s(SIDE));
         let columns = ((room + gap) / ((WIDE + GAP) * self.scale)).round().max(1.0);
         let cover = ((room - (columns - 1.0) * gap) / columns).floor().max(s(64.0));
         let wide = columns * cover + (columns - 1.0) * gap;
-        Grid { columns: columns as usize, cover, left: ((list.w - wide) / 2.0).floor().max(0.0), above: s(ABOVE), across: cover + gap, down: cover + s(LINES) + gap }
+        Grid { columns: columns as usize, cover, left: ((list.w - wide) / 2.0).floor().max(0.0), above: s(ABOVE), across: cover + gap, down: cover + if photos { 0.0 } else { s(LINES) } + gap, gap }
     }
 
     /// Of all cards together.
     pub(super) fn grid_height(&self, list: Rect) -> f32 {
         let g = self.grid(list);
-        g.above + self.rows.len().div_ceil(g.columns) as f32 * g.down + ((BELOW - GAP) * self.scale).round()
+        g.above + self.rows.len().div_ceil(g.columns) as f32 * g.down + (BELOW * self.scale).round() - g.gap
     }
 
     /// A card with its two lines.
     pub(super) fn card(&self, list: Rect, i: usize) -> Rect {
         let g = self.grid(list);
         let (row, column) = ((i / g.columns) as f32, (i % g.columns) as f32);
-        Rect::new(list.x + g.left + column * g.across, (list.y + g.above + row * g.down - self.scroll).round(), g.cover, g.down - (GAP * self.scale).round())
+        Rect::new(list.x + g.left + column * g.across, (list.y + g.above + row * g.down - self.scroll).round(), g.cover, g.down - g.gap)
     }
 
     pub(super) fn card_at(&self, list: Rect, p: (f32, f32)) -> Option<usize> {
@@ -174,7 +176,7 @@ impl Ui {
     }
 
     pub(super) fn paint_cards(&self, c: &mut Canvas, l: &Places) {
-        let Rows::Groups(groups) = &self.rows else { return };
+        let Rows::Groups(groups) = &self.rows else { return self.paint_photos(c, l) };
         // The one under the mouse lies over those beside it.
         let lifted = |i: &usize| self.warm(Hit::Row(*i)) > 0.0;
         let all: Vec<usize> = self.seen(l.list).collect();

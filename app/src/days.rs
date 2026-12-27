@@ -56,6 +56,13 @@ pub fn day(unix: i64) -> i64 {
     (unix + ahead(unix)).div_euclid(86_400)
 }
 
+/// The other way: so many seconds into that day, by the clock here.
+pub fn unix(day: i64, seconds: i64) -> i64 {
+    let here = day * 86_400 + seconds;
+    // How far it is ahead may be another one on the other side of the night when the clocks change.
+    here - ahead(here - ahead(here))
+}
+
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTHS_HU: [&str; 12] = ["jan.", "febr.", "márc.", "ápr.", "máj.", "jún.", "júl.", "aug.", "szept.", "okt.", "nov.", "dec."];
 

@@ -214,7 +214,7 @@ fn covers_are_asked_for_once() {
     ui.show_flow(50);
     paint(&mut ui);
     let wishes: Vec<_> = ui.missing().into_iter().filter(|w| w.key.0.starts_with(OURS)).collect();
-    assert!(wishes.len() > 12 && wishes[0].song.album == "Album 050", "{}", wishes.len());
+    assert!(wishes.len() > 12 && matches!(&wishes[0].of, Shown::Song(s) if s.album == "Album 050"), "{}", wishes.len());
     // Every second one has one.
     let mut red = Pixmap::new(wishes[0].key.1, wishes[0].key.1).unwrap();
     red.fill(tiny_skia::Color::from_rgba8(0, 0, 255, 255));
@@ -383,7 +383,7 @@ fn the_line_about_a_copying_hides_no_names() {
         let mut ui = ui(8, size);
         ui.open_flow();
         let before = ui.flow_spots().title;
-        ui.copying = Some(Progress { to: None, root: "X:/".into(), done: 1, of: 2, title: String::new(), stopping: false });
+        ui.copying = Some(Progress { to: None, root: "X:/".into(), done: 1, of: 2, ..Progress::default() });
         let (at, card) = (ui.flow_spots(), ui.places().card);
         assert!(at.title.y <= before.y && at.title.bottom() + 22.0 <= card.bottom() - 54.0, "{size:?}");
     }

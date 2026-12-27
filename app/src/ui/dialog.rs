@@ -10,6 +10,7 @@ use crate::doctor::Found;
 use crate::library::More;
 use crate::notes::{self, Note};
 use crate::tidy::Fix;
+use mixtape_core::pictures::Listed;
 use std::borrow::Cow;
 
 pub(super) enum What {
@@ -18,6 +19,9 @@ pub(super) enum What {
     Delete(ListName),
     Edit(Vec<Arc<Track>>),
     DeleteSongs(Vec<Arc<Track>>),
+    DeletePhotos(Vec<Listed>),
+    /// Photos or videos that were let go here, for the iPod there.
+    AddMore(PathBuf, Kind, Vec<PathBuf>),
     AddFolders(Vec<PathBuf>),
     /// The number of the application on Discord.
     Discord,
@@ -134,7 +138,7 @@ impl Dialog {
         // Several songs have neither the title nor the place on the album in common.
         let lines: Vec<_> = all.into_iter().filter(|l| one || !matches!(l.0, "Title" | "Track")).map(|(name, was, most)| Line::new(name, was, most)).collect();
         let stars = same(&|_, m| m.stars.to_string()).and_then(|s| s.parse().ok());
-        let title = if one { t("Edit info").into() } else { say!("Edit info of {}", count(songs.len(), "song")) };
+        let title = if one { t("Edit info").into() } else { say!("Edit info of {}", count(songs.len(), if songs.iter().all(|t| t.film) { "video" } else { "song" })) };
         let note = if one { String::new() } else { t("What you leave alone stays as it is.").into() };
         Dialog { note, lines, stars: Some([stars, stars]), ..Dialog::new(Some(root), What::Edit(songs), title, t("Save")) }
     }
@@ -143,7 +147,7 @@ impl Dialog {
     fn is_ready(&self) -> bool {
         match &self.what {
             What::NewList(_) | What::Rename(_) => !self.lines[0].field.text().trim().is_empty(),
-            What::Delete(_) | What::DeleteSongs(_) | What::AddFolders(_) | What::Notes(_) | What::NoteOut(..) => true,
+            What::Delete(_) | What::DeleteSongs(_) | What::DeletePhotos(_) | What::AddMore(..) | What::AddFolders(_) | What::Notes(_) | What::NoteOut(..) => true,
             // Its address has it in it, too; and it can be taken out.
             What::Discord => Some(self.lines[0].field.text().trim()).is_some_and(|t| t.is_empty() || t.contains(|c: char| c.is_ascii_digit())),
             What::Looking(..) => false,
@@ -166,7 +170,8 @@ impl Dialog {
             What::Rename(from) => (from.1 != name).then_some(Change::Rename(from, name)),
             What::Delete(which) => Some(Change::Delete(which)),
             What::DeleteSongs(songs) => Some(Change::DeleteSongs(songs)),
-            What::AddFolders(_) | What::Discord | What::Looking(..) | What::Cure(_) | What::Tidy(..) | What::Back(_) | What::Notes(_) | What::Note(..) | What::NoteOut(..) => None,
+            What::DeletePhotos(photos) => Some(Change::DeletePhotos(photos)),
+            What::AddMore(..) | What::AddFolders(_) | What::Discord | What::Looking(..) | What::Cure(_) | What::Tidy(..) | What::Back(_) | What::Notes(_) | What::Note(..) | What::NoteOut(..) => None,
             What::Smart => self.rules.and_then(|r| r.change(&self.lines)),
             What::Edit(songs) => {
                 let of = |name: &str| self.lines.iter().find(|l| l.name == name).and_then(Line::changed);
@@ -321,6 +326,12 @@ impl Ui {
         let songs: Vec<_> = songs.into_iter().filter(|t| t.more.is_some()).collect();
         let Some(root) = songs.first().and_then(|t| self.home_of(t)).map(|i| self.ipods[i].0.root.clone()) else { return };
         if !self.may_change(&Some(root.clone())) {
+            return;
+        }
+        if songs.iter().all(|t| t.film) {
+            let title = if let [one] = &songs[..] { say!("Delete “{}”?", one.title) } else { say!("Delete {}?", count(songs.len(), "video")) };
+            let note = if songs.len() == 1 { t("From the iPod. The file it was made from stays where it is.") } else { t("From the iPod. The files they were made from stay where they are.") };
+            self.dialog = Some(Dialog { note: note.into(), ..Dialog::new(Some(root), What::DeleteSongs(songs), title, t("Delete")) });
             return;
         }
         let elsewhere: Vec<_> = {
@@ -619,12 +630,14 @@ impl Ui {
             self.dialog = Some(d);
             return;
         }
-        if !matches!(d.what, What::Back(_)) && !self.may_change(&d.place) {
+        // Its photos have a list of their own: that of its songs may be as it wants.
+        if !matches!(d.what, What::Back(_) | What::DeletePhotos(_) | What::AddMore(..)) && !self.may_change(&d.place) {
             self.dialog = Some(d);
             return;
         }
         match d.what {
             What::AddFolders(folders) => return acts.push(Act::AddFolders(folders)),
+            What::AddMore(root, kind, paths) => return acts.push(Act::AddMore(root, kind, paths)),
             What::Discord => {
                 // Whatever is copied with it.
                 self.discord.id = d.lines[0].field.text().chars().filter(char::is_ascii_digit).collect();

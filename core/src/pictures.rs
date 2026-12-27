@@ -129,8 +129,11 @@ pub struct Pictures {
     /// No file gets longer than this.
     longest: u64,
     /// What there was before it was saved, for [`Pictures::undo`].
-    undo: Option<(Option<Vec<u8>>, Vec<(PathBuf, Option<u64>)>)>,
+    undo: Option<Before>,
 }
+
+/// The list as it was, and how long its files were.
+type Before = (Option<Vec<u8>>, Vec<(PathBuf, Option<u64>)>);
 
 struct Growing {
     file: File,
@@ -144,6 +147,8 @@ pub struct Listed {
     pub id: u32,
     /// Seconds since 1970, if it is known.
     pub taken: Option<i64>,
+    /// So many bytes its file had, wherever it came from; 0 if that isn't known.
+    pub original: u32,
 }
 
 /// Whose picture is added.
@@ -221,7 +226,7 @@ impl Pictures {
     }
 
     pub fn list(&self) -> Vec<Listed> {
-        self.items(PICTURES).iter().map(|i| Listed { id: id(i), taken: get_u32(i, 0x28).and_then(mac_time::to_unix) }).collect()
+        self.items(PICTURES).iter().map(|i| Listed { id: id(i), taken: get_u32(i, 0x28).and_then(mac_time::to_unix), original: get_u32(i, 0x30).unwrap_or(0) }).collect()
     }
 
     /// A picture in the largest of its sizes that isn't wider than this.
@@ -255,7 +260,7 @@ impl Pictures {
         if self.sizes.is_empty() || ready.len() != self.sizes.len() {
             return Err(Error::Refused(words::t("This iPod shows no pictures").into()));
         }
-        let most = self.items(PICTURES).iter().map(|i| id(i)).max().unwrap_or(0);
+        let most = self.items(PICTURES).iter().map(id).max().unwrap_or(0);
         let next = get_u32(&self.head, 0x1C).filter(|n| *n < u32::MAX / 2).unwrap_or(0).max(most.saturating_add(1)).max(FIRST);
         let mut slots = vec![];
         for (picture, size) in ready.iter().zip(self.sizes.clone()) {

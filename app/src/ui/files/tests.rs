@@ -71,7 +71,7 @@ fn onto_an_ipod() {
     ui.step(ui.motion.clock);
     assert!(ui.question.as_ref().is_some_and(|q| q.ipod.root == Path::new("X:/") && q.all.order.songs.len() == 3 && q.one.is_none()));
     // And then the next ones, when nothing is being copied or written.
-    ui.copying = Some(Progress { to: Some("x".into()), root: "X:/".into(), done: 0, of: 3, title: String::new(), stopping: false });
+    ui.copying = Some(Progress { to: Some("x".into()), root: "X:/".into(), done: 0, of: 3, ..Progress::default() });
     ui.ask_for_files("X:/".into(), read(5));
     assert_eq!(ui.question.as_ref().unwrap().all.order.songs.len(), 3);
     ui.key(Key::Enter, &mut vec![]);

@@ -2,7 +2,9 @@
 //! them, but the page that is open: this computer's library, or an iPod.
 
 use super::*;
+use crate::films::is_film;
 use crate::library::{is_in, is_music};
+use crate::photo::is_photo;
 
 impl Ui {
     /// They are held over the window, or not any more.
@@ -27,6 +29,9 @@ impl Ui {
         let nothing = t("There is no music in it that can be played");
         if let Some(i) = self.on {
             let ipod = self.ipods[i].0.clone();
+            if let Some(kind) = self.kind_of(&paths) {
+                return self.drop_more(ipod.root.clone(), kind, paths, acts);
+            }
             match ipod.refuses.clone() {
                 Some(why) => self.say(why),
                 None if paths.iter().any(|p| self.ipods.iter().any(|(i, _)| is_in(p, &i.root))) => self.say(t("These are on an iPod already").into()),
@@ -53,6 +58,45 @@ impl Ui {
         }
         // There may be much more in it than what was dragged.
         self.ask_folders(folders);
+    }
+
+    /// Photos or videos, if that is what these are: by the page that is open, or because there is nothing else.
+    fn kind_of(&self, paths: &[PathBuf]) -> Option<Kind> {
+        let all = |is: fn(&Path) -> bool| paths.iter().all(|p| p.is_file() && is(p));
+        match self.view {
+            View::Photos => Some(Kind::Photos),
+            View::Videos => Some(Kind::Films),
+            _ if all(is_photo) => Some(Kind::Photos),
+            _ if all(is_film) => Some(Kind::Films),
+            _ => None,
+        }
+    }
+
+    fn drop_more(&mut self, root: PathBuf, kind: Kind, paths: Vec<PathBuf>, acts: &mut Vec<Act>) {
+        let is_photos = kind == Kind::Photos;
+        let why = if is_photos { self.keeps_photos() } else { self.keeps_videos() };
+        let is_wrong = !paths.iter().any(|p| p.is_dir() || if is_photos { is_photo(p) } else { is_film(p) });
+        let on_one = paths.iter().any(|p| self.ipods.iter().any(|(i, _)| is_in(p, &i.root)));
+        let why = match () {
+            () if on_one => Some(t("These are on an iPod already").into()),
+            () if is_wrong && is_photos => Some(t("There are no pictures in it").into()),
+            () if is_wrong => Some(t("There are no videos in it").into()),
+            () => why,
+        };
+        if let Some(why) = why {
+            return self.say(why);
+        }
+        if !self.may_add(&root) {
+            return;
+        }
+        // On their own page it is clear what is meant.
+        if self.is_no_music() {
+            return acts.push(Act::AddMore(root, kind, paths));
+        }
+        let name = self.ipod().map(|i| i.name.clone()).unwrap_or_default();
+        let title = say!("Copy {} to “{}”?", kind.count(paths.len()), name);
+        let note = if is_photos { t("They are made small on the way, as the iPod shows them.") } else { t("What the iPod can't show is converted on the way; that takes a while.") };
+        self.dialog = Some(Dialog { note: note.into(), ..Dialog::new(Some(root.clone()), dialog::What::AddMore(root, kind, paths), title, t("Copy")) });
     }
 
     /// The songs that were dropped on an iPod's page have been read. It is asked as soon as nothing else is open.
@@ -89,9 +133,15 @@ impl Ui {
             return;
         }
         let s = self.scale;
-        let refuses = self.ipod().and_then(|i| i.refuses.clone());
+        let refuses = match self.view {
+            View::Photos => self.keeps_photos(),
+            View::Videos => self.keeps_videos(),
+            _ => self.ipod().and_then(|i| i.refuses.clone()),
+        };
         let (title, note) = match (self.ipod(), &refuses) {
             (_, Some(why)) => (t("Not to this iPod").into(), why.clone()),
+            (Some(i), _) if self.view == View::Photos => (say!("Drop to copy to “{}”", i.name), t("Photos, or folders with photos").into()),
+            (Some(i), _) if self.view == View::Videos => (say!("Drop to copy to “{}”", i.name), t("Videos, or folders with videos").into()),
             (Some(i), _) => (say!("Drop to copy to “{}”", i.name), t("Before that you'll be asked").into()),
             _ => (t("Drop to add to the library").into(), t("Folders or songs").into()),
         };

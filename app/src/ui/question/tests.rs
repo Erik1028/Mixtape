@@ -292,7 +292,7 @@ fn songs_of_the_ipod_come_here() {
     ui.question = None;
 
     // While it goes on, nothing else begins, and the iPod stays.
-    ui.copying = Some(Progress { to: None, root: "X:/".into(), done: 0, of: 2, title: String::new(), stopping: false });
+    ui.copying = Some(Progress { to: None, root: "X:/".into(), done: 0, of: 2, ..Progress::default() });
     assert!(!press(&mut ui));
     let mut acts = vec![];
     ui.eject("X:/".into(), &mut acts);

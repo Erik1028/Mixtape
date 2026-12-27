@@ -2,7 +2,13 @@
 //! them.
 
 use super::*;
+use mixtape_core::pictures::Listed;
 use std::collections::BTreeSet;
+
+/// What a photo is known by in the list.
+pub(super) fn name_of_photo(l: &Listed) -> PathBuf {
+    format!("{} {:?} {}", l.id, l.taken, l.original).into()
+}
 
 /// What is on the bar.
 pub(super) const TO_LIST: u8 = 0;
@@ -32,6 +38,16 @@ impl Ui {
 
     pub(super) fn is_chosen(&self, i: usize) -> bool {
         self.selected == Some(i) || self.several.contains(&i)
+    }
+
+    /// More than one of them can be selected.
+    pub(super) fn can_be_several(&self) -> bool {
+        matches!(self.rows, Rows::Songs(_) | Rows::Photos(_))
+    }
+
+    /// Of these there are none in playlists or in the queue.
+    pub(super) fn is_no_music(&self) -> bool {
+        matches!(self.view, View::Videos | View::Photos)
     }
 
     /// In the list's order.
@@ -79,7 +95,7 @@ impl Ui {
 
     pub(super) fn choose_all(&mut self) {
         let n = self.rows.len();
-        if matches!(self.rows, Rows::Songs(_)) && n > 0 && !self.hides_page() {
+        if self.can_be_several() && n > 0 && !self.hides_page() {
             self.typing = false;
             let at = self.selected.unwrap_or(0).min(n - 1);
             (self.selected, self.anchor) = (Some(at), Some(at));
@@ -119,6 +135,10 @@ impl Ui {
                 *n += 1;
             }
         }
+        if let Rows::Photos(photos) = &self.rows {
+            let photos: HashMap<PathBuf, usize> = photos.iter().enumerate().map(|(i, p)| (name_of_photo(p), i)).collect();
+            return songs.iter().map(|(name, _)| photos.get(name).copied()).collect();
+        }
         if let Rows::Groups(groups) = &self.rows {
             places.extend(groups.iter().enumerate().map(|(i, g)| ((Path::new(&g.key), 0), i)));
         }
@@ -136,12 +156,13 @@ impl Ui {
         match &self.view {
             View::Playlist(key) => self.list(key).filter(|l| self.is_free(&self.place(), l)).map(|_| Out::Remove),
             View::Playlists | View::Files => None,
+            View::Photos => self.keeps_photos().is_none().then_some(Out::Delete),
             _ => self.ipod().filter(|i| i.refuses.is_none()).map(|_| Out::Delete),
         }
     }
 
     fn can_be_listed(&self) -> bool {
-        self.view != View::Files
+        self.view != View::Files && !self.is_no_music()
     }
 
     fn bar(&self, l: &Places) -> Rect {
@@ -194,9 +215,9 @@ impl Ui {
         let mut parts: (String, Vec<(u8, &str)>) = Default::default();
         let mut wide = 0.0;
         for step in 0..4 {
-            let label = if step < 2 { say!("{} songs selected", n) } else { n.to_string() };
+            let label = if step < 2 { match self.view { View::Photos => say!("{} photos selected", n), View::Videos => say!("{} videos selected", n), _ => say!("{} songs selected", n) } } else { n.to_string() };
             let mut buttons = if step == 0 { vec![(TO_LIST, t("Add to playlist")), (NEXT, t("Play next")), (QUEUE, t("Add to queue"))] } else { vec![(TO_LIST, t("Playlist\u{4}button")), (NEXT, t("Next\u{4}button")), (QUEUE, t("Queue\u{4}button"))] };
-            buttons.retain(|b| (b.0 != TO_LIST || self.can_be_listed()) && (b.0 != QUEUE || step < 3));
+            buttons.retain(|b| (b.0 != TO_LIST || self.can_be_listed()) && (b.0 == TO_LIST || !self.is_no_music()) && (b.0 != QUEUE || step < 3));
             buttons.extend(out);
             let width = |c: &mut Canvas, (which, text): &(u8, &str)| (c.text.width(font, text) as f32 + if *which == TO_LIST { 44.0 } else { 28.0 } * s).ceil();
             wide = 18.0 * s + c.text.width(font, &label) as f32 + 16.0 * s + buttons.iter().map(|b| width(c, b) + 8.0 * s).sum::<f32>() + (5.0 + 13.0 + 26.0 + 10.0) * s;

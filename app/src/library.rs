@@ -50,6 +50,9 @@ pub struct Track {
     /// On an iPod: listed, but its file isn't there.
     #[serde(skip)]
     pub gone: bool,
+    /// It is a video.
+    #[serde(skip)]
+    pub film: bool,
     /// On an iPod: what its picture is found by there.
     #[serde(skip)]
     pub art: (u64, u32),
@@ -108,7 +111,7 @@ impl Track {
     /// One that an iPod's database lists.
     pub fn on_ipod(t: &mixtape_core::read::Track, path: PathBuf, gone: bool) -> Track {
         let text = |s: &Option<String>| s.as_deref().unwrap_or_default().trim().to_string();
-        let mut song = Track { path, title: text(&t.title), artist: text(&t.artist), album: text(&t.album), album_artist: text(&t.album_artist), gone, art: (t.dbid, t.image_id), ..Track::default() };
+        let mut song = Track { path, title: text(&t.title), artist: text(&t.artist), album: text(&t.album), album_artist: text(&t.album_artist), gone, film: t.is_video(), art: (t.dbid, t.image_id), ..Track::default() };
         song.more = Some(Box::new(More { album_artist: song.album_artist.clone(), genre: text(&t.genre), composer: text(&t.composer), comment: text(&t.comment), bitrate: t.bitrate, year: t.year, track: t.track_number, disc: t.disc_number, stars: (t.rating / 20).min(5) }));
         (song.id, song.year) = (t.id, t.year);
         let when = |mac| mixtape_core::mac_time::to_unix(mac).unwrap_or(0).max(0);

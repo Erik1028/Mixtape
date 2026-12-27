@@ -25,6 +25,11 @@ pub(super) enum Pick {
     AddTo,
     ToList(u64),
     NewList,
+    /// Photos or videos: more of them, files or a whole folder; one large; and away with those that are selected.
+    MoreFiles,
+    MoreFolder,
+    Large,
+    DeletePhotos,
     /// One more music folder; or the how manyth is not to be one any more.
     AddFolder,
     LeaveOut(usize),
@@ -173,6 +178,7 @@ impl Ui {
                 }
                 self.open_menu(p, i);
             }
+            Hit::Viewer => self.menu_of_photo(p, true),
             Hit::Spot(i) => self.menu_of_songs(p, self.songs_of_spot(i as usize)),
             Hit::Flow => self.menu_of_songs(p, self.songs_at_cover(p)),
             Hit::Ipod(i) => {
@@ -191,7 +197,9 @@ impl Ui {
                     self.add_places(&mut menu);
                     menu.group(|m| m.add(Pick::Lyrics, t("Lyrics"), true));
                     self.menu = Some(menu);
-                } else if l.list.has(p) && self.view == View::Playlists && !self.hides_page() {
+                } else if l.list.has(p) && self.is_no_music() && !self.has_viewer() && !self.hides_page() {
+                    self.menu_of_more(p);
+                } else if l.list.has(p) && self.view == View::Playlists && !self.has_viewer() && !self.hides_page() {
                     if self.on.is_some() {
                         self.menu_of_new(p);
                     } else {
@@ -284,6 +292,12 @@ impl Ui {
     }
 
     fn open_menu(&mut self, at: (f32, f32), row: usize) {
+        if self.view == View::Photos {
+            return self.menu_of_photo(at, true);
+        }
+        if self.view == View::Videos {
+            return self.menu_of_video(at, row);
+        }
         let mut menu = match &self.rows {
             Rows::Songs(_) if self.several.contains(&row) => {
                 let mut menu = Menu::new(at, About::Several, self.chosen_songs());
@@ -348,6 +362,25 @@ impl Ui {
         self.menu = Some(menu);
     }
 
+    /// It goes into no list and no queue.
+    fn menu_of_video(&mut self, at: (f32, f32), row: usize) {
+        let videos = self.chosen_songs();
+        let Rows::Songs(all) = &self.rows else { return };
+        let Some(one) = all.get(row) else { return };
+        let mut menu = Menu::new(at, if videos.len() > 1 { About::Several } else { About::Song(row) }, videos);
+        if menu.songs.len() == 1 {
+            menu.add(Pick::Play, t("Play"), !one.gone);
+        }
+        menu.group(|m| {
+            self.add_info(m);
+            if m.songs.len() == 1 {
+                m.add(Pick::Reveal, t("Show in folder"), !one.gone);
+            }
+        });
+        menu.group(|m| m.add(Pick::DeleteSongs, t("Delete from the iPod…"), true));
+        self.menu = Some(menu);
+    }
+
     /// Which playlist are these songs for? `up`: it stands above this place.
     pub(super) fn menu_of_lists(&mut self, at: (f32, f32), up: bool, songs: Vec<Arc<Track>>) {
         if self.may_change(&self.place_of(&songs)) {
@@ -400,6 +433,7 @@ impl Ui {
                     self.ask_delete(self.place(), list);
                 }
             }
+            (_, Rows::Photos(_)) => self.delete_photos(),
             (_, Rows::Songs(_)) => self.ask_delete_songs(self.chosen_songs()),
             (_, Rows::Groups(groups)) => self.ask_delete_songs(groups.get(row).map_or(vec![], |g| self.songs_in(&self.inside(&g.key)))),
             _ => {}
@@ -442,6 +476,7 @@ impl Ui {
     /// Is there anything that [`Ui::delete`] could take away?
     pub(super) fn can_delete(&self) -> bool {
         match &self.view {
+            View::Photos => self.selected.is_some() && self.keeps_photos().is_none(),
             View::Playlist(key) => self.selected.is_some() && self.list(key).is_some_and(|l| self.is_free(&self.place(), l)),
             _ => self.can_edit(),
         }
@@ -663,6 +698,10 @@ impl Ui {
                 self.online = !self.online;
                 acts.push(Act::Online);
             }
+            (Pick::MoreFiles, _) => self.choose_more(false, acts),
+            (Pick::MoreFolder, _) => self.choose_more(true, acts),
+            (Pick::Large, _) => self.open_viewer(self.selected.unwrap_or(0)),
+            (Pick::DeletePhotos, _) => self.delete_photos(),
             (Pick::NewSmart, _) => self.ask_rules(None),
             (Pick::Usual(i), _) => self.usual_list(i, acts),
             (Pick::Rules, About::Group(key)) if let Some((pid, _)) = self.list_name(&key) => self.ask_rules(Some(pid)),

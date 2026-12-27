@@ -7,6 +7,7 @@ pub mod artwork;
 mod chunk;
 pub mod device;
 pub mod edit;
+pub mod film;
 pub mod hash58;
 mod order;
 pub mod pictures;

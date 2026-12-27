@@ -588,6 +588,9 @@ pub enum Icon {
     Eject,
     /// An arrow into a tray.
     Down,
+    /// Hills and the sun, in a frame; and a piece of a film.
+    Picture,
+    Film,
     Back,
     Tick,
     /// There is more behind it, or under it.
@@ -822,6 +825,15 @@ impl Icon {
                 shape(&mut f, &points, true);
             }
             Icon::Back => shape(&mut l, &[(10.0, 3.0), (5.0, 8.0), (10.0, 13.0)], false),
+            Icon::Picture => {
+                l.push_path(&rounded(Rect::new(1.8, 2.8, 12.4, 10.4), 2.0).expect("a size"));
+                shape(&mut l, &[(2.4, 11.2), (6.2, 7.4), (8.8, 10.0), (10.4, 8.4), (13.6, 11.2)], false);
+                f.push_circle(10.8, 5.8, 1.1);
+            }
+            Icon::Film => {
+                l.push_path(&rounded(Rect::new(1.8, 2.8, 12.4, 10.4), 2.0).expect("a size"));
+                shape(&mut f, &[(6.4, 5.4), (10.8, 8.0), (6.4, 10.6)], true);
+            }
             Icon::Tick => shape(&mut l, &[(2.8, 8.4), (6.4, 12.0), (13.2, 4.6)], false),
             Icon::More => shape(&mut l, &[(6.0, 3.0), (11.0, 8.0), (6.0, 13.0)], false),
             Icon::Unfold => shape(&mut l, &[(3.0, 5.5), (8.0, 10.5), (13.0, 5.5)], false),
@@ -926,6 +938,23 @@ pub fn fitted(from: &Pixmap, size: u32, shape: Shape, radius: f32, light: f32) -
         _ => {}
     }
     Some(out)
+}
+
+/// A whole picture in another size.
+pub fn stretched(from: &Pixmap, width: u32, height: u32, shape: Shape) -> Option<Pixmap> {
+    let image = image::RgbaImage::from_raw(from.width(), from.height(), from.data().to_vec())?;
+    let large = image::imageops::resize(&image, width, height, image::imageops::FilterType::CatmullRom);
+    let mut out = Pixmap::from_vec(large.into_raw(), tiny_skia::IntSize::from_wh(width, height)?)?;
+    if shape == Shape::Coarse {
+        coarsen(&mut out);
+    }
+    Some(out)
+}
+
+/// The same picture as it is drawn from; nothing of it can be seen through.
+pub fn uncut(image: &image::RgbaImage) -> Option<Pixmap> {
+    let pixels = image.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+    Pixmap::from_vec(pixels, tiny_skia::IntSize::from_wh(image.width(), image.height())?)
 }
 
 /// A square that goes from one color to another, from its upper left.

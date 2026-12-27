@@ -219,7 +219,7 @@ fn tidying_and_going_back() {
     assert!(does(&mut ui, Does::GoBack).is_empty() && ui.dialog.is_none());
     ui.changing = vec![];
     // Nothing of that while songs are copied to it.
-    ui.copying = Some(Progress { to: Some("X".into()), root: root(), done: 1, of: 2, title: String::new(), stopping: false });
+    ui.copying = Some(Progress { to: Some("X".into()), root: root(), done: 1, of: 2, ..Progress::default() });
     assert!(does(&mut ui, Does::GoBack).is_empty() && does(&mut ui, Does::Check).is_empty() && ui.dialog.is_none() && said(&ui).contains("being copied"));
     ui.copying = None;
     // There was only one change so far.

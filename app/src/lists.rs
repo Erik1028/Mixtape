@@ -137,7 +137,7 @@ impl Lists {
                 change::deleted(&which.1)
             }
             Change::Smart(_) | Change::Refresh(_) => return Err(t("Smart playlists are for iPods").into()),
-            Change::Cure(_) | Change::Tidy(_) | Change::Restore { .. } => return Err(t("This is for iPods").into()),
+            Change::Cure(_) | Change::Tidy(_) | Change::DeletePhotos(_) | Change::Restore { .. } => return Err(t("This is for iPods").into()),
             Change::Edit(..) | Change::DeleteSongs(_) => return Err(t("Songs on this computer can't be changed here yet").into()),
         })
     }

@@ -38,7 +38,7 @@ const FACT: f32 = 25.0;
 const RING: f32 = 62.0;
 
 /// Sizes as on the iPod's box; small ones too.
-fn small(n: u64) -> String {
+pub(super) fn small(n: u64) -> String {
     match n {
         0 => "0 MB".into(),
         n if n < 1_000_000 => format!("{} KB", n.div_ceil(1000)),
@@ -63,7 +63,7 @@ impl Ui {
         let room = [(t("Music"), music + folder, first), (t("Videos"), videos, colors[0]), (t("Photos"), photos, colors[1]), (t("Other"), all.saturating_sub(free + known), colors[2])];
 
         let said = |s: &Option<String>| s.clone().filter(|s| !s.is_empty());
-        let songs = count(ipod.songs.len(), "song") + &if ipod.videos > 0 { format!(", {}", count(ipod.videos, "video")) } else { String::new() };
+        let songs = count(ipod.songs.len(), "song") + &if !ipod.videos.is_empty() { format!(", {}", count(ipod.videos.len(), "video")) } else { String::new() };
         let skipped: usize = facts.skipped.iter().map(|s| s.1).sum();
         let plays = || match ipod.songs.len() - skipped {
             n if skipped == 0 => say!("All {}", n),
@@ -75,6 +75,7 @@ impl Ui {
             (t("Number"), said(&facts.number)),
             (t("System"), Some(ipod.system.clone().unwrap_or(t("Apple's own").into()))),
             (t("In its list"), Some(songs)),
+            (t("In its photos"), ipod.photos.as_ref().map(|a| count(a.list.len(), "photo"))),
             (t("Encore plays"), (is_encore && !ipod.songs.is_empty()).then(plays)),
             (t("In its folder"), (!ipod.files.is_empty()).then(|| count(ipod.files.len(), "song"))),
             (t("Signature"), Some(facts.signature.into())),

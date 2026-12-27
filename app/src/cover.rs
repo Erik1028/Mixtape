@@ -1,8 +1,8 @@
 //! The picture of a song: from its file, or beside it in the folder; and if it has none, from the internet.
 
-use crate::draw::picture;
+use crate::draw::{picture, uncut};
 use crate::library::Track;
-use crate::ui::Wish;
+use crate::ui::{Shown, Wish};
 use image::RgbaImage;
 use lofty::file::TaggedFileExt;
 use lofty::picture::PictureType;
@@ -17,6 +17,15 @@ const MOST: u32 = 512;
 /// `others` are of the same album: what one of them has is right for all, which can't be said of what is on the internet.
 pub fn find(song: &Track, others: &[Arc<Track>]) -> Option<RgbaImage> {
     own(song).or_else(|| others.iter().find_map(|t| own(t))).or_else(|| crate::art::find(song))
+}
+
+/// What is wished for, ready to be painted.
+pub fn made(wish: &Wish) -> Option<Pixmap> {
+    match &wish.of {
+        Shown::Song(song) => picture(&find(song, &wish.others)?, wish.size(), wish.shape, wish.radius),
+        Shown::Photo(album, which, true) => uncut(&album.picture(*which)?),
+        Shown::Photo(album, which, false) => picture(&album.picture(*which)?, wish.size(), wish.shape, wish.radius),
+    }
 }
 
 fn own(song: &Track) -> Option<RgbaImage> {
@@ -88,7 +97,7 @@ impl Loader {
                     let Some(wish) = now.wanted.pop() else { continue };
                     now.doing.push(wish.key.clone());
                     drop(now);
-                    let made = find(&wish.song, &wish.others).and_then(|c| picture(&c, wish.size(), wish.shape, wish.radius));
+                    let made = made(&wish);
                     tell(wish.key.clone(), made);
                     work.lock().unwrap_or_else(|e| e.into_inner()).doing.retain(|k| *k != wish.key);
                 }

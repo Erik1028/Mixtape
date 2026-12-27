@@ -599,7 +599,7 @@ impl Ui {
             }
             let has = flow.sources.get(&item.picture).map_or(0, |s| s.size);
             if has == 0 || has != most && flow.size.1.is_none() {
-                self.thumbs.borrow_mut().wish(Wish { key: (format!("{OURS}{}", item.picture), most), shape: Shape::Round, radius: 0.0, song: item.song.clone(), others: vec![] });
+                self.thumbs.borrow_mut().wish(Wish { key: (format!("{OURS}{}", item.picture), most), shape: Shape::Round, radius: 0.0, of: Shown::Song(item.song.clone()), others: vec![] });
             }
         }
         // The letters of two at once, if they can come one after the other.

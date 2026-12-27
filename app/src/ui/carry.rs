@@ -50,6 +50,9 @@ impl Ui {
     /// The button went down on a row: it may be moved now.
     pub(super) fn take(&mut self, row: usize, p: (f32, f32), alone: bool) {
         self.held = Hit::Row(row);
+        if self.is_no_music() {
+            return; // there is nowhere to take them
+        }
         self.carry = Some(Carry { row, start: p, at: p, moves: false, alone, rows: vec![], songs: vec![] });
     }
 

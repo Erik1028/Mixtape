@@ -3,7 +3,7 @@
 
 use crate::care::{Care, Seen};
 use crate::change::{Change, Edit, ListName};
-use crate::copy::{self, Order};
+use crate::copy::{self, Kind, Order};
 use crate::draw::{Align, Canvas, Color, Icon, Rect, Shape, mix, picture, rgb};
 use crate::ipod::{Ipod, List};
 use crate::library::{Track, fold};
@@ -39,6 +39,7 @@ mod motion;
 pub(crate) mod old;
 mod pad;
 mod pages;
+mod photos;
 mod prefs;
 mod question;
 mod queue;
@@ -54,11 +55,13 @@ use grid::Fly;
 use menu::Menu;
 use motion::{Motion, Page, Thing, soft};
 use question::Question;
+use mixtape_core::pictures::Listed;
+use photos::Viewer;
 use queue::Drag;
 pub use stage::Stage;
 use strip::{Strip, transport};
 use thumbs::Thumbs;
-pub use thumbs::Wish;
+pub use thumbs::{Shown, Wish};
 
 const WHITE: Color = rgb(255, 255, 255);
 
@@ -84,6 +87,9 @@ pub enum View {
     Artist(String),
     Playlists,
     Playlist(String),
+    /// Only on an iPod that shows them.
+    Videos,
+    Photos,
     /// Only on an iPod: the songs in its "Music" folder, and what it is itself.
     Files,
     Device,
@@ -144,6 +150,7 @@ pub struct Group {
 enum Rows {
     Songs(Vec<Arc<Track>>),
     Groups(Vec<Group>),
+    Photos(Vec<Listed>),
     Home(Vec<pages::Part>),
     Heard(pages::Heard),
     Device(device::Device),
@@ -154,6 +161,7 @@ impl Rows {
         match self {
             Rows::Songs(s) => s.len(),
             Rows::Groups(g) => g.len(),
+            Rows::Photos(p) => p.len(),
             Rows::Home(_) | Rows::Heard(_) | Rows::Device(_) => 0,
         }
     }
@@ -220,6 +228,9 @@ pub enum Act {
     Copy(PathBuf, Order),
     /// These songs of the iPod there into this folder.
     Fetch(PathBuf, PathBuf, Order),
+    /// Photos or videos for the iPod there: files are chosen, or all that is in a folder; and these are they.
+    ChooseMore(PathBuf, Kind, bool),
+    AddMore(PathBuf, Kind, Vec<PathBuf>),
     StopCopying,
     Eject(PathBuf),
     /// Something for that iPod that takes a while; what comes of it is for [`Ui::told`].
@@ -295,6 +306,7 @@ pub enum Hit {
     DiscordCover,
     /// 0 is English, 1 Hungarian.
     Language(u8),
+    Sharp,
     Converter,
     Data,
     /// Cover Flow: its button on the strip, that of a page, and what is on it.
@@ -335,6 +347,10 @@ pub enum Hit {
     ToHere,
     Eject,
     NewList,
+    /// A large photo: where there is nothing, to the one before or after it, and away with it.
+    Viewer,
+    ViewerStep(bool),
+    ViewerClose,
     /// Those of the smart playlist that is shown; in their dialog: all or any, the order, one more, and of the how
     /// manyth what it is about, how it compares, and away with it.
     Rules,
@@ -418,13 +434,17 @@ pub struct Now {
 }
 
 /// What is being copied now.
+#[derive(Default)]
 pub struct Progress {
+    pub kind: Kind,
     /// The iPod's name; None if it goes to this computer.
     pub to: Option<String>,
     /// The iPod, either way.
     pub root: PathBuf,
+    /// Of so many; 0 as long as nobody knows. And so much of the one that is on its way, up to 1.
     pub done: usize,
     pub of: usize,
+    pub part: f32,
     pub title: String,
     pub stopping: bool,
 }
@@ -512,6 +532,8 @@ pub struct Ui {
     /// The lyrics are open.
     pub stage: Option<Stage>,
     flow: Option<flow::Flow>,
+    /// A photo is seen large.
+    viewer: Option<Viewer>,
     /// Songs, albums or artists.
     pub flow_mode: u8,
     /// They may be looked for on the internet.
@@ -552,6 +574,8 @@ pub struct Ui {
     pub can_convert: bool,
     /// With this.
     pub converter: Option<PathBuf>,
+    /// Videos are made 640 by 480 for an iPod, not 320 by 240.
+    pub sharp: bool,
     /// Where the settings are.
     pub data: PathBuf,
     here: Shelf,
@@ -676,7 +700,7 @@ impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
         let look = Look::new("Midnight", "Blue");
         Ui {
-            colors: ["Midnight".into(), "Blue".into()], moves: false, finish: true, look, scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, flow: None, flow_mode: 1, online: true, finds_covers: true, discord: OnDiscord::default(), discord_is: Default::default(), motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            colors: ["Midnight".into(), "Blue".into()], moves: false, finish: true, look, scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, flow: None, viewer: None, flow_mode: 1, online: true, finds_covers: true, discord: OnDiscord::default(), discord_is: Default::default(), motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, sharp: false, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
             query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), tops: Default::default(), carry: None, files_over: false, waits: vec![], taken: false, marks: RefCell::default(), rests: None, top: None, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, over_star: None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo: strip::logo(look.accent), logo_picture: None, scanning: None, folders: vec![], message: None,
         }
@@ -810,7 +834,7 @@ impl Ui {
     /// What there is to see on the iPod that is shown.
     fn tabs(&self) -> Vec<View> {
         let Some(ipod) = self.ipod() else { return vec![] };
-        let more = [(View::Playlists, ipod.playlists.is_empty() && ipod.refuses.is_some()), (View::Files, ipod.files.is_empty()), (View::Heard, !self.shelf().is_heard), (View::Device, false)];
+        let more = [(View::Playlists, ipod.playlists.is_empty() && ipod.refuses.is_some()), (View::Videos, !ipod.shows_videos), (View::Photos, ipod.photos.is_none() && ipod.no_photos.is_none()), (View::Files, ipod.files.is_empty()), (View::Heard, !self.shelf().is_heard), (View::Device, false)];
         [View::Songs, View::Albums, View::Artists].into_iter().chain(more.into_iter().filter(|m| !m.1).map(|m| m.0)).collect()
     }
 
@@ -822,6 +846,8 @@ impl Ui {
             View::Albums => (t("Albums"), either(42.0, 53.0), Some(counts[1])),
             View::Artists => (t("Artists"), either(39.0, 47.0), Some(counts[2])),
             View::Playlists => (t("Playlists\u{4}tab"), either(49.0, 35.0), Some(ipod.map_or(0, |i| i.playlists.len()))),
+            View::Videos => (t("Videos"), either(41.0, 42.0), Some(ipod.map_or(0, |i| i.videos.len()))),
+            View::Photos => (t("Photos"), either(40.0, 35.0), Some(ipod.and_then(|i| i.photos.as_ref()).map_or(0, |a| a.list.len()))),
             View::Heard => (t("Listening"), either(53.0, 55.0), None),
             View::Device => ("iPod", 27.0, None),
             _ => (t("Folder\u{4}tab"), either(39.0, 43.0), Some(ipod.map_or(0, |i| i.files.len()))),
@@ -905,6 +931,7 @@ impl Ui {
     fn turn_to(&mut self, on: Option<usize>, view: View, back: bool) {
         self.close_stage();
         self.close_flow();
+        self.close_viewer();
         self.leave(on, &view, back);
         (self.on, self.view, self.flies, self.opened_on) = (on, view, None, None);
         if self.is_page() {
@@ -961,6 +988,16 @@ impl Ui {
             View::Songs => Rows::Songs(self.sorted(self.shelf().tracks.iter().filter(|t| found(&t.words)).cloned().collect())),
             view @ (View::Album(_) | View::Artist(_) | View::Playlist(_)) => Rows::Songs(self.songs_in(view).into_iter().filter(|t| found(&t.words)).collect()),
             View::Files => Rows::Songs(self.sorted(self.ipod().map_or(vec![], |d| d.files.iter().filter(|t| found(&t.words)).cloned().collect()))),
+            View::Videos => {
+                let mut videos: Vec<_> = self.ipod().map_or(vec![], |d| d.videos.iter().filter(|t| found(&t.words)).cloned().collect());
+                videos.sort_by_cached_key(|t| fold(&t.title));
+                Rows::Songs(videos)
+            }
+            // They have no names; but the day may be known.
+            View::Photos => {
+                let day = |l: &Listed| l.taken.map(|unix| fold(&self.day_of_photo(unix))).unwrap_or_default();
+                Rows::Photos(self.ipod().and_then(|i| i.photos.as_ref()).map_or(vec![], |a| a.list.iter().filter(|l| words.is_empty() || found(&day(l))).copied().collect()))
+            }
             View::Playlists => {
                 let place = self.place();
                 let lost = |l: &List| match self.smart(&place, l.pid) {
@@ -1003,6 +1040,15 @@ impl Ui {
             self.choose(None);
             (self.scroll, self.target) = (0.0, 0.0);
         }
+        // The large one is a selected one.
+        if self.has_viewer() && (self.view != View::Photos || self.selected.is_none()) {
+            self.close_viewer();
+        }
+    }
+
+    /// "Jul 19, 2024".
+    pub(super) fn day_of_photo(&self, unix: i64) -> String {
+        crate::days::said(crate::days::day(unix), crate::days::day(crate::days::now()))
     }
 
     /// What a row is known by.
@@ -1010,6 +1056,7 @@ impl Ui {
         match &self.rows {
             Rows::Songs(s) => s.get(i).map(|t| t.path.clone()),
             Rows::Groups(g) => g.get(i).map(|g| g.key.clone().into()),
+            Rows::Photos(p) => p.get(i).map(chosen::name_of_photo),
             _ => None,
         }
     }
@@ -1120,23 +1167,24 @@ impl Ui {
         let back = self.is_inside().then(|| Rect::new(card.x + s(14.0), card.y + s(10.0), s(30.0), s(42.0)));
         let art = Rect::new(back.map_or(card.x + s(20.0), |b| b.right() + s(6.0)), card.y + s(10.0), s(42.0), s(42.0));
         let button = |n: f32| Rect::new(card.right() - s(20.0) - n * s(96.0) - (n - 1.0) * s(10.0), card.y + s(15.0), s(96.0), s(32.0));
-        let new_list = (self.view == View::Playlists).then(|| button(1.0));
+        let wider = if self.is_no_music() { s(22.0) } else { 0.0 };
+        let new_list = (self.view == View::Playlists || self.is_no_music()).then(|| button(1.0)).map(|r| Rect::new(r.x - wider, r.y, r.w + wider, r.h));
         let look = self.can_be_grid().then(|| Rect::new(card.right() - s(20.0) - s(36.0), card.y + s(15.0), s(36.0), s(32.0)));
         let third = match self.on {
-            Some(_) => Some((Hit::Eject, Rect::new(button(2.0).x - s(46.0), card.y + s(15.0), s(36.0), s(32.0)))),
-            None => (!self.ipods.is_empty() && self.rows.len() > 0).then(|| (Hit::ToIpod, button(if matches!(self.rows, Rows::Songs(_)) { 3.0 } else { 2.0 }))),
+            Some(_) => Some((Hit::Eject, Rect::new(new_list.filter(|_| self.is_no_music()).unwrap_or(button(2.0)).x - s(46.0), card.y + s(15.0), s(36.0), s(32.0)))),
+            None => (!self.ipods.is_empty() && self.rows.len() > 0).then(|| (Hit::ToIpod, button(if self.has_play() { 3.0 } else { 2.0 }))),
         };
         // Left of the small button there is room for it.
         let third = third.map(|(hit, r)| (hit, look.filter(|_| hit == Hit::ToIpod).map_or(r, |l| Rect::new(l.x - s(10.0) - r.w, r.y, r.w, r.h))));
         // Without its text where the window is small: how full the iPod is says more.
-        let to_here = third.filter(|(hit, _)| *hit == Hit::Eject && self.rows.len() > 0).map(|(_, r)| {
+        let to_here = third.filter(|(hit, _)| *hit == Hit::Eject && self.rows.len() > 0 && !self.is_no_music()).map(|(_, r)| {
             let wide = if card.w >= s(700.0) { s(96.0) } else { s(36.0) };
             Rect::new(r.x - s(10.0) - wide, r.y, wide, r.h)
         });
         let rules = to_here.or(third.map(|t| t.1)).filter(|_| self.smart_here().is_some()).map(|r| Rect::new(r.x - s(46.0), r.y, s(36.0), r.h));
         // On a narrow card the name of an iPod needs the room more.
         let flow = (self.has_covers() && (self.on.is_none() || card.w >= s(760.0))).then(|| {
-            let first = if matches!(self.rows, Rows::Songs(_)) { button(2.0) } else { new_list.or(look).unwrap_or(button(1.0)) };
+            let first = if self.has_play() { button(2.0) } else { new_list.or(look).unwrap_or(button(1.0)) };
             let left = [rules, to_here, third.map(|t| t.1)].into_iter().flatten().map(|r| r.x).fold(first.x, f32::min);
             Rect::new(left - s(46.0), card.y + s(15.0), s(36.0), s(32.0))
         });
@@ -1147,7 +1195,7 @@ impl Ui {
         let (room, n) = (line.w / self.scale, tabs.len() as f32);
         let with_numbers = names + numbers <= room;
         let spare = room - names - if with_numbers { numbers } else { 0.0 };
-        let more = (if spare > 146.0 { spare - 146.0 } else { spare } / n.max(1.0)).clamp(0.0, 26.0);
+        let more = (if spare > 146.0 { spare - 146.0 } else { spare } / n.max(1.0)).clamp(-6.0, 26.0);
         let mut x = line.x;
         let tabs = tabs.iter().map(|t| {
             let wide = s(t.1 + 24.0 + if with_numbers { t.3 } else { 0.0 } + more);
@@ -1171,7 +1219,7 @@ impl Ui {
         let stop = Rect::new(card.right() - s(96.0), card.bottom() - s(47.0), s(74.0), s(30.0));
         let lead = s(if self.tall { 58.0 } else { 34.0 });
         // Files in an iPod's folder are in no list that could say this of them.
-        let more = matches!(self.rows, Rows::Songs(_)) && self.view != View::Files;
+        let more = self.has_play() && self.view != View::Files;
         let (stars, plays) = (if more && captions.w >= s(600.0) { s(96.0) } else { 0.0 }, if more && captions.w >= s(690.0) { s(either(60.0, 82.0)) } else { 0.0 });
         let room = captions.w - lead - s(16.0) - s(64.0) - stars - plays;
         let mut x = captions.x + lead;
@@ -1272,6 +1320,9 @@ impl Ui {
         if on_strip {
             return self.strip_hit(p);
         }
+        if self.has_viewer() {
+            return self.viewer_hit(p);
+        }
         if l.rail.has(p) {
             let clear = Rect::new(l.search.right() - l.search.h, l.search.y, l.search.h, l.search.h);
             return match () {
@@ -1324,7 +1375,7 @@ impl Ui {
         if let Some(hit) = self.bar_hit(p) {
             return hit;
         }
-        let songs = matches!(&self.rows, Rows::Songs(s) if s.iter().any(|t| !t.gone));
+        let songs = self.has_play() && matches!(&self.rows, Rows::Songs(s) if s.iter().any(|t| !t.gone));
         if l.play_all.has(p) && songs {
             return Hit::PlayAll;
         }
@@ -1350,6 +1401,16 @@ impl Ui {
     /// In an album, an artist or a playlist: there is a way back.
     fn is_inside(&self) -> bool {
         self.view != self.tab()
+    }
+
+    /// All that is in the list can be played one after the other.
+    fn has_play(&self) -> bool {
+        matches!(self.rows, Rows::Songs(_)) && self.view != View::Videos
+    }
+
+    /// What is under a card opens by one click; of photos several can be chosen first.
+    fn opens_by_click(&self) -> bool {
+        self.is_grid() && self.view != View::Photos
     }
 
     /// The captions sort the list.
@@ -1542,7 +1603,7 @@ impl Ui {
             }
             Hit::Settings => self.open_prefs(),
             Hit::Mini => acts.push(Act::Mini),
-            Hit::Prefs | Hit::PrefsPage(_) | Hit::Ground(_) | Hit::Accent(_) | Hit::Hues | Hit::Style(_) | Hit::Coarse | Hit::PrefsClose | Hit::Covers | Hit::Converter | Hit::Data | Hit::FindCovers | Hit::OnDiscord | Hit::DiscordId | Hit::DiscordCover | Hit::Language(_) => {}
+            Hit::Prefs | Hit::PrefsPage(_) | Hit::Ground(_) | Hit::Accent(_) | Hit::Hues | Hit::Style(_) | Hit::Coarse | Hit::PrefsClose | Hit::Covers | Hit::Converter | Hit::Data | Hit::FindCovers | Hit::OnDiscord | Hit::DiscordId | Hit::DiscordCover | Hit::Sharp | Hit::Language(_) => {}
             Hit::Panel => {}
             Hit::Stage | Hit::StageClose | Hit::StageMore | Hit::Word(_) | Hit::Shift(_) | Hit::WordsOn => self.click_stage(hit, acts),
             Hit::QueueTab(_) | Hit::QueueClear | Hit::QueueDrop(_) | Hit::Waits(_) | Hit::Comes(_) | Hit::Heard(_) => self.click_queue(hit, double, p, acts),
@@ -1587,7 +1648,7 @@ impl Ui {
                 }
             }
             // It opens when the button is let go on it.
-            Hit::Row(i) if self.is_grid() => {
+            Hit::Row(i) if self.opens_by_click() => {
                 self.choose(Some(i));
                 self.take(i, p, false);
             }
@@ -1601,7 +1662,7 @@ impl Ui {
                 let now = Instant::now().max(self.motion.clock);
                 let i = if double && self.rests.is_some_and(|until| until > now) { self.selected.unwrap_or(i) } else { i };
                 self.rests = Some(now + Duration::from_millis(500));
-                let many = matches!(self.rows, Rows::Songs(_));
+                let many = self.can_be_several();
                 // One of several may be the one they are dragged by: they stay selected until the button is let go.
                 let waits = !double && !self.shift && !self.control && self.several.contains(&i);
                 match () {
@@ -1642,9 +1703,14 @@ impl Ui {
             Hit::ShuffleAll => acts.push(Act::PlayShuffled(self.there())),
             Hit::ToIpod => self.ask(),
             Hit::ToHere => self.ask_home(),
+            Hit::Viewer if double => drop(self.close_viewer()),
+            Hit::Viewer => {}
+            Hit::ViewerStep(on) => self.step_viewer(if on { 1 } else { -1 }),
+            Hit::ViewerClose => drop(self.close_viewer()),
             Hit::NewList if self.on.is_some() => {
                 let r = self.places().new_list.unwrap_or_default();
-                self.menu_of_new((r.x, r.bottom() + 6.0 * self.scale));
+                let at = (r.x, r.bottom() + 6.0 * self.scale);
+                if self.is_no_music() { self.menu_of_more(at) } else { self.menu_of_new(at) }
             }
             Hit::NewList => self.ask_new_list(self.place(), vec![]),
             Hit::Rules => self.edit_rules(),
@@ -1718,7 +1784,12 @@ impl Ui {
     /// Nothing else can be done with this iPod now: songs are copied to it or from it.
     fn is_copied(&self, root: &Path) -> Option<String> {
         let copying = self.copying.as_ref().filter(|c| c.root == root)?;
-        Some(t(if copying.to.is_some() { "Songs are still being copied to it" } else { "Songs are still being copied from it" }).into())
+        Some(match (copying.kind, copying.to.is_some()) {
+            (Kind::Songs, true) => t("Songs are still being copied to it"),
+            (Kind::Songs, false) => t("Songs are still being copied from it"),
+            (Kind::Films, _) => t("Videos are still being copied to it"),
+            (Kind::Photos, _) => t("Photos are still being copied to it"),
+        }.into())
     }
 
     /// Nor can it be taken away, or get another list, while its own is being written.
@@ -1754,7 +1825,7 @@ impl Ui {
                 Hit::Maximize => acts.push(Act::Maximize),
                 // The big one comes back; the music goes on.
                 Hit::Close => acts.push(if self.mini { Act::Mini } else { Act::Close }),
-                Hit::Row(i) if self.is_grid() && !carried => {
+                Hit::Row(i) if self.opens_by_click() && !carried => {
                     self.open(i, acts);
                     self.hover = self.hit(p);
                 }
@@ -1785,6 +1856,8 @@ impl Ui {
             self.scroll_queue(-steps * 2.0);
         } else if matches!(self.hover, Hit::Volume | Hit::Mute) || self.mini {
             acts.push(Act::Volume((self.now.volume + steps * 0.04).clamp(0.0, 1.0)));
+        } else if self.has_viewer() {
+            self.step_viewer(if steps > 0.0 { -1 } else { 1 });
         } else if self.has_stage() {
             self.scroll_words(steps);
         } else if self.has_flow() {
@@ -1805,6 +1878,9 @@ impl Ui {
             return;
         }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        if self.has_viewer() {
+            return;
+        }
         if !text.is_empty() && self.has_flow() && !self.has_stage() && !self.typing {
             return self.type_flow(&text);
         }
@@ -1853,6 +1929,7 @@ impl Ui {
         }
         match key {
             Key::Escape if self.flyout.is_some() => self.flyout = None,
+            _ if self.has_viewer() => self.viewer_key(key),
             _ if self.has_stage() => self.stage_key(key, acts),
             _ if self.has_flow() && !self.typing => self.flow_key(key, acts),
             Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End if self.is_page() => {
@@ -1907,7 +1984,7 @@ impl Ui {
             return;
         }
         let i = self.selected.map_or(if by > last { last } else { 0 }, |i| (i as isize + by).clamp(0, last)) as usize;
-        if self.shift && matches!(self.rows, Rows::Songs(_)) {
+        if self.shift && self.can_be_several() {
             self.choose_to(i, false);
         } else {
             self.choose(Some(i));
@@ -1934,6 +2011,8 @@ impl Ui {
         let Rows::Songs(songs) = &self.rows else { return };
         match songs.get(i) {
             Some(song) if song.gone => self.say(say!("“{}” is in the iPod's list, but its file is missing", song.title)),
+            // After a video nothing starts by itself.
+            Some(song) if song.film => acts.push(Act::Play(vec![song.clone()], 0)),
             Some(_) => acts.push(Act::Play(self.there(), songs[..i].iter().filter(|t| !t.gone).count())),
             None => {}
         }
@@ -1941,7 +2020,7 @@ impl Ui {
 
     fn play_or_pause(&mut self, acts: &mut Vec<Act>) {
         match (&self.now.track, &self.rows) {
-            (None, Rows::Songs(songs)) if !songs.is_empty() => {
+            (None, Rows::Songs(songs)) if !songs.is_empty() && self.has_play() => {
                 let i = self.selected.or(songs.iter().position(|t| !t.gone)).unwrap_or(0);
                 self.play(i, acts);
             }
@@ -1959,6 +2038,7 @@ impl Ui {
     fn open(&mut self, i: usize, acts: &mut Vec<Act>) {
         match &self.rows {
             Rows::Songs(_) => self.play(i, acts),
+            Rows::Photos(_) => self.open_viewer(i),
             Rows::Groups(groups) => {
                 let Some(key) = groups.get(i).map(|g| g.key.clone()) else { return };
                 let fly = self.may_fly(i);
@@ -2041,6 +2121,7 @@ impl Ui {
         self.paint_strip(c);
         self.paint_status(c);
         self.paint_copying(c, &l);
+        self.paint_viewer(c);
         if self.dialog.is_some() {
             self.paint_dialog(c);
         } else if self.question.is_some() {
@@ -2065,14 +2146,15 @@ impl Ui {
         let room = Rect::new(r.x + 14.0 * s, r.y + 6.0 * s, l.stop.x - r.x - 28.0 * s, 20.0 * s);
         let what = match () {
             () if p.stopping => t("Stopping…").to_string(),
-            () if let Some(to) = p.to.as_ref().filter(|_| p.done >= p.of) => say!("Writing the song list of “{}”…", to),
+            () if p.of == 0 => t("Looking which ones there are…").into(),
+            () if let Some(to) = p.to.as_ref().filter(|_| p.done >= p.of) => if p.kind == Kind::Photos { say!("Writing the list of photos of “{}”…", to) } else { say!("Writing the song list of “{}”…", to) },
             () => {
                 let (n, title) = ((p.done + 1).min(p.of), if p.title.is_empty() { String::new() } else { format!("  ·  {}", p.title) });
                 p.to.as_ref().map_or_else(|| say!("Copying to this computer, {} of {}", n, p.of), |to| say!("Copying to “{}”, {} of {}", to, n, p.of)) + &title
             }
         };
         c.text(self.font(13.5, Weight::Regular), &what, room, self.look.text, Align::Left);
-        let part = p.done as f32 / p.of.max(1) as f32;
+        let part = (p.done as f32 + p.part) / p.of.max(1) as f32;
         if self.look.style != Style::Modern {
             self.amount(c, Rect::new(room.x, r.y + 29.0 * s, room.w, (7.0 * s).round()), part, self.look.groove, self.look.tag);
         } else {
@@ -2121,6 +2203,11 @@ impl Ui {
             let cell = |n: usize| Rect::new(l.columns[n].x, row.y, l.columns[n].w - 16.0 * s, h);
             let time = Rect::new(l.columns[3].x, row.y, l.columns[3].w - 10.0 * s, h);
             let (one, two, three, right, current) = match &self.rows {
+                Rows::Songs(songs) if self.view == View::Videos => {
+                    let t = &songs[i];
+                    let current = self.now.track.as_ref().is_some_and(|n| n.path == t.path);
+                    (&t.title, &device::small(t.size()), if t.added > 0 { self.day_of_photo(t.added) } else { String::new() }, clock(t.seconds), current)
+                }
                 Rows::Songs(songs) => {
                     let t = &songs[i];
                     let current = self.now.track.as_ref().is_some_and(|n| n.path == t.path);
@@ -2209,6 +2296,13 @@ impl Ui {
                 (t("The iPod's list of songs can't be read").into(), why.clone())
             } else if self.ipod().is_some_and(|d| d.songs.is_empty() && !d.files.is_empty()) {
                 (t("iTunes' list on this iPod is empty").into(), t("The songs of its Music folder are under “Folder”.").into())
+            } else if self.view == View::Videos {
+                (t("No videos on this iPod yet").into(), t("“Add…” brings some from this computer. What the iPod can't show is converted on the way.").into())
+            } else if self.view == View::Photos {
+                match self.ipod().and_then(|i| i.no_photos.clone()) {
+                    Some(why) => (t("The iPod's list of photos can't be read").into(), why),
+                    None => (t("No photos on this iPod yet").into(), t("“Add…” brings some from this computer; or let them go here.").into()),
+                }
             } else if self.view == View::Playlists {
                 (t("No playlists yet").into(), t("“New list” makes one. Or right-click a song, an album or an artist, and choose “Add to playlist”.").into())
             } else if self.smart_here().is_some() {
@@ -2234,6 +2328,7 @@ impl Ui {
     fn page_says(&self) -> String {
         let device = self.ipod().filter(|_| !self.is_inside());
         let (n, seconds) = match &self.rows {
+            Rows::Photos(photos) => (count(photos.len(), "photo"), 0.0),
             Rows::Songs(songs) => (count(songs.len(), "song"), songs.iter().map(|t| t.seconds).sum::<f64>()),
             Rows::Groups(g) => (count(g.iter().filter(|g| !g.key.is_empty()).count(), match self.view { View::Albums => "album", View::Playlists => "playlist", _ => "artist" }), 0.0),
             _ => (self.page_line(), 0.0),
@@ -2244,7 +2339,9 @@ impl Ui {
             m => format!("  ·  {}", say!("{} hr", (m + 30) / 60)),
         };
         let reading = self.scanning.filter(|_| self.on.is_none()).map(|(n, of)| format!("  ·  {}", if of == 0 { t("reading…").into() } else { say!("reading, {} of {}", n, of) }));
-        if self.has_bar() {
+        if self.has_bar() && self.view == View::Photos {
+            say!("{} selected", self.several.len())
+        } else if self.has_bar() {
             let songs = self.chosen_songs();
             let minutes = (songs.iter().map(|t| t.seconds).sum::<f64>() / 60.0).round().max(1.0) as u64;
             let long = if minutes < 60 { say!("{} min", minutes) } else { say!("{} hr {} min", minutes / 60, minutes % 60) };
@@ -2268,6 +2365,8 @@ impl Ui {
             View::Device => (Icon::Ipod, String::new()),
             View::Songs | View::Files => (Icon::Note, t("All songs").into()),
             View::Playlists => (Icon::List, t("Playlists").into()),
+            View::Videos => (Icon::Film, t("Videos").into()),
+            View::Photos => (Icon::Picture, t("Photos").into()),
             View::Albums => (Icon::Disc, t("Albums").into()),
             View::Artists => (Icon::Person, t("Artists").into()),
             View::Album(key) if key.is_empty() => (Icon::Disc, t(NO_ALBUM).into()),
@@ -2290,20 +2389,20 @@ impl Ui {
             c.icon(icon, l.art, if self.look.is_classic() { 32.0 } else { 20.0 } * s, self.look.bright);
         }
         let x = l.art.right() + 14.0 * s;
-        let buttons = if matches!(self.rows, Rows::Songs(_)) { l.play_all.x } else { l.new_list.or(l.look).map_or(l.captions.right(), |r| r.x) };
+        let buttons = if self.has_play() { l.play_all.x } else { l.new_list.or(l.look).map_or(l.captions.right(), |r| r.x) };
         let room = l.flow.or(l.rules).or(l.to_here).or(l.third.map(|t| t.1)).map_or(buttons, |r| r.x.min(buttons)) - 16.0 * s - x;
         let k = self.motion.at(Thing::Head, 1.0);
         let rise = 7.0 * (1.0 - k) * s;
         c.text(self.font(20.0, Weight::Semibold), &title, Rect::new(x, l.card.y + 6.0 * s + rise, room, 28.0 * s), self.look.text.alpha(k), Align::Left);
         let second = self.page_says();
         c.text(self.font(13.0, Weight::Regular), &second, Rect::new(x, l.card.y + 33.0 * s + rise, room, 20.0 * s), self.look.subtle.alpha(k), Align::Left);
-        if let Rows::Songs(songs) = &self.rows {
+        if let Rows::Songs(songs) = &self.rows && self.has_play() {
             let off = songs.iter().all(|t| t.gone);
             self.button(c, l.play_all, Some(Icon::Play), t("Play"), Hit::PlayAll, !off, off);
             self.button(c, l.shuffle_all, Some(Icon::Shuffle), t("Shuffle"), Hit::ShuffleAll, false, off);
         }
         if let Some(r) = l.new_list {
-            self.button(c, r, Some(Icon::Plus), t("New list"), Hit::NewList, false, false);
+            self.button(c, r, Some(Icon::Plus), if self.is_no_music() { t("Add…") } else { t("New list") }, Hit::NewList, false, false);
         }
         if let Some(r) = l.rules {
             self.icon_button(c, r, Icon::Sound, Hit::Rules, false);
@@ -2346,6 +2445,7 @@ impl Ui {
             c.fill(Rect::new(l.captions.x, l.captions.bottom() - 1.0, l.captions.w, 1.0), self.look.border);
         }
         let captions = match (&self.rows, &self.view) {
+            (_, View::Videos) => [t("VIDEO"), t("SIZE"), t("ADDED"), t("TIME"), "", ""],
             (Rows::Songs(_), _) => [t("SONG"), t("ARTIST"), t("ALBUM"), t("TIME"), t("STARS"), t("PLAYS")],
             (_, View::Albums) => [t("ALBUM"), t("ARTIST"), t("SONGS"), t("TIME"), "", ""],
             (_, View::Playlists) => [t("PLAYLIST"), "", t("SONGS"), t("TIME"), "", ""],
@@ -2573,9 +2673,6 @@ fn about(d: &Ipod) -> String {
     if d.gone > 0 {
         parts.push(say!("{} missing", count(d.gone, "file")));
     }
-    if d.videos > 0 {
-        parts.push(say!("{} not shown", count(d.videos, "video")));
-    }
     parts.join("  ·  ")
 }
 
@@ -2783,7 +2880,7 @@ mod tests {
                     }
                 }
                 ui.show(View::Songs);
-                ui.copying = Some(Progress { to: Some("X".into()), root: PathBuf::new(), done: 1, of: 2, title: "Y".into(), stopping: false });
+                ui.copying = Some(Progress { to: Some("X".into()), root: PathBuf::new(), done: 1, of: 2, title: "Y".into(), ..Progress::default() });
                 let c = ui.places();
                 let under = c.copying.unwrap();
                 assert!(c.list.bottom() < under.y && under.bottom() < c.card.bottom() && c.stop.y > under.y && c.stop.bottom() < under.bottom() && c.stop.right() < under.right() && c.list.h > 60.0 * scale);
@@ -3011,7 +3108,7 @@ mod tests {
 
         // While it copies: no second time, and no ejecting.
         ui.show_ipod(0);
-        ui.copying = Some(Progress { to: Some("X".into()), root: "X:/".into(), done: 0, of: 2, title: String::new(), stopping: false });
+        ui.copying = Some(Progress { to: Some("X".into()), root: "X:/".into(), done: 0, of: 2, ..Progress::default() });
         let (eject, stop) = (button(&ui), ui.places().stop);
         assert!(click(&mut ui, eject).is_empty());
         assert!(matches!(&click(&mut ui, stop)[..], [Act::StopCopying]));

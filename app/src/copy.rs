@@ -7,7 +7,7 @@ use crate::ipod;
 use crate::left::Left;
 use crate::library::Track;
 use crate::smart::{self, Smart};
-use crate::words::{say, t};
+use crate::words::{count, say, t};
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::mp4::{Mp4Codec, Mp4File};
@@ -18,12 +18,12 @@ use mixtape_core::Error;
 use mixtape_core::device::Device;
 use mixtape_core::put::{self, Song, Writer};
 use std::collections::{HashMap, HashSet};
-use std::io::{ErrorKind, Read};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::mpsc::sync_channel;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::mpsc::{channel, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -60,16 +60,40 @@ pub enum Piece {
     There(Arc<Track>),
 }
 
+/// What goes from one place to the other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Songs,
+    Films,
+    Photos,
+}
+
+impl Kind {
+    pub fn count(self, n: usize) -> String {
+        count(n, match self {
+            Kind::Songs => "song",
+            Kind::Films => "video",
+            Kind::Photos => "photo",
+        })
+    }
+}
+
 pub enum Told {
+    /// There are so many, as it has turned out.
+    Of(usize),
     /// This one is on its way; so many are done.
     At(usize, String),
+    /// So much of it is done, up to 1.
+    Part(f32),
     Done(Outcome),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outcome {
+    pub kind: Kind,
     pub copied: usize,
-    /// To this computer: so many were there, the very same; and which file each song of the iPod is now.
+    /// So many were there, the very same; and, to this computer, which file each song of the iPod is now.
     pub there: usize,
     pub made: HashMap<PathBuf, PathBuf>,
     /// The playlists that are there now; and those that aren't as they should be, because it ended before its time.
@@ -359,17 +383,29 @@ fn convert(ffmpeg: &Path, from: &Path, to: &Path, picture: bool, go_on: &dyn Fn(
         command.args(["-map", "0:v:0?", "-c:v", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj420p", "-vf", "scale=w='min(600,iw)':h=-2", "-disposition:v:0", "attached_pic"]);
     }
     command.args(["-c:a", "aac", "-profile:a", "aac_low", "-b:a"]).arg(format!("{KBPS}k")).args(["-ar", "44100", "-ac", "2", "-movflags", "+faststart", "-f", "ipod"]).arg(to);
+    let (ok, said) = listen(&mut command, go_on, &|_| {})?;
+    match () {
+        () if ok => Ok(()),
+        () if said.contains("No space left") => Err(t("there is no room on this computer to convert it").into()),
+        () => Err(t("it can't be converted, the file may be damaged").into()),
+    }
+}
+
+/// Lets ffmpeg run. Whether it went well, and what it said; `line` hears each line of its answers meanwhile.
+pub fn listen(command: &mut Command, go_on: &dyn Fn() -> bool, line: &dyn Fn(&str)) -> Result<(bool, String), String> {
     #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000 | 0x4000); // no console, and the rest goes first
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| say!("ffmpeg can't be started: {}", e))?;
-    let said = Arc::new(Mutex::new(String::new()));
-    let (mut from_it, to_us) = (child.stderr.take().expect("asked for"), said.clone());
-    let listen = std::thread::spawn(move || {
+    std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000 | 0x4000); // no console, and the rest goes first
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| say!("ffmpeg can't be started: {}", e))?;
+    let (mut errors, answers) = (child.stderr.take().expect("asked for"), child.stdout.take().expect("asked for"));
+    let said = std::thread::spawn(move || {
         let mut all = vec![];
-        let _ = from_it.read_to_end(&mut all);
-        *to_us.lock().unwrap() = String::from_utf8_lossy(&all).into_owned();
+        let _ = errors.read_to_end(&mut all);
+        String::from_utf8_lossy(&all).into_owned()
     });
+    let (tell, hear) = channel();
+    std::thread::spawn(move || BufReader::new(answers).lines().map_while(Result::ok).all(|l| tell.send(l).is_ok()));
     let status = loop {
+        hear.try_iter().for_each(|l| line(&l));
         if !go_on() {
             let _ = child.kill();
             let _ = child.wait();
@@ -381,13 +417,7 @@ fn convert(ffmpeg: &Path, from: &Path, to: &Path, picture: bool, go_on: &dyn Fn(
             Err(e) => return Err(e.to_string()),
         }
     };
-    let _ = listen.join();
-    let said = said.lock().unwrap();
-    match () {
-        () if status.success() => Ok(()),
-        () if said.contains("No space left") => Err(t("there is no room on this computer to convert it").into()),
-        () => Err(t("it can't be converted, the file may be damaged").into()),
-    }
+    Ok((status.success(), said.join().unwrap_or_default()))
 }
 
 #[cfg(test)]
@@ -396,7 +426,7 @@ pub mod tests {
     use mixtape_core::read::Library;
 
     /// An iPod's database without a song.
-    fn empty_list() -> Vec<u8> {
+    pub fn empty_list() -> Vec<u8> {
         let chunk = |tag: &[u8; 4], header: usize, set: &[(usize, u8)], inside: &[u8], whole: bool| {
             let mut b = vec![0u8; header];
             b[..4].copy_from_slice(tag);

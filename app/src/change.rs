@@ -3,6 +3,7 @@
 
 use crate::words::{count, say, t};
 use mixtape_core::words::fill;
+use crate::album;
 use crate::copy;
 use crate::days;
 use crate::doctor::{self, Cure};
@@ -14,6 +15,7 @@ use crate::tidy::{self, Fix};
 use mixtape_core::Error;
 use mixtape_core::device::Device;
 use mixtape_core::edit::TrackEdit;
+use mixtape_core::pictures::Listed;
 use mixtape_core::put::{self, Writer};
 use mixtape_core::read::Library;
 use std::collections::{HashMap, HashSet};
@@ -57,6 +59,8 @@ pub enum Change {
     Edit(Vec<Arc<Track>>, Edit),
     /// Off the iPod, with their files.
     DeleteSongs(Vec<Arc<Track>>),
+    /// Photos off the iPod.
+    DeletePhotos(Vec<Listed>),
     /// Songs without a file, songs that are there twice, and files without a song go.
     Cure(Cure),
     /// These tags are written in the other way.
@@ -105,6 +109,9 @@ fn apply(root: &Path, change: &Change, smarts: &[Smart], data: &Path) -> Result<
         let songs = put::go_back(device, copy).map_err(there)?;
         return Ok(say!("The earlier song list is back, with {}", count(songs, "song")));
     }
+    if let Change::DeletePhotos(photos) = change {
+        return album::delete(root, photos);
+    }
     let mut writer = copy::open(root)?;
     let library = writer.library().map_err(there)?;
     if let Change::DeleteSongs(songs) = change {
@@ -126,7 +133,7 @@ fn apply(root: &Path, change: &Change, smarts: &[Smart], data: &Path) -> Result<
         let left = saved.map_err(there)?.left;
         let done = match &songs[..] {
             [one] => say!("“{}” was deleted from the iPod", one.title),
-            all => say!("{} were deleted from the iPod", count(all.len(), "song")),
+            all => say!("{} were deleted from the iPod", count(all.len(), if all.iter().all(|t| t.film) { "video" } else { "song" })),
         };
         return Ok(match left {
             0 => done,
@@ -255,7 +262,7 @@ fn apply(root: &Path, change: &Change, smarts: &[Smart], data: &Path) -> Result<
                 all => say!("{} were changed", count(all.len(), "song")),
             }
         }
-        Change::DeleteSongs(_) | Change::Smart(_) | Change::Refresh(_) | Change::Cure(_) | Change::Tidy(_) | Change::Restore { .. } => unreachable!("done above"),
+        Change::DeleteSongs(_) | Change::Smart(_) | Change::Refresh(_) | Change::Cure(_) | Change::Tidy(_) | Change::DeletePhotos(_) | Change::Restore { .. } => unreachable!("done above"),
     };
     smart::refresh(&mut writer, smarts, days::now());
     writer.save().map_err(there)?;
