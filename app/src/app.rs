@@ -1577,8 +1577,10 @@ impl App {
         }
         if let Some((x, y, w, h)) = self.settings.window.filter(|(x, y, w, _)| is_seen(events, *x, *y, *w)) {
             look = look.with_position(PhysicalPosition::new(x, y)).with_inner_size(LogicalSize::new(w, h));
-        } else if let Some(((x, y), (w, h))) = room(events).map(|(room, scale)| first_place(room, scale)) {
-            look = look.with_position(PhysicalPosition::new(x, y)).with_inner_size(PhysicalSize::new(w, h));
+        } else if let Some((room, scale)) = room(events) {
+            // The size without the scale: started on another screen, the window is scaled once more on its way to this one.
+            let ((x, y), (w, h)) = first_place(room, scale);
+            look = look.with_position(PhysicalPosition::new(x, y)).with_inner_size(LogicalSize::new(w as f64 / scale, h as f64 / scale));
         }
         if self.away {
             look = look.with_position(PhysicalPosition::new(-9000, -9000));
