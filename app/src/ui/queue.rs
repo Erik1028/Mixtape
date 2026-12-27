@@ -62,23 +62,23 @@ impl Ui {
         let mut all = vec![];
         if self.past {
             if self.heard.is_empty() {
-                all.push(Entry::Nothing("Nothing yet", "Songs that were heard are listed here."));
+                all.push(Entry::Nothing(t("Nothing yet"), t("Songs that were heard are listed here.")));
             }
             all.extend(self.heard.iter().enumerate().map(|(i, t)| Entry::Song(Hit::Heard(i as u16), t)));
             return all;
         }
         if let Some(track) = &self.now.track {
-            all.extend([Entry::Caption("NOW PLAYING"), Entry::Plays(track)]);
+            all.extend([Entry::Caption(t("NOW PLAYING")), Entry::Plays(track)]);
         }
         if !self.waiting.is_empty() {
-            all.push(Entry::Caption("YOUR QUEUE"));
+            all.push(Entry::Caption(t("YOUR QUEUE")));
             all.extend(self.waiting.iter().enumerate().map(|(i, t)| Entry::Song(Hit::Waits(i as u16), t)));
         }
         if !self.coming.is_empty() {
-            all.push(Entry::Caption("THEN"));
+            all.push(Entry::Caption(t("THEN")));
             all.extend(self.coming.iter().enumerate().map(|(i, t)| Entry::Song(Hit::Comes(i as u16), t)));
         } else if self.waiting.is_empty() {
-            all.push(Entry::Nothing("Nothing queued", "Right-click a song and choose “Add to queue”."));
+            all.push(Entry::Nothing(t("Nothing queued"), t("Right-click a song and choose “Add to queue”.")));
         }
         all
     }
@@ -202,7 +202,7 @@ impl Ui {
 
     pub(super) fn paint_queue(&self, c: &mut Canvas, all: Rect) {
         let s = self.scale;
-        for (i, (name, r)) in ["Up next", "History"].iter().zip(self.queue_tabs(all)).enumerate() {
+        for (i, (name, r)) in [t("Up next"), t("History")].iter().zip(self.queue_tabs(all)).enumerate() {
             let (is, warm) = (self.past == (i == 1), self.warm(Hit::QueueTab(i as u8)));
             if is || warm > 0.0 {
                 c.round(r, 7.0 * s, if is { self.look.accent.alpha(0.28) } else { self.look.hover.alpha(warm) });
@@ -210,7 +210,7 @@ impl Ui {
             c.text(self.font(13.5, if is { Weight::Semibold } else { Weight::Regular }), name, r, if is { self.look.text } else { mix(self.look.subtle, self.look.text, warm) }, Align::Centre);
         }
         if !self.past && !self.waiting.is_empty() {
-            c.text(self.font(13.0, Weight::Regular), "Clear", self.queue_clear(all), mix(self.look.subtle, self.look.text, self.warm(Hit::QueueClear)), Align::Centre);
+            c.text(self.font(13.0, Weight::Regular), t("Clear"), self.queue_clear(all), mix(self.look.subtle, self.look.text, self.warm(Hit::QueueClear)), Align::Centre);
         }
         let list = self.queue_list(all);
         c.inside(list, PLAYS * s, |c| self.paint_entries(c, all, list));

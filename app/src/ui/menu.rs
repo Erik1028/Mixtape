@@ -171,9 +171,9 @@ impl Ui {
             Hit::Ipod(i) => {
                 let ipod = &self.ipods[i as usize].0;
                 let mut menu = Menu::new(p, About::Ipod(ipod.root.clone()), vec![]);
-                menu.add(Pick::Open, "Open", true);
-                menu.add(Pick::Fetch, "Copy all to this computer…", ipod.songs.iter().chain(&ipod.files).any(|t| !t.gone));
-                menu.group(|m| m.add(Pick::Eject, "Eject", true));
+                menu.add(Pick::Open, t("Open"), true);
+                menu.add(Pick::Fetch, t("Copy all to this computer…"), ipod.songs.iter().chain(&ipod.files).any(|t| !t.gone));
+                menu.group(|m| m.add(Pick::Eject, t("Eject"), true));
                 self.menu = Some(menu);
             }
             _ => {
@@ -182,14 +182,14 @@ impl Ui {
                     let mut menu = Menu::new(p, About::Playing, vec![track]);
                     self.add_lists(&mut menu);
                     self.add_places(&mut menu);
-                    menu.group(|m| m.add(Pick::Lyrics, "Lyrics", true));
+                    menu.group(|m| m.add(Pick::Lyrics, t("Lyrics"), true));
                     self.menu = Some(menu);
                 } else if l.list.has(p) && self.view == View::Playlists && !self.hides_page() {
                     if self.on.is_some() {
                         self.menu_of_new(p);
                     } else {
                         let mut menu = Menu::at(p);
-                        menu.add(Pick::NewList, "New playlist…", true);
+                        menu.add(Pick::NewList, t("New playlist…"), true);
                         self.menu = Some(menu);
                     }
                 }
@@ -205,12 +205,12 @@ impl Ui {
         if menu.songs.is_empty() {
             return;
         }
-        menu.add(Pick::Play, "Play", any);
+        menu.add(Pick::Play, t("Play"), any);
         if !one {
-            menu.add(Pick::Shuffle, "Shuffle", any);
+            menu.add(Pick::Shuffle, t("Shuffle"), any);
         }
-        menu.add(Pick::PlayNext, "Play next", any);
-        menu.add(Pick::Queue, "Add to queue", any);
+        menu.add(Pick::PlayNext, t("Play next"), any);
+        menu.add(Pick::Queue, t("Add to queue"), any);
         menu.group(|m| self.add_lists(m));
         if one {
             self.add_places(&mut menu);
@@ -231,7 +231,7 @@ impl Ui {
         let gap = 6.0 * self.scale;
         let mut menu = Menu::new((button.x, if up { button.y - gap } else { button.bottom() + gap }), About::Nothing, vec![]);
         menu.up = up;
-        menu.add(Pick::AddFolder, "Add a folder…", true);
+        menu.add(Pick::AddFolder, t("Add a folder…"), true);
         // Of those of the same name also the folder that they are in, as short as it says which.
         let above = |f: &Path| f.parent().map_or(String::new(), |p| p.display().to_string());
         let short = |f: &Path| f.parent().and_then(|p| Some((p.parent()?, p.file_name()?))).map_or(above(f), |(more, last)| if more.parent().is_some() { format!("…\\{}", last.to_string_lossy()) } else { above(f) });
@@ -241,7 +241,7 @@ impl Ui {
                 let same: Vec<&PathBuf> = self.folders.iter().filter(|f| *f != folder && Ui::folder_name(f).eq_ignore_ascii_case(&name)).collect();
                 let place = if same.iter().any(|f| short(f).eq_ignore_ascii_case(&short(folder))) { above(folder) } else { short(folder) };
                 m.wide = if same.is_empty() { m.wide } else { 340.0 };
-                m.add(Pick::LeaveOut(i), format!("Leave out “{name}”{}", if same.is_empty() { String::new() } else { format!(" in {place}") }), true);
+                m.add(Pick::LeaveOut(i), if same.is_empty() { say!("Leave out “{}”", name) } else { say!("Leave out “{}” in {}", name, place) }, true);
             }
         });
         self.menu = Some(menu);
@@ -249,9 +249,9 @@ impl Ui {
 
     pub(super) fn menu_of_stage(&mut self, at: (f32, f32)) {
         let mut menu = Menu::new(at, About::Nothing, vec![]);
-        menu.add(Pick::WordsOthers, "Choose other lyrics…", self.online);
-        menu.add(Pick::WordsAgain, "Look again", true);
-        menu.group(|m| m.add(Pick::WordsOn, if self.online { "Don't look on the internet" } else { "Look on the internet too" }, true));
+        menu.add(Pick::WordsOthers, t("Choose other lyrics…"), self.online);
+        menu.add(Pick::WordsAgain, t("Look again"), true);
+        menu.group(|m| m.add(Pick::WordsOn, if self.online { t("Don't look on the internet") } else { t("Look on the internet too") }, true));
         self.menu = Some(menu);
     }
 
@@ -259,7 +259,7 @@ impl Ui {
         let mut menu = Menu::new(at, About::Nothing, vec![]);
         for (i, o) in others.iter().enumerate() {
             let name = if o.album.is_empty() { &o.title } else { &o.album };
-            menu.add(Pick::Words(i), format!("{}  ·  {name}{}", clock(o.seconds), if o.timed { "" } else { " (no times)" }), true);
+            menu.add(Pick::Words(i), format!("{}  ·  {name}{}", clock(o.seconds), if o.timed { "" } else { t(" (no times)") }), true);
         }
         self.menu = Some(menu);
     }
@@ -281,45 +281,45 @@ impl Ui {
             Rows::Songs(_) if self.several.contains(&row) => {
                 let mut menu = Menu::new(at, About::Several, self.chosen_songs());
                 menu.whiches = self.whiches(&self.chosen_rows());
-                menu.add(Pick::Play, "Play", menu.songs.iter().any(|t| !t.gone));
+                menu.add(Pick::Play, t("Play"), menu.songs.iter().any(|t| !t.gone));
                 menu
             }
             Rows::Songs(songs) => {
                 let Some(track) = songs.get(row) else { return };
                 let mut menu = Menu::new(at, About::Song(row), vec![track.clone()]);
                 menu.whiches = self.whiches(&[row]);
-                menu.add(Pick::Play, "Play", !track.gone);
+                menu.add(Pick::Play, t("Play"), !track.gone);
                 menu
             }
             Rows::Groups(groups) => {
                 let Some(group) = groups.get(row) else { return };
                 let songs = self.songs_in(&self.inside(&group.key)).into_iter().filter(|t| !t.gone).collect();
                 let mut menu = Menu::new(at, About::Group(group.key.clone()), songs);
-                menu.add(Pick::Open, "Open", true);
+                menu.add(Pick::Open, t("Open"), true);
                 let any = !menu.songs.is_empty();
                 menu.group(|m| {
-                    m.add(Pick::Play, "Play", any);
-                    m.add(Pick::Shuffle, "Shuffle", any);
+                    m.add(Pick::Play, t("Play"), any);
+                    m.add(Pick::Shuffle, t("Shuffle"), any);
                 });
                 menu
             }
             _ => return,
         };
         let any = menu.songs.iter().any(|t| !t.gone);
-        menu.add(Pick::PlayNext, "Play next", any);
-        menu.add(Pick::Queue, "Add to queue", any);
+        menu.add(Pick::PlayNext, t("Play next"), any);
+        menu.add(Pick::Queue, t("Add to queue"), any);
         menu.group(|m| {
             self.add_lists(m);
             if self.out() == Some(Out::Remove) {
-                m.add(Pick::Remove, "Remove from this playlist", true);
+                m.add(Pick::Remove, t("Remove from this playlist"), true);
             }
             if self.view == View::Playlists && let About::Group(key) = &m.about && let Some(list) = self.list(key).filter(|l| l.pid != 0) {
                 if self.smart(&self.place(), list.pid).is_some() {
-                    m.add(Pick::Rules, "Edit rules…", true);
-                    m.add(Pick::Refresh, "Refresh now", true);
+                    m.add(Pick::Rules, t("Edit rules…"), true);
+                    m.add(Pick::Refresh, t("Refresh now"), true);
                 }
-                m.add(Pick::Rename, "Rename…", true);
-                m.add(Pick::Delete, "Delete…", true);
+                m.add(Pick::Rename, t("Rename…"), true);
+                m.add(Pick::Delete, t("Delete…"), true);
             }
         });
         if matches!(menu.about, About::Song(_)) {
@@ -332,7 +332,7 @@ impl Ui {
         }
         // Of a playlist "Delete" is the list alone, that is enough there.
         if self.view != View::Playlists && menu.songs.first().is_some_and(|t| t.more.is_some()) {
-            menu.group(|m| m.add(Pick::DeleteSongs, "Delete from the iPod…", true));
+            menu.group(|m| m.add(Pick::DeleteSongs, t("Delete from the iPod…"), true));
         }
         if matches!(menu.about, About::Several) {
             let n = menu.songs.len();
@@ -352,13 +352,13 @@ impl Ui {
         // Songs in an iPod's folder are in no list of iTunes', and so in no playlist.
         let listed = |t: &Arc<Track>| t.more.is_some() || self.home_of(t).is_none();
         if menu.songs.iter().all(listed) {
-            menu.add(Pick::AddTo, "Add to playlist", !menu.songs.is_empty());
+            menu.add(Pick::AddTo, t("Add to playlist"), !menu.songs.is_empty());
         }
     }
 
     fn add_info(&self, menu: &mut Menu) {
         if !menu.songs.is_empty() && menu.songs.iter().all(|t| t.more.is_some()) {
-            menu.add(Pick::Edit, "Edit info…", true);
+            menu.add(Pick::Edit, t("Edit info…"), true);
         }
     }
 
@@ -367,7 +367,7 @@ impl Ui {
         let place = self.place_of(&menu.songs);
         let lists = place.as_ref().map_or(&self.lists, |p| &self.ipods.iter().find(|(i, _)| i.root == *p).expect("it is there").0.playlists);
         menu.items.clear();
-        menu.add(Pick::NewList, "New playlist…", true);
+        menu.add(Pick::NewList, t("New playlist…"), true);
         menu.group(|m| lists.iter().filter(|l| self.is_free(&place, l)).for_each(|l| m.add(Pick::ToList(l.pid), l.name.clone(), true)));
         self.menu = Some(menu);
     }
@@ -436,20 +436,20 @@ impl Ui {
         let there = |view: View, same: &dyn Fn(&Track) -> bool| (self.view != view || self.home_of(&track) != self.on) && shelf.tracks.iter().any(|t| same(t));
         menu.group(|m| {
             if matches!(m.about, About::Playing) && shelf.tracks.iter().any(|t| t.path == track.path) {
-                m.add(Pick::InList, "Show in the list", true);
+                m.add(Pick::InList, t("Show in the list"), true);
             }
             let (album, artist) = (album_key(&track), fold(&track.album_artist));
             if !track.album.is_empty() && there(View::Album(album.clone()), &|t| album_key(t) == album) {
-                m.add(Pick::Album, "Go to album", true);
+                m.add(Pick::Album, t("Go to album"), true);
             }
             if !artist.is_empty() && there(View::Artist(artist.clone()), &|t| fold(&t.album_artist) == artist) {
-                m.add(Pick::Artist, "Go to artist", true);
+                m.add(Pick::Artist, t("Go to artist"), true);
             }
         });
         menu.group(|m| {
             self.add_info(m);
             self.add_copy(m);
-            m.add(Pick::Reveal, "Show in folder", !track.gone);
+            m.add(Pick::Reveal, t("Show in folder"), !track.gone);
         });
     }
 
@@ -458,9 +458,9 @@ impl Ui {
             let folder = self.folders.first().map_or(Path::new(""), PathBuf::as_path);
             let offer = self.offer(&self.ipods[i].0, Some(folder), menu.songs.clone(), self.list_of(&menu.about));
             if offer.there > 0 && !offer.is_any() {
-                menu.add(Pick::Fetch, "On this computer already", false);
+                menu.add(Pick::Fetch, t("On this computer already"), false);
             } else {
-                menu.add(Pick::Fetch, "Copy to this computer…", menu.songs.iter().any(|t| !t.gone));
+                menu.add(Pick::Fetch, t("Copy to this computer…"), menu.songs.iter().any(|t| !t.gone));
             }
             return;
         }
@@ -470,9 +470,9 @@ impl Ui {
             !offer.is_any() && offer.cannot == 0
         };
         if !menu.songs.is_empty() && nothing_new() {
-            menu.add(Pick::Copy, format!("On “{}” already", ipod.name), false);
+            menu.add(Pick::Copy, say!("On “{}” already", ipod.name), false);
         } else {
-            menu.add(Pick::Copy, format!("Copy to “{}”…", ipod.name), !menu.songs.is_empty());
+            menu.add(Pick::Copy, say!("Copy to “{}”…", ipod.name), !menu.songs.is_empty());
         }
     }
 
@@ -680,7 +680,7 @@ impl Ui {
         if shelf.tracks.iter().any(|t| if album { album_key(t) == album_key(&track) } else { fold(&t.album_artist) == fold(&track.album_artist) }) {
             self.go_to(&track, view);
         } else {
-            self.say(format!("“{}” isn't in the library any more", if album { &track.album } else { &track.artist }));
+            self.say(say!("“{}” isn't in the library any more", if album { &track.album } else { &track.artist }));
         }
     }
 

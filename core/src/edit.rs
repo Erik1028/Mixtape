@@ -2,6 +2,7 @@
 //! adds or removes whole chunks or single fields, and [`Database::to_bytes`] works out only the lengths and counts
 //! above them. A database nothing was changed in comes back byte for byte.
 
+use crate::words;
 use crate::chunk::{Reader, add, get_u32, get_u64, header, put, put_u32, text_mhod};
 use crate::read::database_header;
 use crate::{Error, Result, order};
@@ -184,7 +185,7 @@ impl Database {
 
     /// The bytes of a song: a new one gets a member in every copy of the master playlist too.
     pub fn add_track(&mut self, new: &NewTrack) -> Result<()> {
-        let tracks = self.tracks_mut().ok_or_else(|| Error::Damaged("The database has no song list to add to.".into()))?;
+        let tracks = self.tracks_mut().ok_or_else(|| Error::Damaged(words::t("The database has no song list to add to.").into()))?;
         tracks.push(new.to_chunk());
         self.places = None;
         self.each_prefix(order::dropped);
@@ -574,7 +575,7 @@ fn rest(r: &Reader, at: i32, end: i32) -> Result<Vec<u8>> {
 }
 
 fn length(n: usize) -> Result<u32> {
-    u32::try_from(n).map_err(|_| Error::Damaged("The database would be over 4 GB.".into()))
+    u32::try_from(n).map_err(|_| Error::Damaged(words::t("The database would be over 4 GB.").into()))
 }
 
 /// The mhods after a chunk's own header, and what is behind them. The last is None when one of them is damaged.

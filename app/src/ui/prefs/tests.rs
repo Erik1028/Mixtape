@@ -45,6 +45,11 @@ fn what_can_be_set() {
     let r = spot(&ui, Hit::Covers);
     assert!(matches!(click(&mut ui, r)[..], [Act::Look]) && ui.tall && ui.scroll == 10.0 * TALL && ui.target == ui.scroll);
     assert!(matches!(click(&mut ui, r)[..], [Act::Look]) && !ui.tall && ui.scroll == 10.0 * ROW);
+    // The left half is English, the right one Hungarian; it is the app that speaks it from then on.
+    let r = spot(&ui, Hit::Language(0));
+    let half = Rect::new(r.x, r.y, r.w / 2.0, r.h);
+    assert!(matches!(click(&mut ui, half)[..], [Act::Language("en")]));
+    assert!(matches!(click(&mut ui, Rect::new(r.x + half.w, r.y, half.w, r.h))[..], [Act::Language("hu")]) && ui.prefs == Some(0));
     let page = ui.sheet().pages;
     assert!(click(&mut ui, page[2]).is_empty() && ui.prefs == Some(IPOD));
     let r = spot(&ui, Hit::Converter);

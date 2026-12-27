@@ -1,5 +1,6 @@
 //! Signing a database for the iPod it goes to.
 
+use crate::words;
 use crate::chunk::get_u32;
 use crate::{Error, Result, hash58};
 
@@ -24,11 +25,11 @@ pub fn sign(database: &mut [u8], scheme: Scheme, guid: Option<&str>) -> Result<(
     match scheme {
         Scheme::None => Ok(()),
         Scheme::Hash58 => {
-            let guid = guid.and_then(parse_guid).ok_or(Error::CantSign("This iPod wants a signature, but its FireWire GUID isn't known."))?;
+            let guid = guid.and_then(parse_guid).ok_or(Error::CantSign(words::t("This iPod wants a signature, but its FireWire GUID isn't known.")))?;
             // It must fit in the header: in a shorter one it would overwrite what comes next.
             let header = get_u32(database, 4).unwrap_or(0) as usize;
             if header.min(database.len()) < SIGNATURE.end {
-                return Err(Error::Damaged("The iTunesDB's header has no room for a signature.".into()));
+                return Err(Error::Damaged(words::t("The iTunesDB's header has no room for a signature.").into()));
             }
             // These are in the file but count as zero in the signature.
             let id: [u8; 8] = database[0x18..0x20].try_into().expect("8 bytes");
@@ -43,7 +44,7 @@ pub fn sign(database: &mut [u8], scheme: Scheme, guid: Option<&str>) -> Result<(
             database[0x32..0x46].copy_from_slice(&other);
             Ok(())
         }
-        Scheme::Hash72 | Scheme::HashAb | Scheme::Unknown => Err(Error::CantSign("This iPod's signature can't be made, so its database isn't written.")),
+        Scheme::Hash72 | Scheme::HashAb | Scheme::Unknown => Err(Error::CantSign(words::t("This iPod's signature can't be made, so its database isn't written."))),
     }
 }
 

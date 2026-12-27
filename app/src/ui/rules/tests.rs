@@ -54,6 +54,13 @@ fn paint(ui: &mut Ui) {
 }
 
 #[test]
+fn a_usual_one_is_there_in_either_language() {
+    for (there, usual, is) in [("Recently added", "Nemrég hozzáadva", true), ("Nemrég hozzáadva", "Recently added", true), ("Nemrég", "Recently added", false), ("x", "x", true)] {
+        assert_eq!(is_same(there, usual), is, "{there} {usual}");
+    }
+}
+
+#[test]
 fn a_new_one_is_made() {
     let mut ui = ui();
     let button = ui.places().new_list.unwrap();

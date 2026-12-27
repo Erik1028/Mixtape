@@ -1,6 +1,7 @@
 //! Reading and building the pieces ("chunks") a database is made of. Each starts with a 4-letter tag, the length of
 //! its header and, at 8, its whole length - except in the lists (mhlt, mhlp), where that is the NUMBER of children.
 
+use crate::words;
 use crate::{Error, Result};
 
 /// A database's bytes, read at absolute offsets. Every read is checked. Offsets are i32 and wrap like the C# app's, so
@@ -18,7 +19,7 @@ pub(crate) struct Found {
 impl<'a> Reader<'a> {
     pub fn new(data: &'a [u8]) -> Result<Self> {
         if i32::try_from(data.len()).is_err() {
-            return Err(Error::Damaged("The iTunesDB is over 2 GB.".into()));
+            return Err(Error::Damaged(words::t("The iTunesDB is over 2 GB.").into()));
         }
         Ok(Self { data })
     }
@@ -29,7 +30,7 @@ impl<'a> Reader<'a> {
 
     pub fn slice(&self, at: i32, len: i32) -> Result<&'a [u8]> {
         let part = usize::try_from(at).ok().zip(usize::try_from(len).ok()).and_then(|(a, n)| self.data.get(a..a + n));
-        part.ok_or_else(|| Error::Damaged(format!("iTunesDB read out of range at {at:X} (+{len}); file is {} bytes.", self.data.len())))
+        part.ok_or_else(|| Error::Damaged(crate::say!("iTunesDB read out of range at {} (+{}); file is {} bytes.", format!("{at:X}"), len, self.data.len())))
     }
 
     fn array<const N: usize>(&self, at: i32) -> Result<[u8; N]> {
@@ -98,7 +99,7 @@ pub(crate) fn put(b: &mut [u8], at: usize, value: &[u8]) -> Result<()> {
             field.copy_from_slice(value);
             Ok(())
         }
-        None => Err(Error::Damaged(format!("A chunk of {} bytes has no field at {at:X}.", b.len()))),
+        None => Err(Error::Damaged(crate::say!("A chunk of {} bytes has no field at {}.", b.len(), format!("{at:X}")))),
     }
 }
 

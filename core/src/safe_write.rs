@@ -1,6 +1,7 @@
 //! Putting a database on the iPod: the one there is kept, the new one is written beside it, swapped in, read back and
 //! checked. If anything is off, the old one goes back.
 
+use crate::words;
 use crate::edit::Database;
 use crate::read::Library;
 use crate::{Error, Result};
@@ -68,7 +69,7 @@ fn write_by(database: &Path, bytes: &[u8], kept: Option<&[u8]>, expected: Expect
         // The list is as it was, and these only take up room.
         let _ = (fs::remove_file(&new), fs::remove_file(&backup));
         let needed = (was.len() + bytes.len()) as f64 / 1e6;
-        return Err(Error::Refused(format!("The iPod is so full that its song list can't be written: that needs {needed:.1} MB. Nothing was changed")));
+        return Err(Error::Refused(crate::say!("The iPod is so full that its song list can't be written: that needs {} MB. Nothing was changed", crate::words::dec(needed, 1))));
     }
     done.inspect_err(|_| drop(fs::remove_file(&new)))?;
 
@@ -77,10 +78,12 @@ fn write_by(database: &Path, bytes: &[u8], kept: Option<&[u8]>, expected: Expect
     if !had_one {
         let _ = fs::remove_file(database);
     } else if let Err(e) = fs::write(database, &was) {
-        return Err(Error::NotRestored(format!(
-            "The iTunesDB could not be written, and putting the earlier one back failed too. A good copy is at \"{}\": copy it over \"{}\". ({why}; {e})",
+        return Err(Error::NotRestored(crate::say!(
+            "The iTunesDB could not be written, and putting the earlier one back failed too. A good copy is at \"{}\": copy it over \"{}\". ({}; {})",
             backup.display(),
-            database.display()
+            database.display(),
+            why,
+            e
         )));
     }
     Err(why)
@@ -98,17 +101,17 @@ fn swap_in(new: &Path, database: &Path) -> Result<()> {
 
 fn check(database: &Path, bytes: &[u8], expected: Expected) -> Result<()> {
     let there = fs::read(database)?;
-    let fail = |what: String| Err(Error::NotVerified(format!("The written database is not right: {what}. The earlier one is back in place.")));
+    let fail = |what: String| Err(Error::NotVerified(crate::say!("The written database is not right: {}. The earlier one is back in place.", what)));
     if there != bytes {
-        return fail("it isn't what was written".into());
+        return fail(words::t("it isn't what was written").into());
     }
     let library = Library::read(&there)?;
     if library.tracks.len() != expected.tracks {
-        return fail(format!("{} songs instead of {}", library.tracks.len(), expected.tracks));
+        return fail(crate::say!("{} songs instead of {}", library.tracks.len(), expected.tracks));
     }
     let masters = Database::parse(&there)?.master_count();
     if masters != expected.masters {
-        return fail(format!("{masters} master playlists instead of {}", expected.masters));
+        return fail(crate::say!("{} master playlists instead of {}", masters, expected.masters));
     }
     if library.warnings.len() > expected.warnings {
         return fail(library.warnings.join(" "));

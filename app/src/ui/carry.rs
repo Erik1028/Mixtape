@@ -305,7 +305,7 @@ impl Ui {
             None => {}
         }
         let font = self.font(13.0, Weight::Semibold);
-        let text = if let [one] = &carry.songs[..] { one.title.clone() } else { format!("{} songs", carry.songs.len()) };
+        let text = if let [one] = &carry.songs[..] { one.title.clone() } else { say!("{} songs", carry.songs.len()) };
         let wide = (c.text.width(font, &text) as f32 + 24.0 * s).min(260.0 * s);
         let (x, y) = ((carry.at.0 + 14.0 * s).min(self.size.0 - wide - 4.0 * s), (carry.at.1 + 12.0 * s).min(self.size.1 - 34.0 * s));
         let r = Rect::new(x.round(), y.round(), wide.round(), (30.0 * s).round());

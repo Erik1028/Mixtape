@@ -106,34 +106,35 @@ impl Offer {
         let (songs, lists) = (&self.order.songs, &self.order.lists);
         let size = bytes(self.bytes.max(1_000_000));
         let first = match (songs.len(), self.there) {
-            (0, 0) if self.cannot > 0 => "None of these can be copied".into(),
-            (0, 0) => "There are no songs in it".into(),
-            (0, 1) => "The song is on this computer already".into(),
-            (0, _) => "All of these are on this computer already".into(),
-            (1, 0) => format!("“{}”, about {size}", songs[0].title),
-            (n, 0) => format!("{}, about {size}", count(n, "song")),
-            (n, there) => format!("{}, about {size}  ·  {there} more {} here already", count(n, "song"), if there == 1 { "is" } else { "are" }),
+            (0, 0) if self.cannot > 0 => t("None of these can be copied").into(),
+            (0, 0) => t("There are no songs in it").into(),
+            (0, 1) => t("The song is on this computer already").into(),
+            (0, _) => t("All of these are on this computer already").into(),
+            (1, 0) => say!("“{}”, about {}", songs[0].title, size),
+            (n, 0) => say!("{}, about {}", count(n, "song"), size),
+            (n, there) => say!("{}, about {}", count(n, "song"), size) + "  ·  " + &if there == 1 { t("1 more is here already").into() } else { say!("{} more are here already", there) },
         };
         let mut lines = vec![(first, false)];
         if !songs.is_empty() {
-            lines.push((format!("By artist and album, into {}", folder.display()), false));
+            lines.push((say!("By artist and album, into {}", folder.display()), false));
         }
         if !self.fits {
-            lines.push((format!("There isn't enough room: {} free", bytes(ipod::space(folder).map_or(0, |s| s.0))), true));
+            lines.push((say!("There isn't enough room: {} free", bytes(ipod::space(folder).map_or(0, |s| s.0))), true));
         }
         if self.cannot > 0 {
-            lines.push((format!("{} can't be: {} missing on the iPod", self.cannot, if self.cannot == 1 { "its file is" } else { "their files are" }), true));
+            lines.push((if self.cannot == 1 { t("1 can't be: its file is missing on the iPod").into() } else { say!("{} can't be: their files are missing on the iPod", self.cannot) }, true));
         }
         if self.alike > 0 {
-            lines.push((if self.alike == 1 { "One like it is here, but it isn't quite the same".into() } else { format!("{} have one like them here, but not quite the same", self.alike) }, false));
+            lines.push((if self.alike == 1 { t("One like it is here, but it isn't quite the same").into() } else { say!("{} have one like them here, but not quite the same", self.alike) }, false));
         }
         let known = lists.iter().filter(|l| l.known.is_some()).count();
         match &lists[..] {
             [] => {}
-            [one] if known == 0 => lines.push((format!("As a playlist here, too: “{}”", one.name), false)),
-            [one] => lines.push((format!("The playlist here gets {} more: “{}”", one.songs.len(), one.name), false)),
-            all if known == 0 => lines.push((format!("{} playlists come with them", all.len()), false)),
-            all => lines.push((format!("{} playlists come too; {known} here {} what {} lacking", all.len(), if known == 1 { "gets" } else { "get" }, if known == 1 { "it is" } else { "they are" }), false)),
+            [one] if known == 0 => lines.push((say!("As a playlist here, too: “{}”", one.name), false)),
+            [one] => lines.push((say!("The playlist here gets {} more: “{}”", one.songs.len(), one.name), false)),
+            all if known == 0 => lines.push((say!("{} playlists come with them", all.len()), false)),
+            all if known == 1 => lines.push((say!("{} playlists come too; 1 here gets what it is lacking", all.len()), false)),
+            all => lines.push((say!("{} playlists come too; {} here get what they are lacking", all.len(), known), false)),
         }
         lines
     }
@@ -142,36 +143,37 @@ impl Offer {
         let (songs, lists) = (&self.order.songs, &self.order.lists);
         let size = bytes(self.bytes.max(1_000_000));
         let first = match (songs.len(), self.there) {
-            (0, 0) if self.cannot == 0 => "There are no songs in it".into(),
-            (0, 0) => "None of these can be copied".into(),
-            (0, _) if self.cannot > 0 => "The others are on it already".into(),
-            (0, 1) => "The song is on it already".into(),
-            (0, _) if !lists.is_empty() => "All the songs are on it already".into(),
-            (0, _) => "All of these are on it already".into(),
-            (1, 0) => format!("“{}”, about {size}", songs[0].title),
-            (n, 0) => format!("{}, about {size}", count(n, "song")),
-            (n, there) => format!("{}, about {size}  ·  {there} more {} on it already", count(n, "song"), if there == 1 { "is" } else { "are" }),
+            (0, 0) if self.cannot == 0 => t("There are no songs in it").into(),
+            (0, 0) => t("None of these can be copied").into(),
+            (0, _) if self.cannot > 0 => t("The others are on it already").into(),
+            (0, 1) => t("The song is on it already").into(),
+            (0, _) if !lists.is_empty() => t("All the songs are on it already").into(),
+            (0, _) => t("All of these are on it already").into(),
+            (1, 0) => say!("“{}”, about {}", songs[0].title, size),
+            (n, 0) => say!("{}, about {}", count(n, "song"), size),
+            (n, there) => say!("{}, about {}", count(n, "song"), size) + "  ·  " + &if there == 1 { t("1 more is on it already").into() } else { say!("{} more are on it already", there) },
         };
         let converted = songs.iter().filter(|t| !copy::is_known(&t.path)).count();
         let second = match () {
-            () if !self.fits => (format!("There isn't enough room: {} free", bytes(ipod.space.map_or(0, |s| s.0))), true),
-            () if self.cannot > 0 => (format!("{} can't be: ffmpeg.exe is needed to convert them", count(self.cannot, "other")), true),
+            () if !self.fits => (say!("There isn't enough room: {} free", bytes(ipod.space.map_or(0, |s| s.0))), true),
+            () if self.cannot > 0 => (say!("{} can't be: ffmpeg.exe is needed to convert them", count(self.cannot, "other")), true),
             () if converted == 0 => (String::new(), false),
-            () if converted == songs.len() => ("Converted to AAC on the way; your files stay as they are".into(), false),
-            () => (format!("{converted} of them converted to AAC on the way; your files stay as they are"), false),
+            () if converted == songs.len() => (t("Converted to AAC on the way; your files stay as they are").into(), false),
+            () => (say!("{} of them converted to AAC on the way; your files stay as they are", converted), false),
         };
         let (known, stay) = (lists.iter().filter(|l| l.known.is_some()).count(), lists.iter().map(|l| l.stay).sum::<usize>());
         let third = match &lists[..] {
             [] => String::new(),
-            [one] if known == 0 => format!("As a playlist, too: “{}”", one.name),
-            [one] if one.stay == 0 => format!("The playlist there becomes the same as here: “{}”", one.name),
-            [one] => format!("The playlist there becomes as here, but keeps {} more: “{}”", one.stay, one.name),
-            all if known == 0 => format!("{} playlists go with them", all.len()),
-            all => {
-                let s = if known == 1 { "s" } else { "" };
-                let how = if stay == 0 { format!("become{s} the same") } else { format!("become{s} as here, but keep{s} {stay} more") };
-                if known == all.len() { format!("{known} playlists there {how}") } else { format!("{} playlists go too; {known} there {how}", all.len()) }
-            }
+            [one] if known == 0 => say!("As a playlist, too: “{}”", one.name),
+            [one] if one.stay == 0 => say!("The playlist there becomes the same as here: “{}”", one.name),
+            [one] => say!("The playlist there becomes as here, but keeps {} more: “{}”", one.stay, one.name),
+            all if known == 0 => say!("{} playlists go with them", all.len()),
+            all if known == all.len() && stay == 0 => say!("{} playlists there become the same", known),
+            all if known == all.len() => say!("{} playlists there become as here, but keep {} more", known, stay),
+            all if known == 1 && stay == 0 => say!("{} playlists go too; 1 there becomes the same", all.len()),
+            all if known == 1 => say!("{} playlists go too; 1 there becomes as here, but keeps {} more", all.len(), stay),
+            all if stay == 0 => say!("{} playlists go too; {} there become the same", all.len(), known),
+            all => say!("{} playlists go too; {} there become as here, but keep {} more", all.len(), known, stay),
         };
         [(first, false), second, (third, false)].into_iter().filter(|l| !l.0.is_empty()).collect()
     }
@@ -274,8 +276,8 @@ impl Ui {
     fn can_copy(&mut self) -> Option<Arc<Ipod>> {
         let ipod = self.takes_songs()?.clone();
         let why = match () {
-            () if self.copying.is_some() => Some("Songs are being copied already".into()),
-            () if self.changing.contains(&ipod.root) => Some("Its list is still being written".into()),
+            () if self.copying.is_some() => Some(t("Songs are being copied already").into()),
+            () if self.changing.contains(&ipod.root) => Some(t("Its list is still being written").into()),
             () => ipod.refuses.clone(),
         };
         match why {
@@ -291,13 +293,13 @@ impl Ui {
     fn can_fetch(&mut self, root: &Path) -> Option<PathBuf> {
         let folder = self.folders.first().cloned().unwrap_or_default();
         let why = match () {
-            () if self.copying.is_some() => "Songs are being copied already".into(),
-            () if self.changing.iter().any(|r| r == root) => "Its list is still being written".into(),
-            () if self.folders.is_empty() => "Choose your music folder first, at the bottom left: the songs go into it".into(),
-            () if self.ipods.iter().any(|(i, _)| folder.starts_with(&i.root)) => "The music folder is on an iPod. Choose one of this computer first".into(),
-            () if !folder.is_dir() => format!("The music folder isn't there now: {}", folder.display()),
+            () if self.copying.is_some() => t("Songs are being copied already").into(),
+            () if self.changing.iter().any(|r| r == root) => t("Its list is still being written").into(),
+            () if self.folders.is_empty() => t("Choose your music folder first, at the bottom left: the songs go into it").into(),
+            () if self.ipods.iter().any(|(i, _)| folder.starts_with(&i.root)) => t("The music folder is on an iPod. Choose one of this computer first").into(),
+            () if !folder.is_dir() => say!("The music folder isn't there now: {}", folder.display()),
             // Until then many a song would seem to be missing here.
-            () if self.scanning.is_some() => "Your music folder is still being read: try again when that is done".into(),
+            () if self.scanning.is_some() => t("Your music folder is still being read: try again when that is done").into(),
             () => return Some(folder),
         };
         self.say(why);
@@ -378,20 +380,20 @@ impl Ui {
             Rows::Songs(songs) => {
                 // What a search has left of a playlist isn't the playlist.
                 let list = if let View::Playlist(key) = &self.view && self.query.trim().is_empty() { Some(key.as_str()) } else { None };
-                let one = one.and_then(|i| songs.get(i)).map(|t| match several {
-                    0 => (self.offer(&ipod, to, vec![t.clone()], None), "Only this song".to_string(), format!("“{}”", t.title)),
-                    n => (self.offer(&ipod, to, self.chosen_songs(), None), format!("Only these {n}"), format!("{n} songs")),
+                let one = one.and_then(|i| songs.get(i)).map(|song| match several {
+                    0 => (self.offer(&ipod, to, vec![song.clone()], None), t("Only this song").to_string(), say!("“{}”", song.title)),
+                    n => (self.offer(&ipod, to, self.chosen_songs(), None), say!("Only these {}", n), count(n, "song")),
                 });
                 (one, self.offer(&ipod, to, songs.clone(), list))
             }
             Rows::Groups(groups) => {
                 let (name, are_lists) = match self.view {
-                    View::Albums => ("Only this album", false),
-                    View::Playlists => ("Only this list", true),
-                    _ => ("Only this artist", false),
+                    View::Albums => (t("Only this album"), false),
+                    View::Playlists => (t("Only this list"), true),
+                    _ => (t("Only this artist"), false),
                 };
                 let of_group = |g: &Group| self.songs_in(&self.inside(&g.key));
-                let one = one.and_then(|i| groups.get(i)).map(|g| (self.offer(&ipod, to, of_group(g), are_lists.then_some(&g.key)), name.to_string(), format!("“{}”", g.name)));
+                let one = one.and_then(|i| groups.get(i)).map(|g| (self.offer(&ipod, to, of_group(g), are_lists.then_some(&g.key)), name.to_string(), say!("“{}”", g.name)));
                 let lists: Vec<&List> = if are_lists { groups.iter().filter_map(|g| self.list(&g.key)).collect() } else { vec![] };
                 (one, self.offer_with(&ipod, to, groups.iter().flat_map(of_group).collect(), &lists))
             }
@@ -403,7 +405,7 @@ impl Ui {
     fn put_question(&mut self, ipod: Arc<Ipod>, home: Option<PathBuf>, one: Option<(Offer, String, String)>, all: Offer) {
         let mut lines = home.as_ref().map_or_else(|| all.lines(&ipod), |folder| all.lines_home(folder));
         if let Some((_, _, name)) = one.as_ref().filter(|o| o.0.is_good()) {
-            lines.push((format!("Selected: {name}"), false));
+            lines.push((say!("Selected: {}", name), false));
         }
         self.question = Some(Question { ipod, home, one: one.map(|(offer, what, _)| (offer, what)), all, lines });
     }
@@ -444,22 +446,22 @@ impl Ui {
         c.outline(a.all, 12.0 * s, self.look.thumb);
         let line = |n: f32| Rect::new(a.all.x + 20.0 * s, a.all.y + n * s, a.all.w - 40.0 * s, 22.0 * s);
         let which = if self.ipods.len() > 1 { format!("  ({})", q.ipod.root.display()) } else { String::new() };
-        let title = if q.home.is_some() { format!("Copy to this computer from “{}”{which}", q.ipod.name) } else { format!("Copy to “{}”{which}", q.ipod.name) };
+        let title = if q.home.is_some() { say!("Copy to this computer from “{}”", q.ipod.name) } else { say!("Copy to “{}”", q.ipod.name) } + &which;
         c.text(self.font(17.0, Weight::Semibold), &title, line(16.0), self.look.text, Align::Left);
         for (i, (text, warns)) in q.lines.iter().enumerate() {
             let color = if *warns { self.look.warn } else if i == 0 { self.look.text } else { self.look.subtle };
             c.text(self.font(14.0, Weight::Regular), text, line(50.0 + 24.0 * i as f32), color, Align::Left);
         }
-        self.button(c, a.cancel, None, "Cancel", Hit::Cancel, false, false);
+        self.button(c, a.cancel, None, t("Cancel"), Hit::Cancel, false, false);
         if let (Some(r), Some((offer, name))) = (a.one, &q.one) {
             self.button(c, r, None, name, Hit::CopyOne, false, !offer.is_good());
         }
         let all = match (q.all.order.songs.len(), q.all.order.lists.len()) {
-            (0, 1) => "Copy the list".into(),
-            (0, n) if n > 0 => format!("Copy {n} lists"),
-            (0, _) => "Copy".into(),
-            (1, _) => "Copy it".to_string(),
-            (n, _) => format!("Copy all {n}"),
+            (0, 1) => t("Copy the list").into(),
+            (0, n) if n > 0 => say!("Copy {} lists", n),
+            (0, _) => t("Copy").into(),
+            (1, _) => t("Copy it").to_string(),
+            (n, _) => say!("Copy all {}", n),
         };
         self.button(c, a.every, None, &all, Hit::CopyAll, true, !q.all.is_good());
     }

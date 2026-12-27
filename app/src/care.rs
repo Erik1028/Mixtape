@@ -5,6 +5,7 @@ use crate::doctor::{self, Found};
 use crate::ipod;
 use crate::notes::{self, Note};
 use crate::tidy::{self, Fix};
+use crate::words::{say, t};
 use mixtape_core::device::{Device, System};
 use mixtape_core::put;
 use mixtape_core::read::{Library, Track};
@@ -30,16 +31,15 @@ pub enum Seen {
 }
 
 fn library(device: &Device) -> Result<Library, String> {
-    let bytes = std::fs::read(device.database()).map_err(|e| format!("The iPod's song list can't be read: {e}"))?;
+    let bytes = std::fs::read(device.database()).map_err(|e| say!("The iPod's song list can't be read: {}", e))?;
     let library = Library::read(&bytes).map_err(|e| e.to_string())?;
     // Songs that couldn't be read would seem not to be listed.
-    if library.warnings.is_empty() { Ok(library) } else { Err("Part of this iPod's song list is damaged, so this can't be told".into()) }
+    if library.warnings.is_empty() { Ok(library) } else { Err(t("Part of this iPod's song list is damaged, so this can't be told").into()) }
 }
 
 /// Do it, and say what is there now.
 pub fn care(root: &Path, what: Care) -> Result<Seen, String> {
-    let device = || Device::find(root, ipod::space(root).map_or(0, |s| s.1)).ok_or("The iPod isn't there any more".to_string());
-    let noted = |done: std::io::Result<()>, what: &str| done.map_err(|e| format!("The note can't be {what}: {e}"));
+    let device = || Device::find(root, ipod::space(root).map_or(0, |s| s.1)).ok_or(t("The iPod isn't there any more").to_string());
     // Whoever looks at the notes while one is still being written has to see it.
     static NOTES: Mutex<()> = Mutex::new(());
     let _one_by_one = matches!(what, Care::Notes | Care::Note(..) | Care::NoteOut(_)).then(|| NOTES.lock().unwrap_or_else(|e| e.into_inner()));
@@ -53,10 +53,10 @@ pub fn care(root: &Path, what: Care) -> Result<Seen, String> {
             return Ok(Seen::Tidy(tidy::plan(&tracks), tracks));
         }
         Care::Notes => {}
-        Care::Note(was, name, text) => noted(notes::write(root, was.as_ref(), &name, &text), "written")?,
-        Care::NoteOut(note) => noted(notes::delete(root, &note), "deleted")?,
+        Care::Note(was, name, text) => notes::write(root, was.as_ref(), &name, &text).map_err(|e| say!("The note can't be written: {}", e))?,
+        Care::NoteOut(note) => notes::delete(root, &note).map_err(|e| say!("The note can't be deleted: {}", e))?,
     }
-    notes::all(root).map(Seen::Notes).map_err(|e| format!("The iPod's notes can't be read: {e}"))
+    notes::all(root).map(Seen::Notes).map_err(|e| say!("The iPod's notes can't be read: {}", e))
 }
 
 /// All that helps to see why an iPod isn't understood.

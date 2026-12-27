@@ -141,7 +141,7 @@ impl Ui {
     pub fn no_words(&mut self) -> bool {
         let song = self.now.track.is_some();
         if let Some(stage) = &mut self.stage {
-            stage.set(if song { Words::Looking } else { Words::Nothing("Play a song to see its lyrics.") });
+            stage.set(if song { Words::Looking } else { Words::Nothing(t("Play a song to see its lyrics.")) });
             stage.others.clear();
         }
         self.has_stage() && song
@@ -152,9 +152,9 @@ impl Ui {
         stage.shift = shift;
         stage.set(match answer {
             Answer::Found(sheet) => Words::Found(sheet),
-            Answer::Nothing => Words::Nothing("No lyrics found for this song."),
-            Answer::NotAsked => Words::Nothing("There are no lyrics in this song's file."),
-            Answer::Unheard => Words::Nothing("The lyrics couldn't be looked up. Is there internet?"),
+            Answer::Nothing => Words::Nothing(t("No lyrics found for this song.")),
+            Answer::NotAsked => Words::Nothing(t("There are no lyrics in this song's file.")),
+            Answer::Unheard => Words::Nothing(t("The lyrics couldn't be looked up. Is there internet?")),
         });
     }
 
@@ -165,7 +165,7 @@ impl Ui {
             return;
         }
         if others.is_empty() {
-            return self.say("There are no other lyrics for this song".into());
+            return self.say(t("There are no other lyrics for this song").into());
         }
         let more = self.spots_on_stage().more;
         self.message = None;
@@ -194,7 +194,7 @@ impl Ui {
         let words = Rect::new(from, all.y, (all.right() - s(34.0) - from).min(s(760.0)), all.h);
         let top = |x: f32, w: f32| Rect::new(all.right() - s(x), all.y + s(12.0), s(w), s(30.0));
         let look = Rect::new(words.x, (all.y + all.h * HEIGHT + s(28.0)).round(), s(190.0), s(34.0));
-        Spots { all, cover, words, close: top(44.0, 30.0), more: top(78.0, 30.0), shift: [top(196.0, 30.0), top(166.0, 52.0), top(114.0, 30.0)], look }
+        Spots { all, cover, words, close: top(44.0, 30.0), more: top(78.0, 30.0), shift: [top(204.0, 30.0), top(174.0, 60.0), top(114.0, 30.0)], look }
     }
 
     /// Where a button of it is.
@@ -440,8 +440,8 @@ impl Ui {
                 c.round(*r, 8.0 * s, WHITE.alpha(0.11 * warm));
                 let text = match i {
                     0 => "−".to_string(),
-                    1 if stage.shift == 0.0 => "0 s".into(),
-                    1 => format!("{:+.1} s", stage.shift).replace('-', "−"),
+                    1 if stage.shift == 0.0 => t("0 s").into(),
+                    1 => say!("{} s", if stage.shift > 0.0 { "+" } else { "" }.to_string() + &dec(stage.shift, 1).replace('-', "−")),
                     _ => "+".into(),
                 };
                 c.text(self.font(if i == 1 { 12.5 } else { 17.0 }, Weight::Regular), &text, *r, WHITE.alpha(0.7 + 0.3 * warm), Align::Centre);
@@ -456,11 +456,11 @@ impl Ui {
             c.text(self.font(if at.words.w < 420.0 * s { 15.0 } else { 18.0 }, Weight::Semibold), text, r, WHITE.alpha(0.6), Align::Left);
         };
         let sheet = match &stage.words {
-            Words::Looking => return say(c, "Looking for lyrics…"),
+            Words::Looking => return say(c, t("Looking for lyrics…")),
             Words::Nothing(text) => {
                 say(c, text);
                 if self.can_allow(stage) {
-                    self.button(c, at.look, Some(Icon::Search), "Look on the internet", Hit::WordsOn, true, false);
+                    self.button(c, at.look, Some(Icon::Search), t("Look on the internet"), Hit::WordsOn, true, false);
                 }
                 return;
             }

@@ -17,6 +17,7 @@ use crate::smart::Smarts;
 use crate::text::Text;
 use crate::ui::mini::{WIDE, WIDTHS};
 use crate::ui::{Act, Dirty, Flyout, Hit, Key, Place, Progress, STRIP, Ui, View};
+use crate::words::{self, count, known, say, t};
 use crate::{cover, days, once};
 use crate::art::{self, Album};
 use crate::cover::Loader;
@@ -287,10 +288,10 @@ impl App {
         }
         self.ui.say(match (&songs[..], first) {
             ([], _) => return,
-            ([one], true) => format!("“{}” plays next", one.title),
-            ([one], false) => format!("“{}” was added to the queue", one.title),
-            (all, true) => format!("{} songs play next", all.len()),
-            (all, false) => format!("{} songs were added to the queue", all.len()),
+            ([one], true) => say!("“{}” plays next", one.title),
+            ([one], false) => say!("“{}” was added to the queue", one.title),
+            (all, true) => say!("{} songs play next", all.len()),
+            (all, false) => say!("{} songs were added to the queue", all.len()),
         });
         let all = self.queue.add_at(songs, before);
         self.does(all);
@@ -366,10 +367,10 @@ impl App {
             self.new_song();
         }
         if let (Some(track), Event::Failed { why, .. }) = (failed, &event) {
-            self.ui.say(format!("Can't play “{}”: {why}", track.title));
+            self.ui.say(say!("Can't play “{}”: {}", track.title, known(why.to_string())));
         }
         match event {
-            Event::NoOutput(_) => self.ui.say("There is no sound output. Paused.".into()),
+            Event::NoOutput(_) => self.ui.say(t("There is no sound output. Paused.").into()),
             Event::Ended => {
                 // "Play" begins the same one anew then.
                 self.ear = Ear::default();
@@ -539,10 +540,10 @@ impl App {
             let all = self.queue.without(|t| t.path.starts_with(&gone.root));
             self.does(all);
             if self.lost.take().is_none_or(|l| l != gone.root) {
-                self.ui.say(format!("“{}” is no longer connected{}", gone.name, if lost { ", so its song stopped" } else { "" }));
+                self.ui.say(if lost { say!("“{}” is no longer connected, so its song stopped", gone.name) } else { say!("“{}” is no longer connected", gone.name) });
             }
         } else if let Some(come) = come {
-            self.ui.say(format!("“{}” is connected", come.name));
+            self.ui.say(say!("“{}” is connected", come.name));
             // What waits of it can be heard again.
             let all = self.queue.with(|t| t.path.starts_with(&come.root) && t.path.is_file());
             self.does(all);
@@ -589,10 +590,10 @@ impl App {
                 }
                 match &change {
                     Change::DeleteSongs(songs) => self.ui.say(match &songs[..] {
-                        [one] => format!("Deleting “{}”…", one.title),
-                        all => format!("Deleting {} songs…", all.len()),
+                        [one] => say!("Deleting “{}”…", one.title),
+                        all => say!("Deleting {} songs…", all.len()),
                     }),
-                    Change::Cure(_) | Change::Tidy(_) | Change::Restore { .. } => self.ui.say("Writing to the iPod…".into()),
+                    Change::Cure(_) | Change::Tidy(_) | Change::Restore { .. } => self.ui.say(t("Writing to the iPod…").into()),
                     _ => {}
                 }
                 self.ui.begin(&root, &change);
@@ -648,7 +649,7 @@ impl App {
                     _ => true,
                 };
                 if !is_kept {
-                    *said += ", but its rules can't be saved on this computer";
+                    *said = say!("{}, but its rules can't be saved on this computer", said);
                 }
                 self.ui.smarts.clone_from(&self.smarts.all);
             } else if !at.is_dir() {
@@ -824,7 +825,7 @@ impl App {
                 }
             }
             Act::WordsOthers => {
-                self.ui.say("Looking for other lyrics…".into());
+                self.ui.say(t("Looking for other lyrics…").into());
                 self.find_other_words();
             }
             Act::WordsChoose(text) => {
@@ -840,6 +841,14 @@ impl App {
                     if ms == 0 { self.settings.shifts.remove(&key) } else { self.settings.shifts.insert(key, ms) };
                     self.keep();
                 }
+            }
+            Act::Language(language) => {
+                self.settings.language = Some(language.into());
+                self.keep();
+                words::speak(language);
+                self.ui.respoken();
+                // What is said about them was put together when they were read.
+                self.ipods.iter().for_each(|i| drop(self.ask.send(Ask::Written(i.root.clone()))));
             }
             Act::Online => {
                 self.settings.online = Some(self.ui.online);
@@ -884,7 +893,7 @@ impl App {
             }
             Act::Reveal(path) => {
                 if !path.is_file() {
-                    self.ui.say(format!("“{}” isn't there any more", path.display()));
+                    self.ui.say(say!("“{}” isn't there any more", path.display()));
                 } else if !self.away {
                     reveal(&path);
                 }
@@ -941,7 +950,7 @@ impl App {
             Act::LeaveOut(folder) => {
                 self.settings.folders.retain(|f| *f != folder);
                 self.ui.folders = self.settings.folders.clone();
-                self.ui.say(format!("“{}” is left out; its files stay where they are", folder.display()));
+                self.ui.say(say!("“{}” is left out; its files stay where they are", folder.display()));
                 self.save();
                 self.scan();
             }
@@ -983,7 +992,7 @@ impl App {
             }
             Act::Explore(root) => {
                 if !self.away && let Err(e) = std::process::Command::new(explorer()).arg(&root).spawn() {
-                    self.ui.say(format!("The Explorer doesn't start: {e}"));
+                    self.ui.say(say!("The Explorer doesn't start: {}", e));
                 }
             }
             Act::Report(root) => self.save_report(root),
@@ -1020,9 +1029,9 @@ impl App {
     fn add_folders(&mut self, folders: Vec<PathBuf>) {
         let (all, n) = library::with_folders(&self.settings.folders, &folders);
         if n == 0 {
-            return self.ui.say(if folders.len() == 1 { format!("“{}” is in the library already", Ui::folder_name(&folders[0])) } else { "They are in the library already".into() });
+            return self.ui.say(if folders.len() == 1 { say!("“{}” is in the library already", Ui::folder_name(&folders[0])) } else { t("They are in the library already").into() });
         }
-        self.ui.say(if let [one] = &folders[..] { format!("Reading “{}”", Ui::folder_name(one)) } else { format!("Reading {n} {}", if n == 1 { "folder" } else { "folders" }) });
+        self.ui.say(if let [one] = &folders[..] { say!("Reading “{}”", Ui::folder_name(one)) } else { say!("Reading {}", count(n, "folder")) });
         (self.settings.folders, self.ui.folders) = (all.clone(), all);
         self.save();
         self.scan();
@@ -1031,7 +1040,7 @@ impl App {
     fn choose_folder(&mut self) {
         let Some((window, _)) = self.window.as_ref().filter(|_| !self.choosing && !self.away) else { return };
         self.choosing = true;
-        let mut dialog = rfd::FileDialog::new().set_title("Your music folder").set_parent(&**window);
+        let mut dialog = rfd::FileDialog::new().set_title(t("Your music folder")).set_parent(&**window);
         if let Some(folder) = self.settings.folders.first() {
             dialog = dialog.set_directory(folder);
         }
@@ -1042,7 +1051,7 @@ impl App {
     fn choose_converter(&mut self) {
         let Some((window, _)) = self.window.as_ref().filter(|_| !self.choosing && !self.away) else { return };
         self.choosing = true;
-        let mut dialog = rfd::FileDialog::new().set_title("Where is ffmpeg.exe?").add_filter("ffmpeg", &["exe"]).set_parent(&**window);
+        let mut dialog = rfd::FileDialog::new().set_title(t("Where is ffmpeg.exe?")).add_filter("ffmpeg", &["exe"]).set_parent(&**window);
         if let Some(folder) = self.ui.converter.as_deref().and_then(Path::parent) {
             dialog = dialog.set_directory(folder);
         }
@@ -1053,7 +1062,7 @@ impl App {
     fn save_report(&mut self, root: PathBuf) {
         let Some((window, _)) = self.window.as_ref().filter(|_| !self.choosing && !self.away) else { return };
         self.choosing = true;
-        let dialog = rfd::FileDialog::new().set_title("Where to save the report?").set_file_name("iPod report.txt").add_filter("Text", &["txt"]).set_parent(&**window);
+        let dialog = rfd::FileDialog::new().set_title(t("Where to save the report?")).set_file_name(t("iPod report.txt")).add_filter(t("Text"), &["txt"]).set_parent(&**window);
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
             let saved = dialog.save_file().map(|file| std::fs::write(&file, care::report(&root)).map(|()| file).map_err(|e| e.to_string()));
@@ -1423,7 +1432,7 @@ impl ApplicationHandler<Msg> for App {
                 if which == self.words.load(Relaxed) {
                     match others {
                         Some(others) => self.ui.set_others(others),
-                        None => self.ui.say("Other lyrics couldn't be looked up. Is there internet?".into()),
+                        None => self.ui.say(t("Other lyrics couldn't be looked up. Is there internet?").into()),
                     }
                     self.dirty = Dirty::All;
                 }
@@ -1481,8 +1490,8 @@ impl ApplicationHandler<Msg> for App {
             Msg::Report(saved) => {
                 self.choosing = false;
                 match saved {
-                    Some(Ok(file)) => self.ui.say(format!("Saved as “{}”", Ui::folder_name(&file))),
-                    Some(Err(why)) => self.ui.say(format!("The report can't be saved: {why}")),
+                    Some(Ok(file)) => self.ui.say(say!("Saved as “{}”", Ui::folder_name(&file))),
+                    Some(Err(why)) => self.ui.say(say!("The report can't be saved: {}", why)),
                     None => {}
                 }
                 self.dirty = Dirty::All;
@@ -1496,7 +1505,7 @@ impl ApplicationHandler<Msg> for App {
                         (self.ui.converter, self.ui.can_convert) = (Some(file), true);
                         self.save();
                     }
-                    Some(file) => self.ui.say(format!("“{}” isn't ffmpeg", Ui::folder_name(&file))),
+                    Some(file) => self.ui.say(say!("“{}” isn't ffmpeg", Ui::folder_name(&file))),
                     None => {}
                 }
             }
@@ -1741,31 +1750,37 @@ fn selecting(path: &Path) -> String {
 /// How the copying went, in one line.
 /// `to` is an iPod's name, or None for this computer.
 fn said(o: &Outcome, to: Option<&str>) -> String {
-    let to = to.map_or("this computer".into(), |to| format!("“{to}”"));
-    let songs = if o.copied == 1 { "1 song".into() } else { format!("{} songs", o.copied) };
-    let what = match &o.lists[..] {
-        [] => songs,
-        lists => {
-            let lists = if let [one] = lists { format!("the playlist “{one}”") } else { format!("{} playlists", lists.len()) };
-            if o.copied > 0 { format!("{songs} and {lists}") } else { lists.replacen("the", "The", 1) }
-        }
+    let all = o.copied + o.lists.len();
+    let songs = count(o.copied, "song");
+    let what = match (&o.lists[..], o.copied) {
+        ([], _) => songs,
+        ([one], 0) => say!("The playlist “{}”", one),
+        ([one], _) => say!("{} and the playlist “{}”", songs, one),
+        (lists, 0) => count(lists.len(), "playlist"),
+        (lists, _) => say!("{} and {}", songs, count(lists.len(), "playlist")),
     };
-    let copied = format!("{what} {} copied to {to}", if o.copied + o.lists.len() == 1 { "was" } else { "were" });
+    let copied = match to {
+        Some(to) if all == 1 => say!("{} was copied to “{}”", what, to),
+        Some(to) => say!("{} were copied to “{}”", what, to),
+        None if all == 1 => say!("{} was copied to this computer", what),
+        None => say!("{} were copied to this computer", what),
+    };
     let said = match (&o.trouble, o.failed.first()) {
-        (Some(why), _) if o.copied + o.lists.len() == 0 => format!("Nothing was copied. {why}"),
-        (Some(why), _) => format!("{copied}, then it stopped. {why}"),
-        (None, Some((title, why))) if o.copied + o.lists.len() == 0 && o.failed.len() == 1 => format!("“{title}” wasn't copied: {why}"),
-        (None, Some((title, why))) if o.failed.len() == 1 => format!("{copied}, but not “{title}”: {why}"),
-        (None, Some((title, why))) => format!("{copied}, {} were not. “{title}”: {why}", o.failed.len()),
-        (None, None) if o.stopped => format!("Stopped. {copied}"),
-        (None, None) if o.copied + o.lists.len() == 0 && o.there > 0 => return "They were on this computer already".into(),
-        (None, None) if o.there > 0 => format!("{copied}, {} here already", if o.there == 1 { "1 was".into() } else { format!("{} were", o.there) }),
+        (Some(why), _) if all == 0 => say!("Nothing was copied. {}", why),
+        (Some(why), _) => say!("{}, then it stopped. {}", copied, why),
+        (None, Some((title, why))) if all == 0 && o.failed.len() == 1 => say!("“{}” wasn't copied: {}", title, why),
+        (None, Some((title, why))) if o.failed.len() == 1 => say!("{}, but not “{}”: {}", copied, title, why),
+        (None, Some((title, why))) => say!("{}, {} were not. “{}”: {}", copied, o.failed.len(), title, why),
+        (None, None) if o.stopped => say!("Stopped. {}", copied),
+        (None, None) if all == 0 && o.there > 0 => return t("They were on this computer already").into(),
+        (None, None) if o.there == 1 => say!("{}, 1 was here already", copied),
+        (None, None) if o.there > 0 => say!("{}, {} were here already", copied, o.there),
         (None, None) => copied,
     };
     match &o.unfinished[..] {
         [] => said,
-        [one] => format!("{said}. The playlist “{one}” isn't finished"),
-        all => format!("{said}. {} playlists aren't finished", all.len()),
+        [one] => say!("{}. The playlist “{}” isn't finished", said, one),
+        all => say!("{}. {} playlists aren't finished", said, all.len()),
     }
 }
 

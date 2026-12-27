@@ -32,6 +32,7 @@ mod text;
 mod tidy;
 mod ui;
 mod web;
+mod words;
 
 use settings::Settings;
 use std::path::PathBuf;
@@ -43,11 +44,12 @@ use std::path::PathBuf;
 /// `--ipod <folder>`      a folder that is taken for an iPod, as if it were a drive
 /// `--away`               the window far from all screens and without the keyboard, for tests
 /// `--media`              with `--away`: Windows' media buttons all the same
+/// `--lang <hu|en>`       in this language, for this time
 /// `--render <file.png> <width> <height> <scale> <page>`  a picture of the window instead of the window
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Rather nothing than a window that isn't wanted.
-    if args.iter().any(|a| a.starts_with("--") && !["--data-dir", "--folder", "--ipod", "--away", "--media", "--render"].contains(&a.as_str())) {
+    if args.iter().any(|a| a.starts_with("--") && !["--data-dir", "--folder", "--ipod", "--away", "--media", "--render", "--lang"].contains(&a.as_str())) {
         return;
     }
     let after = |name: &str, n: usize| args.iter().position(|a| a == name).and_then(|i| args.get(i + n));
@@ -75,6 +77,10 @@ fn main() {
     if let Some(folder) = after("--folder", 1) {
         settings.folders = vec![folder.into()];
     }
+    // Tests are in English, whatever computer they are on.
+    let is_test = after("--render", 1).or(after("--data-dir", 1)).is_some();
+    let chosen = after("--lang", 1).or(settings.language.as_ref()).map(String::as_str);
+    words::speak(if is_test { chosen.unwrap_or("en") } else { words::language(chosen) });
     if let Some(file) = after("--render", 1) {
         let number = |n: usize, or: f32| after("--render", n).and_then(|v| v.parse().ok()).unwrap_or(or);
         app::render(&settings, &data, &ipods, file.as_ref(), (number(2, 1180.0), number(3, 720.0)), number(4, 1.0), after("--render", 5).map_or("songs", |p| p));

@@ -3,6 +3,7 @@
 use super::*;
 use crate::discord::State;
 use crate::draw::Icon::{Info, Keys, Palette};
+use crate::words::is_hungarian;
 
 pub(super) const PAGES: [(&str, Icon); 6] = [("Music", Icon::Note), ("Appearance", Palette), ("iPod", Icon::Ipod), ("Internet", Icon::Globe), ("Keys", Keys), ("About", Info)];
 const MUSIC: u8 = 0;
@@ -22,7 +23,7 @@ const KEYS: [(&str, &str); 14] = [
     ("Letters", "Search"),
     ("Ctrl + F", "Search, too"),
     ("F2", "Edit info, or rename"),
-    ("Delete", "Out of the playlist, or off the iPod"),
+    ("Delete\u{4}key", "Out of the playlist, or off the iPod"),
     ("Shift + F10", "The menu of the right button"),
     ("Double click", "On the top: the whole screen"),
     ("The wheel", "On the loudspeaker: louder"),
@@ -42,6 +43,8 @@ enum Does {
     Nothing,
     Button(Hit, &'static str),
     Switch(Hit),
+    /// English or Hungarian.
+    Language,
 }
 
 type Button = (Hit, Rect);
@@ -75,36 +78,37 @@ impl Ui {
                 let folder = self.folders.first();
                 let [songs, albums, artists] = self.here.counts;
                 let read = match self.scanning {
-                    Some((n, of)) if of > 0 => format!("Reading, {n} of {of}…"),
-                    Some(_) => "Reading…".into(),
+                    Some((n, of)) if of > 0 => say!("Reading, {} of {}…", n, of),
+                    Some(_) => t("Reading…").into(),
                     None => format!("{}, {}, {}", count(songs, "song"), count(albums, "album"), count(artists, "artist")),
                 };
-                let path = folder.map_or("None yet. Everything in it is shown, folders in it too.".into(), |f| f.display().to_string());
+                let path = folder.map_or(t("None yet. Everything in it is shown, folders in it too.").into(), |f| f.display().to_string());
                 let path = match self.folders.len() {
                     0 | 1 => path,
-                    n => format!("{path}  and {} more", n - 1),
+                    n => say!("{}  and {} more", path, n - 1),
                 };
                 vec![
-                    pref(if self.folders.len() > 1 { "Music folders" } else { "Music folder" }, path, Does::Button(Hit::Folder, if folder.is_some() { "Change…" } else { "Choose…" })),
-                    pref("Songs", read, if folder.is_some() { Does::Button(Hit::Rescan, "Read again") } else { Does::Nothing }),
-                    pref("Covers in the lists", "Off: lower rows, so more of them fit into the window.", Does::Switch(Hit::Covers)),
+                    pref(if self.folders.len() > 1 { t("Music folders") } else { t("Music folder") }, path, Does::Button(Hit::Folder, if folder.is_some() { t("Change…") } else { t("Choose…") })),
+                    pref(t("Songs"), read, if folder.is_some() { Does::Button(Hit::Rescan, t("Read again")) } else { Does::Nothing }),
+                    pref(t("Covers in the lists"), t("Off: lower rows, so more of them fit into the window."), Does::Switch(Hit::Covers)),
+                    pref(t("Language"), t("English or Hungarian."), Does::Language),
                 ]
             }
             NET => {
                 let d = &self.discord;
                 let (note, warns) = match self.discord_is {
-                    _ if d.id.is_empty() => ("Make a free application at discord.com/developers and put its number here. Its name is what Discord shows.".into(), d.on),
-                    State::Refused if d.on => (format!("{}: Discord doesn't know this number.", d.id), true),
-                    State::Connected if d.on => (format!("{}. Connected to Discord.", d.id), false),
-                    State::Looking if d.on => (format!("{}. Discord isn't running now.", d.id), false),
+                    _ if d.id.is_empty() => (t("Make a free application at discord.com/developers and put its number here. Its name is what Discord shows.").into(), d.on),
+                    State::Refused if d.on => (say!("{}: Discord doesn't know this number.", d.id), true),
+                    State::Connected if d.on => (say!("{}. Connected to Discord.", d.id), false),
+                    State::Looking if d.on => (say!("{}. Discord isn't running now.", d.id), false),
                     _ => (d.id.clone(), false),
                 };
                 vec![
-                    pref("Lyrics", "For songs that have none of their own. The artist, the title and the length go to lrclib.net, nothing else.", Does::Switch(Hit::WordsOn)),
-                    pref("Missing covers", "Apple's music search and the Cover Art Archive are asked, with the artist and the album. What isn't clearly the same isn't used.", Does::Switch(Hit::FindCovers)),
-                    pref("Show on Discord", "The song that plays, its artist and how far it is, to those who see your profile.", Does::Switch(Hit::OnDiscord)),
-                    Pref { warns, ..pref("Discord application", note, Does::Button(Hit::DiscordId, if d.id.is_empty() { "Enter…" } else { "Change…" })) },
-                    pref("The cover on Discord", "Discord shows only pictures from the internet: so it is looked for as the missing ones are.", Does::Switch(Hit::DiscordCover)),
+                    pref(t("Lyrics"), t("For songs that have none of their own. The artist, the title and the length go to lrclib.net, nothing else."), Does::Switch(Hit::WordsOn)),
+                    pref(t("Missing covers"), t("Apple's music search and the Cover Art Archive are asked, with the artist and the album. What isn't clearly the same isn't used."), Does::Switch(Hit::FindCovers)),
+                    pref(t("Show on Discord"), t("The song that plays, its artist and how far it is, to those who see your profile."), Does::Switch(Hit::OnDiscord)),
+                    Pref { warns, ..pref(t("Discord application"), note, Does::Button(Hit::DiscordId, if d.id.is_empty() { t("Enter…") } else { t("Change…") })) },
+                    pref(t("The cover on Discord"), t("Discord shows only pictures from the internet: so it is looked for as the missing ones are."), Does::Switch(Hit::DiscordCover)),
                 ]
             }
             IPOD => {
@@ -115,18 +119,18 @@ impl Ui {
                 };
                 let mut all: Vec<_> = self.ipods.iter().take(4).map(ipod).collect();
                 if all.is_empty() {
-                    all.push(pref("No iPod is connected", "When one is, it is at the left, under the library.", Does::Nothing));
+                    all.push(pref(t("No iPod is connected"), t("When one is, it is at the left, under the library."), Does::Nothing));
                 }
                 let (note, button) = match &self.converter {
-                    Some(file) => (file.display().to_string(), "Change…"),
-                    None => ("Not found. Without it, songs that an iPod can't play, like FLAC, can't be copied to it.".into(), "Choose…"),
+                    Some(file) => (file.display().to_string(), t("Change…")),
+                    None => (t("Not found. Without it, songs that an iPod can't play, like FLAC, can't be copied to it.").into(), t("Choose…")),
                 };
-                all.push(Pref { warns: self.converter.is_none(), ..pref("Converter (ffmpeg)", note, Does::Button(Hit::Converter, button)) });
+                all.push(Pref { warns: self.converter.is_none(), ..pref(t("Converter (ffmpeg)"), note, Does::Button(Hit::Converter, button)) });
                 all
             }
             ABOUT => vec![
-                pref("Settings and playlists", self.data.display().to_string(), Does::Button(Hit::Data, "Show")),
-                pref("From the internet", "The lyrics are from lrclib.net, the covers from Apple's music search and the Cover Art Archive.", Does::Nothing),
+                pref(t("Settings and playlists"), self.data.display().to_string(), Does::Button(Hit::Data, t("Show"))),
+                pref(t("From the internet"), t("The lyrics are from lrclib.net, the covers from Apple's music search and the Cover Art Archive."), Does::Nothing),
             ],
             _ => vec![],
         }
@@ -142,6 +146,7 @@ impl Ui {
             let button = match p.does {
                 Does::Nothing => None,
                 Does::Button(hit, _) => Some((hit, Rect::new(r.right() - s(104.0), r.y + s(17.0), s(104.0), s(32.0)))),
+                Does::Language => Some((Hit::Language(0), Rect::new(r.right() - s(144.0), r.y + s(18.0), s(144.0), s(30.0)))),
                 Does::Switch(hit) => Some((hit, Rect::new(r.right() - s(42.0), r.y + s(22.0), s(42.0), s(23.0)))),
             };
             (p, r, button)
@@ -167,7 +172,7 @@ impl Ui {
                 return hit;
             }
             let other = at.pages.iter().position(|r| r.has(p)).map(|i| Hit::PrefsPage(i as u8));
-            other.or_else(|| self.pref_places(page, at.body).into_iter().find_map(|(.., b)| b.filter(|(_, r)| near(r)).map(|b| b.0))).unwrap_or(Hit::Prefs)
+            other.or_else(|| self.pref_places(page, at.body).into_iter().find_map(|(.., b)| b.filter(|(_, r)| near(r)).map(|(hit, r)| if let Hit::Language(_) = hit { Hit::Language((p.0 >= r.x + r.w / 2.0) as u8) } else { hit }))).unwrap_or(Hit::Prefs)
         })
     }
 
@@ -181,6 +186,7 @@ impl Ui {
             Hit::Rescan if self.scanning.is_none() => acts.push(Act::Rescan),
             Hit::Converter => acts.push(Act::Converter),
             Hit::Data => acts.push(Act::Data),
+            Hit::Language(i) => acts.push(Act::Language(if i == 1 { "hu" } else { "en" })),
             Hit::Covers => {
                 let first = self.scroll / self.row_height();
                 self.tall = !self.tall;
@@ -243,7 +249,7 @@ impl Ui {
             c.round(Rect::new(at.all.x, at.all.y, wide, at.all.h), 12.0 * s, self.look.rail);
             c.fill(Rect::new(at.all.x + wide - 12.0 * s, at.all.y, 12.0 * s, at.all.h), self.look.rail);
             c.outline(at.all, 12.0 * s, self.look.edge);
-            c.text(self.font(18.0, Weight::Semibold), "Settings", Rect::new(at.pages[0].x + 10.0 * s, at.all.y + 14.0 * s, 150.0 * s, 30.0 * s), self.look.text, Align::Left);
+            c.text(self.font(18.0, Weight::Semibold), t("Settings"), Rect::new(at.pages[0].x + 10.0 * s, at.all.y + 14.0 * s, 150.0 * s, 30.0 * s), self.look.text, Align::Left);
             let r = at.pages[page as usize];
             let y = self.motion.at(Thing::Sheet, r.y);
             c.round(Rect::new(r.x, y, r.w, r.h), 7.0 * s, self.look.accent.alpha(0.22));
@@ -254,12 +260,12 @@ impl Ui {
                     c.round(r, 7.0 * s, self.look.hover.alpha(warm));
                 }
                 c.icon(icon, Rect::new(r.x + 10.0 * s, r.y, 20.0 * s, r.h), 15.0 * s, if is { self.look.bright } else { self.look.subtle });
-                c.text(self.font(14.0, Weight::Regular), name, Rect::new(r.x + 40.0 * s, r.y, r.w - 44.0 * s, r.h), if is { self.look.text } else { mix(self.look.subtle, self.look.text, warm) }, Align::Left);
+                c.text(self.font(14.0, Weight::Regular), t(name), Rect::new(r.x + 40.0 * s, r.y, r.w - 44.0 * s, r.h), if is { self.look.text } else { mix(self.look.subtle, self.look.text, warm) }, Align::Left);
             }
             let warm = self.warm(Hit::PrefsClose);
             c.round(at.close, 7.0 * s, self.look.hover.alpha(warm));
             c.icon(Icon::Close, at.close, 14.0 * s, mix(self.look.subtle, self.look.text, warm));
-            c.text(self.font(18.0, Weight::Semibold), PAGES[page as usize].0, Rect::new(at.body.x, at.all.y + 14.0 * s, 300.0 * s, 30.0 * s), self.look.text, Align::Left);
+            c.text(self.font(18.0, Weight::Semibold), t(PAGES[page as usize].0), Rect::new(at.body.x, at.all.y + 14.0 * s, 300.0 * s, 30.0 * s), self.look.text, Align::Left);
             let k = self.motion.at(Thing::Body, 1.0);
             c.veiled(at.body.inset(-4.0 * s, 0.0), k, 8.0 * (1.0 - k) * s, |c| self.paint_page(c, page, at.body));
         });
@@ -275,8 +281,8 @@ impl Ui {
             for (i, (key, does)) in KEYS.into_iter().enumerate() {
                 let (wide, high) = ((body.w / 2.0).round(), (body.h / 7.0).min(48.0 * s).floor());
                 let r = Rect::new(body.x + (i / 7) as f32 * wide, body.y + (i % 7) as f32 * high, wide - 12.0 * s, high);
-                c.text(name, key, Rect::new(r.x, r.y + r.h / 2.0 - 19.0 * s, r.w, 19.0 * s), self.look.text, Align::Left);
-                c.text(small, does, Rect::new(r.x, r.y + r.h / 2.0, r.w, 18.0 * s), self.look.subtle, Align::Left);
+                c.text(name, t(key), Rect::new(r.x, r.y + r.h / 2.0 - 19.0 * s, r.w, 19.0 * s), self.look.text, Align::Left);
+                c.text(small, t(does), Rect::new(r.x, r.y + r.h / 2.0, r.w, 18.0 * s), self.look.subtle, Align::Left);
             }
             return;
         }
@@ -286,7 +292,7 @@ impl Ui {
             }
             let x = body.x + 82.0 * s;
             c.text(self.font(22.0, Weight::Semibold), "Mixtape", Rect::new(x, body.y + 10.0 * s, body.right() - x, 32.0 * s), self.look.text, Align::Left);
-            c.text(small, concat!("Version ", env!("CARGO_PKG_VERSION"), ", written in Rust"), Rect::new(x, body.y + 42.0 * s, body.right() - x, 22.0 * s), self.look.subtle, Align::Left);
+            c.text(small, &say!("Version {}, written in Rust", env!("CARGO_PKG_VERSION")), Rect::new(x, body.y + 42.0 * s, body.right() - x, 22.0 * s), self.look.subtle, Align::Left);
         }
         for (i, (p, r, button)) in self.pref_places(page, body).into_iter().enumerate() {
             if i > 0 || page == ABOUT {
@@ -311,6 +317,10 @@ impl Ui {
             match (p.does, button) {
                 (Does::Button(hit, text), Some((_, r))) => self.button(c, r, None, text, hit, false, hit == Hit::Rescan && self.scanning.is_some()),
                 (Does::Switch(hit), Some((_, r))) => self.switch(c, r, hit),
+                (Does::Language, Some((_, r))) => {
+                    let half = Rect::new(r.x, r.y, r.w / 2.0, r.h);
+                    self.choice(c, &[half, Rect::new(r.x + half.w, r.y, half.w, r.h)], &["English", "Magyar"], Some(is_hungarian() as usize), Hit::Language);
+                }
                 _ => {}
             }
         }

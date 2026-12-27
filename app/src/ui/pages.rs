@@ -87,13 +87,13 @@ const ENOUGH: usize = 12;
 const SONG: f32 = 40.0;
 const BAR: f32 = 28.0;
 
-/// "12,345".
+/// "12,345", and in Hungarian "12 345".
 fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let mut all = String::new();
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            all.push(',');
+            all.push(either(',', '\u{a0}'));
         }
         all.push(c);
     }
@@ -103,9 +103,9 @@ fn grouped(n: u64) -> String {
 /// "2 d 5 h", "5 h 12 min", "12 min".
 fn long(seconds: f64) -> String {
     match (seconds / 60.0).round() as u64 {
-        m if m < 60 => format!("{m} min"),
-        m if m < 24 * 60 => format!("{} h {} min", m / 60, m % 60),
-        m => format!("{} d {} h", m / 1440, m / 60 % 24),
+        m if m < 60 => say!("{} min", m),
+        m if m < 24 * 60 => say!("{} h {} min", m / 60, m % 60),
+        m => say!("{} d {} h", m / 1440, m / 60 % 24),
     }
 }
 
@@ -165,10 +165,10 @@ impl Ui {
         };
         let lately = |tracks: &[Arc<Track>]| {
             let songs = best(tracks, BEST, |t| (t.last, 0));
-            (!songs.is_empty()).then(|| Best { name: "Recently played".into(), said: songs.iter().map(|t| days::said(days::day(t.last), today)).collect(), songs })
+            (!songs.is_empty()).then(|| Best { name: t("Recently played").into(), said: songs.iter().map(|t| days::said(days::day(t.last), today)).collect(), songs })
         };
-        let ours_best = counted(if there.is_some() { "Most played here".into() } else { "Most played".into() }, here);
-        let theirs_best = there.as_ref().and_then(|(name, tracks)| counted(format!("Most played on {name}"), tracks));
+        let ours_best = counted(if there.is_some() { t("Most played here").into() } else { t("Most played").into() }, here);
+        let theirs_best = there.as_ref().and_then(|(name, tracks)| counted(say!("Most played on {}", name), tracks));
         let lists: Vec<Best> = match (theirs_best, ours_best) {
             (Some(a), Some(b)) => vec![a, b],
             (Some(a), None) => [lately(here), Some(a)].into_iter().flatten().collect(),
@@ -176,18 +176,18 @@ impl Ui {
         };
 
         if let Some((name, _)) = there.as_ref().filter(|_| !theirs.is_empty()) {
-            parts.push(Part::Shelf(Shelf { name: format!("New on {name}"), on, albums: theirs }));
+            parts.push(Part::Shelf(Shelf { name: say!("New on {}", name), on, albums: theirs }));
         } else if !ours.is_empty() {
-            parts.push(Part::Shelf(Shelf { name: "New on this computer".into(), on: None, albums: std::mem::take(&mut ours) }));
+            parts.push(Part::Shelf(Shelf { name: t("New on this computer").into(), on: None, albums: std::mem::take(&mut ours) }));
         }
         if !lists.is_empty() {
             parts.push(Part::Lists(lists));
         }
         if !ours.is_empty() {
-            parts.push(Part::Shelf(Shelf { name: "New on this computer".into(), on: None, albums: ours }));
+            parts.push(Part::Shelf(Shelf { name: t("New on this computer").into(), on: None, albums: ours }));
         }
         if old.len() >= 3 {
-            parts.push(Part::Shelf(Shelf { name: "Rediscover".into(), on: from, albums: old }));
+            parts.push(Part::Shelf(Shelf { name: t("Rediscover").into(), on: from, albums: old }));
         }
         parts
     }
@@ -197,7 +197,7 @@ impl Ui {
         let plays: u64 = tracks.iter().map(|t| t.plays as u64).sum();
         let played = tracks.iter().filter(|t| t.plays > 0).count();
         let seconds: f64 = tracks.iter().map(|t| t.plays as f64 * t.seconds).sum();
-        let figures = vec![("Plays", grouped(plays)), ("Listening time", long(seconds)), ("Songs played", format!("{} / {}", grouped(played as u64), grouped(tracks.len() as u64))), ("Never played", grouped((tracks.len() - played) as u64))];
+        let figures = vec![(t("Plays"), grouped(plays)), (t("Listening time"), long(seconds)), (t("Songs played"), format!("{} / {}", grouped(played as u64), grouped(tracks.len() as u64))), (t("Never played"), grouped((tracks.len() - played) as u64))];
         let top = |albums: bool| {
             let mut all: BTreeMap<String, Bar> = BTreeMap::new();
             for t in tracks.iter().filter(|t| t.plays > 0) {
@@ -216,11 +216,11 @@ impl Ui {
         let rated = tracks.iter().filter(|t| t.stars > 0).count();
         let stars: Vec<Bar> = (1..=5).rev().map(|n| Bar { name: String::new(), n: tracks.iter().filter(|t| t.stars == n).count() as u64, goes: Goes::Stars(n) }).collect();
         let without = tracks.len() - rated;
-        let mut cards = vec![("Top artists".to_string(), top(false)), ("Most played".into(), songs), ("Top albums".into(), top(true))];
+        let mut cards = vec![(t("Top artists").to_string(), top(false)), (t("Most played").into(), songs), (t("Top albums").into(), top(true))];
         if rated > 0 {
-            cards.push((if without > 0 { format!("Stars  ·  {} without", grouped(without as u64)) } else { "Stars".into() }, stars));
+            cards.push((if without > 0 { say!("Stars  ·  {} without", grouped(without as u64)) } else { t("Stars").into() }, stars));
         }
-        let note = if self.on.is_some() { "Counted by the iPod itself." } else { "A song counts once half of it was heard, or four minutes. What an iPod has played is on its own page." };
+        let note = if self.on.is_some() { t("Counted by the iPod itself.") } else { t("A song counts once half of it was heard, or four minutes. What an iPod has played is on its own page.") };
         Heard { plays, figures, cards: cards.into_iter().filter(|c| !c.1.is_empty()).map(|(name, bars)| Card { name, bars }).collect(), note }
     }
 
@@ -442,7 +442,7 @@ impl Ui {
         let plays = self.now.track.as_ref().is_some_and(|t| t.path == song.path);
         let figure = self.font(13.0, Weight::Semibold);
         let wide = c.text.width(figure, said) as f32;
-        c.text(figure, said, Rect::new(r.right() - wide - 2.0 * s, r.y, wide + 2.0 * s, r.h), if said.starts_with(|c: char| c.is_ascii_digit()) { self.look.bright } else { self.look.subtle }, Align::Left);
+        c.text(figure, said, Rect::new(r.right() - wide - 2.0 * s, r.y, wide + 2.0 * s, r.h), if said.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '\u{a0}') { self.look.bright } else { self.look.subtle }, Align::Left);
         let x = art.right() + 10.0 * s;
         let room = r.right() - wide - 14.0 * s - x;
         c.text(self.font(13.5, Weight::Semibold), &song.title, Rect::new(x, r.y + 3.0 * s, room, 18.0 * s), if plays { self.look.bright } else { self.look.text }, Align::Left);
@@ -483,10 +483,10 @@ impl Ui {
     /// The line under the title.
     pub(super) fn page_line(&self) -> String {
         if let Rows::Heard(heard) = &self.rows {
-            return format!("{} on this computer", if heard.plays == 1 { "1 play".into() } else { format!("{} plays", grouped(heard.plays)) });
+            return if heard.plays == 1 { t("1 play on this computer").into() } else { say!("{} plays on this computer", grouped(heard.plays)) };
         }
-        let ipod = |(i, _): &(Arc<Ipod>, super::Shelf)| i.space.map_or(i.name.clone(), |(free, _)| format!("{}, {} free", i.name, bytes(free)));
-        std::iter::once(format!("{} on this computer", count(self.here.tracks.len(), "song"))).chain(self.ipods.iter().take(2).map(ipod)).collect::<Vec<_>>().join("  ·  ")
+        let ipod = |(i, _): &(Arc<Ipod>, super::Shelf)| i.space.map_or(i.name.clone(), |(free, _)| say!("{}, {} free", i.name, bytes(free)));
+        std::iter::once(say!("{} on this computer", count(self.here.tracks.len(), "song"))).chain(self.ipods.iter().take(2).map(ipod)).collect::<Vec<_>>().join("  ·  ")
     }
 }
 

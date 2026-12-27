@@ -8,6 +8,7 @@ use super::*;
 use crate::doctor::{Cure, Found};
 use crate::notes::{self, Note};
 use crate::tidy::{self, Fix};
+use mixtape_core::words::fill;
 
 const WIDE: f32 = 620.0;
 pub(super) const NOTE: &str = "The iPod shows it under Extras, Notes, by this name.";
@@ -90,8 +91,9 @@ impl Choices {
     }
 }
 
-fn of(n: usize, one: &str, all: &str) -> String {
-    if n == 1 { one.into() } else { format!("{n} {all}") }
+/// `all` has a place for the number.
+fn of(n: usize, one: &'static str, all: &'static str) -> String {
+    fill(t(if n == 1 { one } else { all }), &[&n])
 }
 
 /// "F03\ABCD.mp3".
@@ -107,42 +109,44 @@ impl Dialog {
         let choice = |id, n: usize, on: Option<bool>, name: &str, note: String, more: Vec<(String, String)>| (n > 0).then(|| Choice { id, on: on.filter(|_| may), name: name.into(), note, right: String::new(), more });
         let size = bytes(found.strays.iter().map(|s| s.size).sum());
         let strays = found.strays.iter().map(|s| (if s.name.is_empty() { short_place(&s.location) } else { s.name.clone() }, bytes(s.size.max(1_000_000)))).collect();
-        let (files, n) = (of(found.strays.len(), "One file", "files"), found.strays.len());
+        let n = found.strays.len();
         let (stray_on, stray_note) = match &ipod.system {
-            Some(system) => (None, format!("{files} ({size}) {} in iTunes' list, but {system} plays {} all the same.", if n == 1 { "isn't" } else { "aren't" }, if n == 1 { "it" } else { "them" })),
-            None => (Some(false), then(format!("{files} ({size}) that no song in the list belongs to."), if n == 1 { "It is deleted for good." } else { "They are deleted for good." })),
+            Some(system) if n == 1 => (None, say!("One file ({}) isn't in iTunes' list, but {} plays it all the same.", size, system)),
+            Some(system) => (None, say!("{} files ({}) aren't in iTunes' list, but {} plays them all the same.", n, size, system)),
+            None if n == 1 => (Some(false), then(say!("One file ({}) that no song in the list belongs to.", size), t("It is deleted for good."))),
+            None => (Some(false), then(say!("{} files ({}) that no song in the list belongs to.", n, size), t("They are deleted for good."))),
         };
         let (missing, extra) = (found.missing.len(), found.extra());
         // If most of them are missing, something else is wrong.
         let sure = missing * 2 <= found.songs;
         let rows = [
-            choice(0, missing, Some(sure), "Songs without a file", then(of(missing, "One song is in the list, but not on the iPod.", "songs are in the list, but not on the iPod."), if missing == 1 { "It goes out of the list." } else { "They go out of the list." }), named(&found.missing)),
-            choice(1, extra, Some(false), "Songs that are there twice", then(format!("{} of {}.", count(extra, "more copy").replace("copys", "copies"), count(found.copies.len(), "song")), "The best file stays, in every playlist and with all plays."), found.copies.iter().map(|(t, all)| (t.name.clone(), format!("{} times", all.len() + 1))).collect()),
-            choice(2, n, stray_on, "Files without a song", stray_note, strays),
-            choice(3, found.short.len(), None, "Damaged files", of(found.short.len(), "One file isn't whole. Delete the song and copy it once more.", "files aren't whole. Delete the songs and copy them once more."), named(&found.short)),
-            choice(4, found.untagged.len(), None, "Songs without a name", of(found.untagged.len(), "One song has no title, artist or album. “Edit info” can add it.", "songs have no title, artist or album. “Edit info” can add it."), named(&found.untagged)),
-            choice(5, found.gaps.len(), None, "Albums with gaps", of(found.gaps.len(), "One album lacks a song between two others. Maybe you wanted it so.", "albums lack a song between two others. Maybe you wanted it so."), found.gaps.iter().map(|(album, n)| (album.clone(), format!("lacks {n}"))).collect()),
+            choice(0, missing, Some(sure), t("Songs without a file"), then(of(missing, "One song is in the list, but not on the iPod.", "{} songs are in the list, but not on the iPod."), if missing == 1 { t("It goes out of the list.") } else { t("They go out of the list.") }), named(&found.missing)),
+            choice(1, extra, Some(false), t("Songs that are there twice"), then(if extra == 1 { t("1 more copy of 1 song.").into() } else { say!("{} more copies of {}.", extra, count(found.copies.len(), "song")) }, t("The best file stays, in every playlist and with all plays.")), found.copies.iter().map(|(t, all)| (t.name.clone(), say!("{} times", all.len() + 1))).collect()),
+            choice(2, n, stray_on, t("Files without a song"), stray_note, strays),
+            choice(3, found.short.len(), None, t("Damaged files"), of(found.short.len(), "One file isn't whole. Delete the song and copy it once more.", "{} files aren't whole. Delete the songs and copy them once more."), named(&found.short)),
+            choice(4, found.untagged.len(), None, t("Songs without a name"), of(found.untagged.len(), "One song has no title, artist or album. “Edit info” can add it.", "{} songs have no title, artist or album. “Edit info” can add it."), named(&found.untagged)),
+            choice(5, found.gaps.len(), None, t("Albums with gaps"), of(found.gaps.len(), "One album lacks a song between two others. Maybe you wanted it so.", "{} albums lack a song between two others. Maybe you wanted it so."), found.gaps.iter().map(|(album, n)| (album.clone(), say!("lacks {}", n))).collect()),
         ];
         let rows: Vec<Choice> = rows.into_iter().flatten().collect();
-        let looked = format!("{} looked at.", count(found.songs, "song"));
+        let looked = say!("{} looked at.", count(found.songs, "song"));
         let note = match () {
-            () if rows.iter().any(|r| r.on.is_some()) => format!("{looked} Choose what is to be put right."),
+            () if rows.iter().any(|r| r.on.is_some()) => say!("{} Choose what is to be put right.", looked),
             () if rows.is_empty() || may => looked,
-            () => format!("{looked} Nothing can be changed on this iPod."),
+            () => say!("{} Nothing can be changed on this iPod.", looked),
         };
-        let mut dialog = Dialog::new(place, What::Cure(found), "Library Doctor", "Put right");
+        let mut dialog = Dialog::new(place, What::Cure(found), t("Library Doctor"), t("Put right"));
         dialog.note = note;
-        dialog.choices = Some(Box::new(Choices::new(Kind::Cure, rows, "All is as it should be: every song has its file, and every file its song.")));
+        dialog.choices = Some(Box::new(Choices::new(Kind::Cure, rows, t("All is as it should be: every song has its file, and every file its song."))));
         dialog
     }
 
     fn of_tidy(place: Place, fixes: Vec<Fix>, tracks: Vec<mixtape_core::read::Track>) -> Dialog {
-        let row = |(id, f): (usize, &Fix)| Choice { id, on: Some(true), name: if f.spaces { format!("“{}”", f.from) } else { f.from.clone() }, note: f.to.clone(), right: if f.by.is_empty() { format!("{}  ·  {}", f.tag.name(), count(f.songs, "song")) } else { format!("{} by {}  ·  {}", f.tag.name(), f.by, count(f.songs, "song")) }, more: vec![] };
+        let row = |(id, f): (usize, &Fix)| Choice { id, on: Some(true), name: if f.spaces { say!("“{}”", f.from) } else { f.from.clone() }, note: f.to.clone(), right: if f.by.is_empty() { format!("{}  ·  {}", f.tag.name(), count(f.songs, "song")) } else { say!("{} by {}  ·  {}", f.tag.name(), f.by, count(f.songs, "song")) }, more: vec![] };
         let rows: Vec<_> = fixes.iter().enumerate().map(row).collect();
-        let note = if rows.is_empty() { "" } else { "Only the iPod's list is changed, not the songs' files. Untick what is meant to be so." };
-        let mut dialog = Dialog::new(place, What::Tidy(fixes, tracks), "Tidy tags", "Tidy");
+        let note = if rows.is_empty() { "" } else { t("Only the iPod's list is changed, not the songs' files. Untick what is meant to be so.") };
+        let mut dialog = Dialog::new(place, What::Tidy(fixes, tracks), t("Tidy tags"), t("Tidy"));
         dialog.note = note.into();
-        dialog.choices = Some(Box::new(Choices::new(Kind::Tidy, rows, "Nothing to tidy: every name is written in one way only.")));
+        dialog.choices = Some(Box::new(Choices::new(Kind::Tidy, rows, t("Nothing to tidy: every name is written in one way only."))));
         dialog.name_button();
         dialog
     }
@@ -150,24 +154,24 @@ impl Dialog {
     pub(super) fn of_notes(place: Place, notes: Vec<Note>) -> Dialog {
         let row = |(id, n): (usize, &Note)| {
             let first = n.text.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
-            Choice { id, on: None, name: n.name.clone(), note: first.trim().into(), right: if n.size as usize > notes::MOST { "too long".into() } else { String::new() }, more: vec![] }
+            Choice { id, on: None, name: n.name.clone(), note: first.trim().into(), right: if n.size as usize > notes::MOST { t("too long").into() } else { String::new() }, more: vec![] }
         };
         let rows = notes.iter().enumerate().map(row).collect();
-        let mut dialog = Dialog::new(place, What::Notes(notes), "Notes on the iPod", "Done");
-        dialog.note = "It shows them under Extras, Notes: the first 4 KB of each.".into();
-        dialog.choices = Some(Box::new(Choices::new(Kind::Notes, rows, "No notes yet.")));
+        let mut dialog = Dialog::new(place, What::Notes(notes), t("Notes on the iPod"), t("Done"));
+        dialog.note = t("It shows them under Extras, Notes: the first 4 KB of each.").into();
+        dialog.choices = Some(Box::new(Choices::new(Kind::Notes, rows, t("No notes yet."))));
         dialog
     }
 
     fn of_note(place: Place, note: Option<Note>, all: Vec<Note>) -> Dialog {
         let (title, name, text) = match &note {
-            Some(n) => ("Note", n.name.clone(), n.text.clone()),
-            None => ("New note", String::new(), String::new()),
+            Some(n) => (t("Note"), n.name.clone(), n.text.clone()),
+            None => (t("New note"), String::new(), String::new()),
         };
         let is_new = note.is_none();
-        let mut dialog = Dialog::new(place, What::Note(note, all), title, "Save");
-        dialog.note = NOTE.into();
-        dialog.lines = vec![super::dialog::Line::with("Name", &name, 40, false)];
+        let mut dialog = Dialog::new(place, What::Note(note, all), title, t("Save"));
+        dialog.note = t(NOTE).into();
+        dialog.lines = vec![super::dialog::Line::with(t("Name"), &name, 40, false)];
         dialog.pad = Some(Box::new(Pad::new(&text)));
         if !is_new {
             dialog.turn_to(1);
@@ -180,7 +184,7 @@ impl Dialog {
         if let (What::Tidy(fixes, tracks), Some(all)) = (&self.what, &self.choices) {
             let picked: Vec<Fix> = all.chosen().map(|i| fixes[i].clone()).collect();
             let n = tidy::many(tracks, &picked);
-            self.button = if n == 0 { "Tidy".into() } else { format!("Tidy {}", count(n, "song")).into() };
+            self.button = if n == 0 { t("Tidy").into() } else { say!("Tidy {}", count(n, "song")).into() };
         }
     }
 
@@ -209,15 +213,15 @@ impl Dialog {
     pub(super) fn buttons(&self) -> (Option<&'static str>, Option<&str>, Option<&'static str>) {
         let other = match self.only_there.len() {
             0 => None,
-            1 => Some("Copy it first…"),
-            _ => Some("Copy them first…"),
+            1 => Some(t("Copy it first…")),
+            _ => Some(t("Copy them first…")),
         };
         match (&self.what, &self.choices) {
-            (What::Looking(..), _) => (Some("Cancel"), None, None),
-            (_, Some(all)) if all.open.is_some() => (Some("Back"), None, None),
-            (What::Notes(_), _) => (None, Some(&self.button), Some("New note…")),
-            (_, Some(all)) if all.rows.iter().all(|r| r.on.is_none()) => (Some("Close"), None, None),
-            _ => (Some("Cancel"), Some(&self.button), other),
+            (What::Looking(..), _) => (Some(t("Cancel")), None, None),
+            (_, Some(all)) if all.open.is_some() => (Some(t("Back")), None, None),
+            (What::Notes(_), _) => (None, Some(&self.button), Some(t("New note…"))),
+            (_, Some(all)) if all.rows.iter().all(|r| r.on.is_none()) => (Some(t("Close")), None, None),
+            _ => (Some(t("Cancel")), Some(&self.button), other),
         }
     }
 }
@@ -237,11 +241,11 @@ impl Ui {
     /// `before`: what comes back if it fails.
     fn wait_for(&mut self, root: PathBuf, care: Care, before: Option<Box<Dialog>>, acts: &mut Vec<Act>) {
         let title = match care {
-            Care::Check => "Looking through the iPod…",
-            Care::Tidy => "Looking at the tags…",
-            Care::Notes => "Reading the notes…",
-            Care::Note(..) => "Writing the note…",
-            Care::NoteOut(_) => "Deleting the note…",
+            Care::Check => t("Looking through the iPod…"),
+            Care::Tidy => t("Looking at the tags…"),
+            Care::Notes => t("Reading the notes…"),
+            Care::Note(..) => t("Writing the note…"),
+            Care::NoteOut(_) => t("Deleting the note…"),
         };
         self.dialog = Some(Dialog::new(Some(root.clone()), What::Looking(care.clone(), Instant::now(), before), title, ""));
         acts.push(Act::Care(root, care));
@@ -304,13 +308,13 @@ impl Ui {
         if let Some(why) = self.is_written(&ipod.root) {
             return self.say(why);
         }
-        let row = |id: usize, name: &str| ipod.facts.kept[id].map(|t| Choice { id, on: Some(false), name: name.into(), note: format!("The list of {}", when(t).to_lowercase_first()), ..Choice::default() });
+        let row = |id: usize, name: &str| ipod.facts.kept[id].map(|t| Choice { id, on: Some(false), name: name.into(), note: say!("The list of {}", when(t).to_lowercase_first()), ..Choice::default() });
         let same = ipod.facts.kept[0] == ipod.facts.kept[1];
-        let mut rows: Vec<_> = [row(0, "Before the last change"), row(1, "Before the very first change by Mixtape").filter(|_| !same)].into_iter().flatten().collect();
+        let mut rows: Vec<_> = [row(0, t("Before the last change")), row(1, t("Before the very first change by Mixtape")).filter(|_| !same)].into_iter().flatten().collect();
         let Some(first) = rows.first_mut() else { return };
         first.on = Some(true);
-        let mut dialog = Dialog::new(Some(ipod.root.clone()), What::Back(ipod.facts.kept), "Go back to an earlier song list", "Go back");
-        dialog.note = "Playlists and names are as they were then. Songs whose files are deleted don't come back.".into();
+        let mut dialog = Dialog::new(Some(ipod.root.clone()), What::Back(ipod.facts.kept), t("Go back to an earlier song list"), t("Go back"));
+        dialog.note = t("Playlists and names are as they were then. Songs whose files are deleted don't come back.").into();
         dialog.choices = Some(Box::new(Choices::new(Kind::Back, rows, "")));
         self.dialog = Some(dialog);
     }
@@ -386,9 +390,9 @@ impl Ui {
                 Hit::ChoiceOut(i) => {
                     let What::Notes(notes) = d.what else { return };
                     let note = notes[i as usize].clone();
-                    let title = format!("Delete the note “{}”?", note.name);
-                    let mut ask = Dialog::new(d.place, What::NoteOut(note, notes), title, "Delete");
-                    (ask.note, ask.careful, ask.whose) = ("It is only on the iPod: it will be gone for good.".into(), true, d.whose);
+                    let title = say!("Delete the note “{}”?", note.name);
+                    let mut ask = Dialog::new(d.place, What::NoteOut(note, notes), title, t("Delete"));
+                    (ask.note, ask.careful, ask.whose) = (t("It is only on the iPod: it will be gone for good.").into(), true, d.whose);
                     self.dialog = Some(ask);
                     return;
                 }
@@ -446,7 +450,7 @@ impl Ui {
         // Another one may have its letter by now.
         let there = self.whose(Some(&root));
         if there.is_none() || there != d.whose {
-            self.say(if there.is_none() { "The iPod isn't there any more" } else { "This is another iPod than the one that the note is for" }.into());
+            self.say(if there.is_none() { t("The iPod isn't there any more") } else { t("This is another iPod than the one that the note is for") }.into());
             self.dialog = Some(d);
             return;
         }
@@ -571,7 +575,7 @@ impl Ui {
                     }
                     let button = self.more_button(all, *i, *r).unwrap_or_default();
                     self.words(c, row, Rect::new(r.x, r.y, button.x - 16.0 * s - r.x, r.h), bold, plain);
-                    self.button(c, button, None, "Show", Hit::ChoiceMore(*i as u16), false, false);
+                    self.button(c, button, None, t("Show"), Hit::ChoiceMore(*i as u16), false, false);
                     if let Some(on) = row.on {
                         let w = Rect::new(r.right() - 42.0 * s, (r.y + (r.h - 23.0 * s) / 2.0).round(), 42.0 * s, 23.0 * s);
                         c.round(w, w.h / 2.0, if on { mix(self.look.accent, self.look.bright, warm) } else { mix(self.look.edge, self.look.thumb, warm) });
@@ -645,14 +649,14 @@ impl Ui {
     }
 }
 
-trait Lower {
+pub(super) trait Lower {
     fn to_lowercase_first(&self) -> String;
 }
 
 impl Lower for String {
     /// "Today, 14:03" in the middle of a sentence; a month keeps its large letter.
     fn to_lowercase_first(&self) -> String {
-        if self.starts_with("Today") || self.starts_with("Yesterday") { self[..1].to_lowercase() + &self[1..] } else { self.clone() }
+        if self.starts_with(t("Today")) || self.starts_with(t("Yesterday")) { self[..1].to_lowercase() + &self[1..] } else { self.clone() }
     }
 }
 

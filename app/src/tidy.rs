@@ -2,6 +2,7 @@
 //! what could be put right; see [`crate::change`] for the rest. The songs' files keep their tags as they are.
 
 use crate::library::fold;
+use crate::words::t;
 use mixtape_core::edit::TrackEdit;
 use mixtape_core::read::Track;
 use std::collections::{BTreeMap, HashMap};
@@ -19,7 +20,7 @@ impl Tag {
     const ALL: [Tag; 5] = [Tag::Title, Tag::Artist, Tag::Album, Tag::AlbumArtist, Tag::Genre];
 
     pub fn name(self) -> &'static str {
-        ["Title", "Artist", "Album", "Album artist", "Genre"][self as usize]
+        [t("Title"), t("Artist"), t("Album"), t("Album artist"), t("Genre")][self as usize]
     }
 
     fn of(self, t: &Track) -> &str {

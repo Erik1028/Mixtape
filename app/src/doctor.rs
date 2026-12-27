@@ -2,6 +2,7 @@
 //! [`examine`] only looks. What is put right is in [`crate::change`]; that looks once more before anything is deleted.
 
 use crate::library;
+use crate::words::{say, t};
 use mixtape_core::device::{Device, file_at};
 use mixtape_core::edit::TrackEdit;
 use mixtape_core::put::{Writer, plain, replaced};
@@ -129,7 +130,7 @@ fn files(root: &Path) -> std::io::Result<HashMap<String, (String, u64, bool)>> {
 
 /// What is wrong with what this list says of the iPod there. `names`: strays are opened, to say what song they are.
 pub fn examine(device: &Device, library: &Library, names: bool) -> Result<Found, String> {
-    let trouble = |e: std::io::Error| format!("The iPod can't be read: {e}");
+    let trouble = |e: std::io::Error| say!("The iPod can't be read: {}", e);
     let files = files(&device.root).map_err(trouble)?;
     let mut found = Found { songs: library.tracks.len(), ..Found::default() };
     let mut listed = HashSet::new();
@@ -155,7 +156,7 @@ pub fn examine(device: &Device, library: &Library, names: bool) -> Result<Found,
         if t.is_video() {
             continue;
         }
-        let is_named = |s: &Option<String>| !text(s).is_empty() && !text(s).eq_ignore_ascii_case("unknown");
+        let is_named = |s: &Option<String>| !text(s).is_empty() && !["unknown", "ismeretlen"].iter().any(|no| text(s).eq_ignore_ascii_case(no));
         if ![&t.title, &t.artist, &t.album].into_iter().all(is_named) {
             found.untagged.push(named(t));
         }
@@ -178,7 +179,7 @@ pub fn examine(device: &Device, library: &Library, names: bool) -> Result<Found,
     found.strays = strays;
     // Pulled out in the middle: then nothing of this is true.
     if !device.root.join("iPod_Control").is_dir() {
-        return Err("The iPod was disconnected".into());
+        return Err(t("The iPod was disconnected").into());
     }
     Ok(found)
 }
@@ -235,7 +236,7 @@ fn gaps(library: &Library) -> Vec<(String, String)> {
         for (disc, (album, numbers)) in discs {
             let last = numbers.iter().max().copied().unwrap_or(0);
             if numbers.len() >= 3 && last <= 60 && last as usize > numbers.len() {
-                let name = if discs.len() > 1 { format!("{album}, disc {disc}") } else { album.to_string() };
+                let name = if discs.len() > 1 { say!("{}, disc {}", album, disc) } else { album.to_string() };
                 all.push((name, ranges((1..last).filter(|n| !numbers.contains(n)))));
             }
         }

@@ -5,6 +5,7 @@ use crate::change::{self, Change, ListName};
 use crate::ipod::List;
 use crate::library::Track;
 use crate::settings;
+use crate::words::t;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -84,7 +85,7 @@ impl Lists {
         let done = self.does(change)?;
         if self.all != before && !self.save() {
             self.all = before;
-            return Err("The playlists can't be saved on this computer".into());
+            return Err(t("The playlists can't be saved on this computer").into());
         }
         Ok(done)
     }
@@ -135,9 +136,9 @@ impl Lists {
                 all.remove(i);
                 change::deleted(&which.1)
             }
-            Change::Smart(_) | Change::Refresh(_) => return Err("Smart playlists are for iPods".into()),
-            Change::Cure(_) | Change::Tidy(_) | Change::Restore { .. } => return Err("This is for iPods".into()),
-            Change::Edit(..) | Change::DeleteSongs(_) => return Err("Songs on this computer can't be changed here yet".into()),
+            Change::Smart(_) | Change::Refresh(_) => return Err(t("Smart playlists are for iPods").into()),
+            Change::Cure(_) | Change::Tidy(_) | Change::Restore { .. } => return Err(t("This is for iPods").into()),
+            Change::Edit(..) | Change::DeleteSongs(_) => return Err(t("Songs on this computer can't be changed here yet").into()),
         })
     }
 }

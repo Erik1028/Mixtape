@@ -1,6 +1,7 @@
 //! Notes on an iPod: text files in its folder "Notes", which it shows under Extras. Nothing here touches its list of
 //! songs, so this works on every iPod.
 
+use crate::words::t;
 use crate::{ipod, letters};
 use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
@@ -75,15 +76,15 @@ fn plain(name: &str) -> String {
     let name = name.trim().trim_end_matches(['.', ' ']).trim_start_matches('.');
     let first = name.split('.').next().unwrap_or_default().trim().to_uppercase();
     let is_taken = ["CON", "PRN", "AUX", "NUL"].contains(&first.as_str()) || first.len() == 4 && (first.starts_with("COM") || first.starts_with("LPT")) && first.as_bytes()[3].is_ascii_digit();
-    if name.is_empty() { "Note".into() } else if is_taken { format!("{name}_") } else { name.into() }
+    if name.is_empty() { t("Note").into() } else if is_taken { format!("{name}_") } else { name.into() }
 }
 
 fn may(root: &Path) -> Result<()> {
     if !ipod::may_write(root) {
-        return Err(Error::other("this is a test: a real iPod is only read"));
+        return Err(Error::other(t("this is a test: a real iPod is only read")));
     }
     // An iPod that was pulled out may have left its folder's name to something else.
-    if root.join("iPod_Control").is_dir() { Ok(()) } else { Err(Error::other("the iPod isn't there any more")) }
+    if root.join("iPod_Control").is_dir() { Ok(()) } else { Err(Error::other(t("the iPod isn't there any more"))) }
 }
 
 /// Is this note still there as it was? There may be another one by its name: somebody else has written it, or it is
@@ -145,7 +146,7 @@ pub fn delete(root: &Path, note: &Note) -> Result<()> {
     may(root)?;
     let file = folder(root).join(&note.file);
     if !is_still(root, note)? {
-        return if file.exists() { Err(Error::other("it was changed meanwhile")) } else { Ok(()) };
+        return if file.exists() { Err(Error::other(t("it was changed meanwhile"))) } else { Ok(()) };
     }
     open_up(&file);
     std::fs::remove_file(file)

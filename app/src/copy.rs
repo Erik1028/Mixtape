@@ -7,6 +7,7 @@ use crate::ipod;
 use crate::left::Left;
 use crate::library::Track;
 use crate::smart::{self, Smart};
+use crate::words::{say, t};
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::mp4::{Mp4Codec, Mp4File};
@@ -190,14 +191,14 @@ fn copy(root: &Path, order: &Order, ffmpeg: Option<&Path>, data: &Path, stop: &A
             let added = made.and_then(|(file, song, _temp)| {
                 let size = std::fs::metadata(&file).map_or(0, |m| m.len());
                 if ipod::space(root).is_some_and(|(free, _)| free < size + SPARE) {
-                    outcome.trouble = Some("The iPod is full".into());
+                    outcome.trouble = Some(t("The iPod is full").into());
                     return Err(String::new());
                 }
                 writer.add(&file, &song, &go_on, &mut |placed| left.add([placed])).map_err(|e| {
                     if !root.join("iPod_Control").is_dir() {
-                        outcome.trouble = Some("The iPod was disconnected".into());
+                        outcome.trouble = Some(t("The iPod was disconnected").into());
                     } else if matches!(&e, Error::Io(e) if e.kind() == ErrorKind::StorageFull) {
-                        outcome.trouble = Some("The iPod is full".into());
+                        outcome.trouble = Some(t("The iPod is full").into());
                     }
                     e.to_string()
                 })
@@ -224,7 +225,7 @@ fn copy(root: &Path, order: &Order, ffmpeg: Option<&Path>, data: &Path, stop: &A
             (outcome.copied, outcome.lists, outcome.unfinished) = (0, vec![], vec![]);
             // That one says where a good list is: it must be heard.
             let is_said = root.join("iPod_Control").is_dir() || matches!(why, Error::NotRestored(_));
-            outcome.trouble = Some(if is_said { why.to_string() } else { "The iPod was disconnected before its song list was written".into() });
+            outcome.trouble = Some(if is_said { why.to_string() } else { t("The iPod was disconnected before its song list was written").into() });
             is_sure = false;
         }
     }
@@ -278,9 +279,9 @@ fn make_lists(writer: &mut Writer, lists: &[Wanted], new: &HashMap<&Path, u32>, 
 /// The iPod there, to be written to: the only way to it.
 pub fn open(root: &Path) -> Result<Writer, String> {
     if !ipod::may_write(root) {
-        return Err("This is a test: a real iPod is only read".into());
+        return Err(t("This is a test: a real iPod is only read").into());
     }
-    let device = Device::find(root, ipod::space(root).map_or(0, |s| s.1)).ok_or("The iPod isn't there")?;
+    let device = Device::find(root, ipod::space(root).map_or(0, |s| s.1)).ok_or(t("The iPod isn't there"))?;
     Writer::open(device).map_err(|e| e.to_string())
 }
 
@@ -290,23 +291,23 @@ type Ready = (PathBuf, Song, Option<Temp>);
 fn prepare(track: &Track, ffmpeg: Option<&Path>, temp: &Path, go_on: &dyn Fn() -> bool) -> Result<Ready, String> {
     let mut song = Song { title: track.title.clone(), artist: track.artist.clone(), album: track.album.clone(), album_artist: track.album_artist.clone(), length_ms: (track.seconds * 1000.0) as u32, ..Song::default() };
     if !track.path.is_file() {
-        return Err("the file is not there".into());
+        return Err(t("the file is not there").into());
     }
     tags(&track.path, &mut song);
     if is_known(&track.path) && fits(&track.path, &mut song) {
         return Ok((track.path.clone(), song, None));
     }
-    let ffmpeg = ffmpeg.ok_or("it has to be converted, and ffmpeg isn't there")?;
+    let ffmpeg = ffmpeg.ok_or(t("it has to be converted, and ffmpeg isn't there"))?;
     let made = Temp(temp.to_path_buf());
     // With its picture, a small one; or without, if that is what doesn't work.
     convert(ffmpeg, &track.path, temp, true, go_on).or_else(|why| if go_on() { convert(ffmpeg, &track.path, temp, false, go_on) } else { Err(why) })?;
     let asked = song.length_ms;
     if !fits(temp, &mut song) || song.length_ms == 0 {
-        return Err("there is no sound in it that could be converted".into());
+        return Err(t("there is no sound in it that could be converted").into());
     }
     // It can end early without a word: a damaged file does that.
     if asked > 0 && song.length_ms.abs_diff(asked) > 3000 {
-        return Err(format!("only {} of {} seconds could be converted", song.length_ms / 1000, asked / 1000));
+        return Err(say!("only {} of {} seconds could be converted", song.length_ms / 1000, asked / 1000));
     }
     Ok((temp.to_path_buf(), song, Some(made)))
 }
@@ -360,7 +361,7 @@ fn convert(ffmpeg: &Path, from: &Path, to: &Path, picture: bool, go_on: &dyn Fn(
     command.args(["-c:a", "aac", "-profile:a", "aac_low", "-b:a"]).arg(format!("{KBPS}k")).args(["-ar", "44100", "-ac", "2", "-movflags", "+faststart", "-f", "ipod"]).arg(to);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000 | 0x4000); // no console, and the rest goes first
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("ffmpeg can't be started: {e}"))?;
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| say!("ffmpeg can't be started: {}", e))?;
     let said = Arc::new(Mutex::new(String::new()));
     let (mut from_it, to_us) = (child.stderr.take().expect("asked for"), said.clone());
     let listen = std::thread::spawn(move || {
@@ -384,8 +385,8 @@ fn convert(ffmpeg: &Path, from: &Path, to: &Path, picture: bool, go_on: &dyn Fn(
     let said = said.lock().unwrap();
     match () {
         () if status.success() => Ok(()),
-        () if said.contains("No space left") => Err("there is no room on this computer to convert it".into()),
-        () => Err("it can't be converted, the file may be damaged".into()),
+        () if said.contains("No space left") => Err(t("there is no room on this computer to convert it").into()),
+        () => Err(t("it can't be converted, the file may be damaged").into()),
     }
 }
 

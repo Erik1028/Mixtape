@@ -3,6 +3,7 @@
 #![allow(unsafe_code)]
 
 use crate::library::{self, Found, Track};
+use crate::words::{say, t};
 use mixtape_core::device::{Device, System};
 use mixtape_core::edit::Database;
 use mixtape_core::read::Library;
@@ -258,9 +259,9 @@ fn run(asked: &Receiver<Ask>, to_self: &Sender<Ask>, more: &[PathBuf], data: &Pa
                         let gone = known.remove(i);
                         ejected.push(root);
                         tell(News::All(known.clone()));
-                        tell(News::Say(format!("“{}” can be unplugged now", gone.name)));
+                        tell(News::Say(say!("“{}” can be unplugged now", gone.name)));
                     }
-                    Err(why) => tell(News::Say(format!("“{}” can't be ejected: {why}", known[i].name))),
+                    Err(why) => tell(News::Say(say!("“{}” can't be ejected: {}", known[i].name, why))),
                 }
             }
             Err(RecvTimeoutError::Timeout) => again = &again[1..],
@@ -287,7 +288,7 @@ fn eject(root: &Path) -> Result<(), String> {
         return Ok(()); // a folder: there is nothing to let go of
     }
     if !may_write(root) {
-        return Err("this is a test".into());
+        return Err(t("this is a test").into());
     }
     let letter: String = root.to_string_lossy().chars().take(2).collect();
     // SAFETY: the handle is closed at the end, and the one byte that is passed outlives its call.
@@ -303,7 +304,7 @@ fn eject(root: &Path) -> Result<(), String> {
             does(FSCTL_LOCK_VOLUME).is_ok()
         });
         let done = if !locked {
-            Err("a program is still using it".to_string())
+            Err(t("a program is still using it").to_string())
         } else {
             let done = does(FSCTL_DISMOUNT_VOLUME).map_err(|e| e.message());
             let allow = [0u8];
@@ -362,11 +363,11 @@ fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
     let mut refuses = put::refusal(&device, &system);
     let writable = may_write(root) && put::may_go_back(&device, &system);
     if !may_write(root) {
-        refuses = Some("This is a test: a real iPod is only read".into());
+        refuses = Some(t("This is a test: a real iPod is only read").into());
     } else if writable && kept != [None, None] && (refuses.is_some() || !is_there) {
-        refuses = Some(format!("This iPod's song list is {}. “Go back…” on its page brings an earlier one back", if is_there { "damaged" } else { "gone" }));
+        refuses = Some(t(if is_there { "This iPod's song list is damaged. “Go back…” on its page brings an earlier one back" } else { "This iPod's song list is gone. “Go back…” on its page brings an earlier one back" }).into());
     } else if !is_there {
-        refuses = refuses.or(Some("This iPod has no song list yet: it has to be set up in iTunes first".into()));
+        refuses = refuses.or(Some(t("This iPod has no song list yet: it has to be set up in iTunes first").into()));
     }
     let facts = Facts {
         used: [0, 0, size_of(&root.join("Photos").join("Thumbs"))],
@@ -376,11 +377,11 @@ fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
         guid: device.guid.clone(),
         whose: device.guid.clone().or(device.serial.clone()).unwrap_or_default(),
         signature: match device.scheme {
-            Scheme::None => "None needed",
+            Scheme::None => t("None needed"),
             Scheme::Hash58 => "hash58",
             Scheme::Hash72 => "hash72",
             Scheme::HashAb => "hashAB",
-            Scheme::Unknown => "Not known",
+            Scheme::Unknown => t("Not known"),
         },
         writable,
         kept,
@@ -408,7 +409,7 @@ fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
         }
         Err(why) => {
             ipod.trouble = Some(why);
-            ipod.refuses = ipod.refuses.or(Some("This iPod's song list can't be read, so nothing is written to it".into()));
+            ipod.refuses = ipod.refuses.or(Some(t("This iPod's song list can't be read, so nothing is written to it").into()));
             ipod.stamp.clear(); // try again the next time
         }
     }
@@ -418,7 +419,7 @@ fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
 fn fill(ipod: &mut Ipod, device: &Device, library: Library) {
     ipod.damaged = library.warnings.len();
     if ipod.damaged > 0 && ipod.refuses.is_none() {
-        ipod.refuses = Some("Part of this iPod's song list is damaged, so nothing is written to it".into());
+        ipod.refuses = Some(t("Part of this iPod's song list is damaged, so nothing is written to it").into());
     }
     // Which files there are: some fifty folders to read, instead of asking for each song.
     let folders = std::fs::read_dir(device.root.join("iPod_Control").join("Music")).into_iter().flatten().flatten();
@@ -470,7 +471,7 @@ fn fill(ipod: &mut Ipod, device: &Device, library: Library) {
             }
             continue;
         }
-        let name = if p.name.trim().is_empty() { "Without a name".into() } else { p.name.trim().to_string() };
+        let name = if p.name.trim().is_empty() { t("Without a name").into() } else { p.name.trim().to_string() };
         ipod.playlists.push(List { pid: p.pid, name, songs: p.tracks.iter().filter_map(|id| by_id.get(id).cloned()).collect(), fixed: p.is_smart || p.is_podcast || p.pid == 0, lost: 0 });
     }
 }

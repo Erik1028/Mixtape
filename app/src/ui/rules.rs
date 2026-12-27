@@ -4,6 +4,7 @@
 use super::dialog::{Dialog, Line, Spots, What};
 use super::menu::{Menu, Pick};
 use super::*;
+use crate::words::hungarian;
 use crate::smart::{Field, Kind, Rule, Smart, Sort};
 
 const WIDE: f32 = 610.0;
@@ -81,9 +82,9 @@ impl Rules {
 impl Dialog {
     fn of_rules(place: Place, smart: Smart, songs: Vec<Arc<Track>>, is_new: bool) -> Dialog {
         let rules = Rules { was: (!is_new).then(|| smart.clone()), smart, songs, counted: None, first: 0 };
-        let (title, button) = if is_new { ("New smart playlist", "Create") } else { ("Rules of a smart playlist", "Save") };
+        let (title, button) = if is_new { (t("New smart playlist"), t("Create")) } else { (t("Rules of a smart playlist"), t("Save")) };
         let mut dialog = Dialog::new(place, What::Smart, title, button);
-        dialog.note = "Its songs are chosen anew each time something is written to the iPod.".into();
+        dialog.note = t("Its songs are chosen anew each time something is written to the iPod.").into();
         dialog.lines = rules.lines();
         dialog.rules = Some(Box::new(rules));
         dialog
@@ -133,11 +134,11 @@ impl Ui {
     /// What can be new here: a playlist, one with rules, or one of those that are often wanted.
     pub(super) fn menu_of_new(&mut self, at: (f32, f32)) {
         let mut menu = Menu::at(at);
-        menu.add(Pick::NewList, "New playlist…", true);
-        menu.add(Pick::NewSmart, "New smart playlist…", true);
+        menu.add(Pick::NewList, t("New playlist…"), true);
+        menu.add(Pick::NewSmart, t("New smart playlist…"), true);
         menu.group(|m| {
             for (i, usual) in Smart::usual().iter().enumerate() {
-                m.add(Pick::Usual(i), usual.name.clone(), self.lists().iter().all(|l| l.name != usual.name));
+                m.add(Pick::Usual(i), usual.name.clone(), self.lists().iter().all(|l| !is_same(&l.name, &usual.name)));
             }
         });
         self.menu = Some(menu);
@@ -197,7 +198,7 @@ impl Ui {
         let row = |i: usize| (first..first + seen).contains(&i).then(|| list.y + (i - first) as f32 * s(HIGH));
         let part = |i: usize, x: f32, w: f32| row(i).map_or(Rect::default(), |y| Rect::new(list.x + s(x), y, s(w), high));
         let third = list.bottom() + s(8.0);
-        let limit = Rect::new(left + beside + s(202.0 + 64.0), third, s(64.0), high);
+        let limit = Rect::new(left + beside + s(202.0 + either(64.0, 74.0)), third, s(64.0), high);
         let values = (0..n).map(|i| (part(i, 0.0, 0.0), part(i, 308.0, 152.0)));
         let lines = std::iter::once((name, Rect::new(name.right(), name.y, right - name.right(), high))).chain(values).chain([(Rect::default(), limit)]).collect();
         let bottom = all.bottom() - s(16.0) - s(32.0);
@@ -208,7 +209,7 @@ impl Ui {
             rows: (0..n).map(|i| [part(i, 0.0, 140.0), part(i, 148.0, 152.0), part(i, 540.0, 30.0)]).collect(),
             list,
             sort: Rect::new(left + beside, third, s(190.0), high),
-            most: Rect::new(limit.x - s(60.0), third, s(60.0), high),
+            most: Rect::new(limit.x - s(either(60.0, 70.0)), third, s(either(60.0, 70.0)), high),
         };
         Spots { all, lines, stars: None, cancel: Rect::new(go.x - s(10.0) - s(96.0), bottom, s(96.0), s(32.0)), go, other: None, rules: Some(more), choices: None, pad: None }
     }
@@ -237,10 +238,10 @@ impl Ui {
                 menu = Some(m);
             };
             match hit {
-                Hit::AllOrAny => open(at.all_or_any, vec![(Pick::AllOrAny(true), ALL, now.match_all), (Pick::AllOrAny(false), ANY, !now.match_all)]),
-                Hit::RuleSort => open(at.sort, Sort::ALL.iter().map(|(sort, name)| (Pick::Sort(*sort), *name, *sort == now.sort)).collect()),
-                Hit::RuleField(i) => open(at.rows[i as usize][0], Field::ALL.iter().map(|(f, name)| (Pick::Field(i, *f), *name, *f == now.rules[i as usize].field)).collect()),
-                Hit::RuleIs(i) => open(at.rows[i as usize][1], now.rules[i as usize].field.kind().all().iter().map(|(is, name)| (Pick::Is(i, *is), *name, *is == now.rules[i as usize].is)).collect()),
+                Hit::AllOrAny => open(at.all_or_any, vec![(Pick::AllOrAny(true), t(ALL), now.match_all), (Pick::AllOrAny(false), t(ANY), !now.match_all)]),
+                Hit::RuleSort => open(at.sort, Sort::ALL.iter().map(|(sort, name)| (Pick::Sort(*sort), t(name), *sort == now.sort)).collect()),
+                Hit::RuleField(i) => open(at.rows[i as usize][0], Field::ALL.iter().map(|(f, name)| (Pick::Field(i, *f), t(name), *f == now.rules[i as usize].field)).collect()),
+                Hit::RuleIs(i) => open(at.rows[i as usize][1], now.rules[i as usize].field.kind().all().iter().map(|(is, name)| (Pick::Is(i, *is), t(name), *is == now.rules[i as usize].is)).collect()),
                 Hit::RuleAdd if now.rules.len() < MOST => {
                     now.rules.push(Rule::default());
                     let n = now.rules.len();
@@ -322,11 +323,11 @@ impl Ui {
         let beside = |r: Rect, name: &str, c: &mut Canvas| {
             c.text(small, name, Rect::new(left.x, r.y, left.w, r.h), self.look.subtle, Align::Left);
         };
-        beside(more.all_or_any, "Must meet", c);
-        self.drop_button(c, more.all_or_any, if now.match_all { ALL } else { ANY }, Hit::AllOrAny);
-        self.button(c, more.add, Some(Icon::Plus), "Add rule", Hit::RuleAdd, false, now.rules.len() >= MOST);
+        beside(more.all_or_any, t("Must meet"), c);
+        self.drop_button(c, more.all_or_any, t(if now.match_all { ALL } else { ANY }), Hit::AllOrAny);
+        self.button(c, more.add, Some(Icon::Plus), t("Add rule"), Hit::RuleAdd, false, now.rules.len() >= MOST);
         if now.rules.is_empty() {
-            c.text(small, "No rules: all songs", more.list, self.look.faint, Align::Left);
+            c.text(small, t("No rules: all songs"), more.list, self.look.faint, Align::Left);
         }
         for (i, (rule, row)) in now.rules.iter().zip(&more.rows).enumerate().filter(|(_, (_, r))| r[0].w > 0.0) {
             self.drop_button(c, row[0], rule.field.name(), Hit::RuleField(i as u8));
@@ -336,9 +337,9 @@ impl Ui {
                 c.outline(value.inset(-1.5 * s, -1.5 * s), 8.0 * s, self.look.warn);
             }
             let unit = match rule.field {
-                Field::Rating => "stars",
-                Field::Bitrate => "kbit/s",
-                Field::DateAdded | Field::LastPlayed => "days",
+                Field::Rating => t("stars"),
+                Field::Bitrate => t("kbit/s"),
+                Field::DateAdded | Field::LastPlayed => t("days"),
                 _ => "",
             };
             c.text(small, unit, Rect::new(value.right() + 8.0 * s, value.y, 68.0 * s, value.h), self.look.subtle, Align::Left);
@@ -349,15 +350,15 @@ impl Ui {
             let bar = Rect::new(more.list.right() + 6.0 * s, more.list.y + more.list.h * rules.first as f32 / all, 4.0 * s, more.list.h * seen / all);
             c.round(bar, 2.0 * s, self.look.thumb);
         }
-        beside(more.sort, "In order of", c);
+        beside(more.sort, t("In order of"), c);
         self.drop_button(c, more.sort, now.sort.name(), Hit::RuleSort);
-        c.text(small, "At most", more.most, self.look.subtle, Align::Left);
+        c.text(small, t("At most"), more.most, self.look.subtle, Align::Left);
         let limit = at.lines[at.lines.len() - 1].1;
-        c.text(small, "songs", Rect::new(limit.right() + 8.0 * s, limit.y, 60.0 * s, limit.h), self.look.subtle, Align::Left);
+        c.text(small, t("songs"), Rect::new(limit.right() + 8.0 * s, limit.y, 60.0 * s, limit.h), self.look.subtle, Align::Left);
         let most = now.limit as usize;
         let said = match n {
-            0 => "No song goes by these rules now".to_string(),
-            n if most > 0 && n > most => format!("{most} of {}", count(n, "song")),
+            0 => t("No song goes by these rules now").to_string(),
+            n if most > 0 && n > most => say!("{} of {}", most, count(n, "song")),
             n => count(n, "song"),
         };
         c.text(self.font(13.5, Weight::Semibold), &said, Rect::new(left.x, at.go.y, at.cancel.x - left.x - 10.0 * s, at.go.h), if n == 0 { self.look.warn } else { self.look.bright }, Align::Left);
@@ -371,6 +372,11 @@ impl Ui {
         c.text(self.font(13.5, Weight::Regular), text, Rect::new(r.x + 10.0 * s, r.y, r.w - 32.0 * s, r.h), self.look.text, Align::Left);
         c.icon(Icon::Unfold, Rect::new(r.right() - 24.0 * s, r.y, 16.0 * s, r.h), 10.0 * s, self.look.subtle);
     }
+}
+
+/// The same name, or what it is in the other language.
+fn is_same(a: &str, b: &str) -> bool {
+    a == b || hungarian(a) == Some(b) || hungarian(b) == Some(a)
 }
 
 const ALL: &str = "all of these rules";

@@ -3,6 +3,7 @@
 
 use crate::library::Track;
 use crate::settings;
+use crate::words::{say, t};
 use mixtape_core::put::Writer;
 use serde::{Deserialize, Serialize};
 use std::hash::{BuildHasher, RandomState};
@@ -115,7 +116,7 @@ impl Field {
     }
 
     pub fn name(self) -> &'static str {
-        Field::ALL.iter().find(|f| f.0 == self).map_or("", |f| f.1)
+        t(Field::ALL.iter().find(|f| f.0 == self).map_or("", |f| f.1))
     }
 }
 
@@ -137,7 +138,7 @@ impl Sort {
     ];
 
     pub fn name(self) -> &'static str {
-        Sort::ALL.iter().find(|s| s.0 == self).map_or("", |s| s.1)
+        t(Sort::ALL.iter().find(|s| s.0 == self).map_or("", |s| s.1))
     }
 }
 
@@ -153,7 +154,7 @@ impl Rule {
     }
 
     pub fn word(&self) -> &'static str {
-        self.field.kind().all().iter().find(|w| w.0 == self.is).map_or("?", |w| w.1)
+        self.field.kind().all().iter().find(|w| w.0 == self.is).map_or("?", |w| t(w.1))
     }
 
     fn meets(&self, t: &Track, now: i64) -> bool {
@@ -215,11 +216,11 @@ impl Smart {
     pub fn usual() -> [Smart; 5] {
         let of = |name: &str, field: Field, is: How, value: &str, sort: Sort, limit: u32| Smart::new(name, Rule { field, is, value: value.into() }, sort, limit);
         [
-            of("Recently added", Field::DateAdded, How::Within, "14", Sort::Added, 0),
-            of("Recently played", Field::LastPlayed, How::Within, "14", Sort::RecentlyPlayed, 0),
-            of("Top rated", Field::Rating, How::AtLeast, "4", Sort::HighestRated, 0),
-            of("Most played", Field::PlayCount, How::AtLeast, "1", Sort::MostPlayed, 25),
-            of("Never played", Field::PlayCount, How::Is, "0", Sort::Added, 0),
+            of(t("Recently added"), Field::DateAdded, How::Within, "14", Sort::Added, 0),
+            of(t("Recently played"), Field::LastPlayed, How::Within, "14", Sort::RecentlyPlayed, 0),
+            of(t("Top rated"), Field::Rating, How::AtLeast, "4", Sort::HighestRated, 0),
+            of(t("Most played"), Field::PlayCount, How::AtLeast, "1", Sort::MostPlayed, 25),
+            of(t("Never played"), Field::PlayCount, How::Is, "0", Sort::Added, 0),
         ]
     }
 
@@ -255,14 +256,19 @@ impl Smart {
 
     /// In words: "stars at least 4, plays more than 3; most played first, 25 at most".
     pub fn said(&self) -> String {
-        let rule = |r: &Rule| match r.field.kind() {
-            Kind::Days => format!("{} {} {} days", r.field.name().to_lowercase(), r.word(), r.value.trim()),
-            Kind::Text => format!("{} {} “{}”", r.field.name().to_lowercase(), r.word(), r.value.trim()),
-            _ => format!("{} {} {}", r.field.name().to_lowercase(), r.word(), r.value.trim()),
+        let rule = |r: &Rule| {
+            let (field, how, value) = (r.field.name().to_lowercase(), r.word(), r.value.trim());
+            match r.field.kind() {
+                Kind::Days if r.field == Field::DateAdded => say!("added {} {} days", how, value),
+                Kind::Days => say!("last played {} {} days", how, value),
+                Kind::Text => say!("{} {} “{}”", field, how, value),
+                Kind::Stars => say!("stars {} {}", how, value),
+                Kind::Number => say!("{} {} {}", field, how, value),
+            }
         };
         let rules: Vec<_> = self.rules.iter().filter(|r| r.field.kind() != Kind::Text || !r.value.trim().is_empty() || matches!(r.is, How::Is | How::IsNot)).map(rule).collect();
-        let what = if rules.is_empty() { "all songs".into() } else { rules.join(if self.match_all { " and " } else { " or " }) };
-        if self.limit > 0 { format!("{what}, {} at most", self.limit) } else { what }
+        let what = if rules.is_empty() { t("all songs").into() } else { rules.join(if self.match_all { t(" and ") } else { t(" or ") }) };
+        if self.limit > 0 { say!("{}, {} at most", what, self.limit) } else { what }
     }
 }
 

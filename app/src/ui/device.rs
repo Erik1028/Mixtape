@@ -1,5 +1,6 @@
 //! The iPod's own page: how full it is, what it is, and what can be done for it.
 
+use super::choices::Lower;
 use super::pages::Spot;
 use super::*;
 use crate::care::Care;
@@ -53,25 +54,25 @@ impl Ui {
         let folder: u64 = ipod.files.iter().map(|t| t.size()).sum();
         let [music, videos, photos] = facts.used;
         let known = music + folder + videos + photos;
-        let room = [("Music", music + folder, self.look.accent), ("Videos", videos, rgb(236, 130, 190)), ("Photos", photos, rgb(240, 190, 90)), ("Other", all.saturating_sub(free + known), rgb(110, 122, 160))];
+        let room = [(t("Music"), music + folder, self.look.accent), (t("Videos"), videos, rgb(236, 130, 190)), (t("Photos"), photos, rgb(240, 190, 90)), (t("Other"), all.saturating_sub(free + known), rgb(110, 122, 160))];
 
         let said = |s: &Option<String>| s.clone().filter(|s| !s.is_empty());
         let songs = count(ipod.songs.len(), "song") + &if ipod.videos > 0 { format!(", {}", count(ipod.videos, "video")) } else { String::new() };
         let skipped: usize = facts.skipped.iter().map(|s| s.1).sum();
         let plays = || match ipod.songs.len() - skipped {
-            n if skipped == 0 => format!("All {n}"),
-            n => format!("{n} of {}, not {}", ipod.songs.len(), facts.skipped.iter().map(|(kind, n)| format!("{n} {kind}")).collect::<Vec<_>>().join(", ")),
+            n if skipped == 0 => say!("All {}", n),
+            n => say!("{} of {}, not {}", n, ipod.songs.len(), facts.skipped.iter().map(|(kind, n)| format!("{n} {kind}")).collect::<Vec<_>>().join(", ")),
         };
         let is_encore = ipod.system.as_ref().is_some_and(|s| s.starts_with("Encore"));
         let lines = [
-            ("Model", Some(ipod.model.clone())),
-            ("Number", said(&facts.number)),
-            ("System", Some(ipod.system.clone().unwrap_or("Apple's own".into()))),
-            ("In its list", Some(songs)),
-            ("Encore plays", (is_encore && !ipod.songs.is_empty()).then(plays)),
-            ("In its folder", (!ipod.files.is_empty()).then(|| count(ipod.files.len(), "song"))),
-            ("Signature", Some(facts.signature.into())),
-            ("Serial number", said(&facts.serial)),
+            (t("Model"), Some(ipod.model.clone())),
+            (t("Number"), said(&facts.number)),
+            (t("System"), Some(ipod.system.clone().unwrap_or(t("Apple's own").into()))),
+            (t("In its list"), Some(songs)),
+            (t("Encore plays"), (is_encore && !ipod.songs.is_empty()).then(plays)),
+            (t("In its folder"), (!ipod.files.is_empty()).then(|| count(ipod.files.len(), "song"))),
+            (t("Signature"), Some(facts.signature.into())),
+            (t("Serial number"), said(&facts.serial)),
             ("FireWire GUID", said(&facts.guid)),
         ];
         let lines = lines.into_iter().filter_map(|(name, value)| Some((name, value?))).collect();
@@ -80,20 +81,20 @@ impl Ui {
         let refuses = ipod.refuses.is_some();
         let broken = ipod.trouble.is_some() || ipod.damaged > 0;
         let kept = match facts.kept.iter().flatten().next() {
-            None => "Before each change the list is kept as it was. There is no such copy yet.".to_string(),
-            Some(_) => format!("Before each change the list is kept as it was. The last copy: {}.", when(facts.kept[0].or(facts.kept[1]).unwrap_or(0))),
+            None => t("Before each change the list is kept as it was. There is no such copy yet.").to_string(),
+            Some(_) => say!("Before each change the list is kept as it was. The last copy: {}.", when(facts.kept[0].or(facts.kept[1]).unwrap_or(0)).to_lowercase_first()),
         };
         let mut rows = vec![];
         if let Some(why) = ipod.trouble.as_ref().or(ipod.refuses.as_ref()) {
-            rows.push(Row { name: "Its songs can't be changed here", note: why.clone(), warns: true, does: None, off: false });
+            rows.push(Row { name: t("Its songs can't be changed here"), note: why.clone(), warns: true, does: None, off: false });
         }
         rows.extend([
-            row("Library Doctor", "Looks for songs without a file, songs that are there twice, and files that belong to no song.", (Does::Check, "Check…"), broken),
-            row("Tidy tags", "Finds spaces too many, and artists or albums that are written in several ways.", (Does::Tidy, "Look…"), refuses || broken),
-            row("Notes", "Short texts that the iPod shows under Extras, Notes.", (Does::Notes, "Notes…"), false),
-            row("Its song list", &kept, (Does::GoBack, "Go back…"), !facts.writable || facts.kept == [None, None]),
-            row("Files", "What is on the iPod, in Windows' Explorer.", (Does::Show, "Show"), false),
-            row("Report", "A text file that says what this iPod is and why it can be written to or not. It names the serial number.", (Does::Report, "Save…"), false),
+            row(t("Library Doctor"), t("Looks for songs without a file, songs that are there twice, and files that belong to no song."), (Does::Check, t("Check…")), broken),
+            row(t("Tidy tags"), t("Finds spaces too many, and artists or albums that are written in several ways."), (Does::Tidy, t("Look…")), refuses || broken),
+            row(t("Notes"), t("Short texts that the iPod shows under Extras, Notes."), (Does::Notes, t("Notes…")), false),
+            row(t("Its song list"), &kept, (Does::GoBack, t("Go back…")), !facts.writable || facts.kept == [None, None]),
+            row(t("Files"), t("What is on the iPod, in Windows' Explorer."), (Does::Show, t("Show")), false),
+            row(t("Report"), t("A text file that says what this iPod is and why it can be written to or not. It names the serial number."), (Does::Report, t("Save…")), false),
         ]);
         Device { room: room.into(), free, all, facts: lines, rows }
     }
@@ -148,7 +149,7 @@ impl Ui {
         match spot {
             Spot::Card(i) => {
                 c.round(r, 10.0 * s, self.look.panel);
-                c.text(self.font(12.0, Weight::Regular), ["STORAGE", "THIS IPOD", "CARE"][i], Rect::new(r.x + 16.0 * s, r.y + 10.0 * s, r.w - 32.0 * s, 24.0 * s), self.look.faint, Align::Left);
+                c.text(self.font(12.0, Weight::Regular), [t("STORAGE"), t("THIS IPOD"), t("CARE")][i], Rect::new(r.x + 16.0 * s, r.y + 10.0 * s, r.w - 32.0 * s, 24.0 * s), self.look.faint, Align::Left);
                 if i == 0 {
                     self.paint_ring(c, page, r);
                 }
@@ -203,9 +204,9 @@ impl Ui {
         let middle = |y: f32, h: f32| Rect::new(x - r + thick, y, 2.0 * (r - thick), h);
         if page.all > 0 {
             c.text(self.font(17.0, Weight::Semibold), &small(page.free), middle(y - 21.0 * s, 24.0 * s), self.look.text, Align::Centre);
-            c.text(self.font(12.0, Weight::Regular), "free", middle(y + 2.0 * s, 17.0 * s), self.look.subtle, Align::Centre);
+            c.text(self.font(12.0, Weight::Regular), t("free\u{4}ring"), middle(y + 2.0 * s, 17.0 * s), self.look.subtle, Align::Centre);
         }
-        let lines: Vec<_> = page.room.iter().filter(|p| p.1 > 0).map(|p| (p.0, p.1, p.2)).chain([("Free", page.free, free), ("In all", page.all, self.look.panel)]).collect();
+        let lines: Vec<_> = page.room.iter().filter(|p| p.1 > 0).map(|p| (p.0, p.1, p.2)).chain([(t("Free"), page.free, free), (t("In all"), page.all, self.look.panel)]).collect();
         let high = 23.0 * s;
         let left = x + r + 26.0 * s;
         let wide = text.min(card.right() - 16.0 * s - left);
@@ -220,5 +221,5 @@ impl Ui {
 
 /// "Today, 14:03".
 pub(super) fn when(unix: i64) -> String {
-    format!("{}, {}", days::said(days::day(unix), days::day(days::now())), days::clock(unix))
+    say!("{}, {}", days::said(days::day(unix), days::day(days::now())), days::clock(unix))
 }

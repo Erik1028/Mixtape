@@ -1,6 +1,8 @@
 //! Changes to playlists, and to what an iPod says of its songs. The songs' files stay as they are. Here they are made
 //! on an iPod, see [`crate::lists`] for this computer.
 
+use crate::words::{count, say, t};
+use mixtape_core::words::fill;
 use crate::copy;
 use crate::days;
 use crate::doctor::{self, Cure};
@@ -87,21 +89,21 @@ impl Drop for Changing {
 
 fn apply(root: &Path, change: &Change, smarts: &[Smart], data: &Path) -> Result<String, String> {
     // One of them says where a good list is: it must be heard.
-    let there = |why: Error| if root.join("iPod_Control").is_dir() || matches!(why, Error::NotRestored(_)) { why.to_string() } else { "The iPod was disconnected".into() };
+    let there = |why: Error| if root.join("iPod_Control").is_dir() || matches!(why, Error::NotRestored(_)) { why.to_string() } else { t("The iPod was disconnected").into() };
     if let Change::Restore { first, age } = change {
         // The one that is there may be damaged: that is no reason not to go back.
         if !ipod::may_write(root) {
-            return Err("This is a test: a real iPod is only read".into());
+            return Err(t("This is a test: a real iPod is only read").into());
         }
         let copy = &put::copies(root)[*first as usize];
-        let now = ipod::age(copy).ok_or("That copy of the song list isn't there any more")?;
+        let now = ipod::age(copy).ok_or(t("That copy of the song list isn't there any more"))?;
         // FAT32 counts in steps of two seconds.
         if now.abs_diff(*age) > 2 {
-            return Err("The iPod's list was changed meanwhile. Look once more which one is to come back".into());
+            return Err(t("The iPod's list was changed meanwhile. Look once more which one is to come back").into());
         }
-        let device = Device::find(root, ipod::space(root).map_or(0, |s| s.1)).ok_or("The iPod isn't there")?;
+        let device = Device::find(root, ipod::space(root).map_or(0, |s| s.1)).ok_or(t("The iPod isn't there"))?;
         let songs = put::go_back(device, copy).map_err(there)?;
-        return Ok(format!("The earlier song list is back, with {}", count(songs)));
+        return Ok(say!("The earlier song list is back, with {}", count(songs, "song")));
     }
     let mut writer = copy::open(root)?;
     let library = writer.library().map_err(there)?;
@@ -110,7 +112,7 @@ fn apply(root: &Path, change: &Change, smarts: &[Smart], data: &Path) -> Result<
         let find = finder(&library);
         let (songs, ids): (Vec<&Arc<Track>>, HashSet<u32>) = songs.iter().filter_map(|s| Some((s, find(s)?))).unzip();
         if ids.is_empty() {
-            return Err("They aren't in the iPod's list any more".into());
+            return Err(t("They aren't in the iPod's list any more").into());
         }
         let mut left = Left::clean(data, &writer);
         left.add(writer.remove(&ids).map_err(there)?);
@@ -123,14 +125,14 @@ fn apply(root: &Path, change: &Change, smarts: &[Smart], data: &Path) -> Result<
         }
         let left = saved.map_err(there)?.left;
         let done = match &songs[..] {
-            [one] => format!("“{}” was deleted from the iPod", one.title),
-            all => format!("{} were deleted from the iPod", count(all.len())),
+            [one] => say!("“{}” was deleted from the iPod", one.title),
+            all => say!("{} were deleted from the iPod", count(all.len(), "song")),
         };
         return Ok(match left {
             0 => done,
-            _ if !is_there => format!("{done}, but it was disconnected before all of the files were. The rest goes the next time"),
-            1 => format!("{done}, but one file is still there. It goes the next time"),
-            n => format!("{done}, but {n} files are still there. They go the next time"),
+            _ if !is_there => say!("{}, but it was disconnected before all of the files were. The rest goes the next time", done),
+            1 => say!("{}, but one file is still there. It goes the next time", done),
+            n => say!("{}, but {} files are still there. They go the next time", done, n),
         });
     }
     if let Change::Smart(smart) | Change::Refresh(smart) = change {
@@ -143,10 +145,10 @@ fn apply(root: &Path, change: &Change, smarts: &[Smart], data: &Path) -> Result<
             Some(_) => {}
         }
         let done = match (smart::put(&mut writer, smart, days::now()), is_there) {
-            (Put::Gone, _) => return Err(format!("“{}” can't be a smart playlist", smart.name)),
+            (Put::Gone, _) => return Err(say!("“{}” can't be a smart playlist", smart.name)),
             (Put::New(n) | Put::Same(n), None) => made(&smart.name, n),
-            (Put::Same(n), _) if !is_new => format!("“{}” is up to date, with {}", smart.name, count(n)),
-            (Put::New(n) | Put::Same(n), _) => format!("“{}” has {} now", smart.name, count(n)),
+            (Put::Same(n), _) if !is_new => say!("“{}” is up to date, with {}", smart.name, count(n, "song")),
+            (Put::New(n) | Put::Same(n), _) => say!("“{}” has {} now", smart.name, count(n, "song")),
         };
         smart::refresh(&mut writer, smarts, days::now());
         writer.save().map_err(there)?;
@@ -159,15 +161,15 @@ fn apply(root: &Path, change: &Change, smarts: &[Smart], data: &Path) -> Result<
         let edits = tidy::edits(&library.tracks, fixes);
         for (id, new) in &edits {
             if !writer.database().edit_track(*id, &tidy::edit(new)) {
-                return Err("Its song list doesn't let these songs be changed".into());
+                return Err(t("Its song list doesn't let these songs be changed").into());
             }
         }
         if edits.is_empty() {
-            return Err("There was nothing left to tidy".into());
+            return Err(t("There was nothing left to tidy").into());
         }
         smart::refresh(&mut writer, smarts, days::now());
         writer.save().map_err(there)?;
-        return Ok(if edits.len() == 1 { "1 song was tidied".into() } else { format!("{} were tidied", count(edits.len())) });
+        return Ok(if edits.len() == 1 { t("1 song was tidied").into() } else { say!("{} were tidied", count(edits.len(), "song")) });
     }
     let db = writer.database();
     let list = |(pid, name): &ListName| library.playlists.iter().find(|p| p.pid == *pid && *pid != 0 && !p.is_master).ok_or_else(|| gone(name));
@@ -240,17 +242,17 @@ fn apply(root: &Path, change: &Change, smarts: &[Smart], data: &Path) -> Result<
             };
             for (id, song) in ids(&library, songs)?.into_iter().zip(songs) {
                 if !db.edit_track(id, &new) {
-                    return Err(format!("“{}” can't be changed", song.title));
+                    return Err(say!("“{}” can't be changed", song.title));
                 }
             }
             match &songs[..] {
                 [one] if *edit == (Edit { stars: edit.stars, ..Edit::default() }) => match edit.stars.unwrap_or(0) {
-                    0 => format!("“{}” has no stars now", one.title),
-                    1 => format!("“{}” has one star now", one.title),
-                    n => format!("“{}” has {n} stars now", one.title),
+                    0 => say!("“{}” has no stars now", one.title),
+                    1 => say!("“{}” has one star now", one.title),
+                    n => say!("“{}” has {} stars now", one.title, n),
                 },
-                [one] => format!("“{}” was changed", edit.title.as_ref().unwrap_or(&one.title)),
-                all => format!("{} were changed", count(all.len())),
+                [one] => say!("“{}” was changed", edit.title.as_ref().unwrap_or(&one.title)),
+                all => say!("{} were changed", count(all.len(), "song")),
             }
         }
         Change::DeleteSongs(_) | Change::Smart(_) | Change::Refresh(_) | Change::Cure(_) | Change::Tidy(_) | Change::Restore { .. } => unreachable!("done above"),
@@ -275,14 +277,14 @@ impl Change {
 fn cure(mut writer: Writer, wish: &Cure, smarts: &[Smart], data: &Path) -> Result<String, Error> {
     let refused = |why: String| Error::Refused(why);
     if doctor::is_in_use(&writer.device().root) {
-        return Err(refused("Another program is working with this iPod. Close it first".into()));
+        return Err(refused(t("Another program is working with this iPod. Close it first").into()));
     }
     let mut left = Left::clean(data, &writer);
     let library = writer.library()?;
     let now = doctor::still(wish, &doctor::examine(writer.device(), &library, false).map_err(refused)?);
     let extra: Vec<_> = now.copies.iter().flat_map(|c| &c.1).collect();
     if now == Cure::default() {
-        return Err(refused("There was nothing left to put right".into()));
+        return Err(refused(t("There was nothing left to put right").into()));
     }
     // Nothing names these: they go at once, and make room.
     let strays: Vec<_> = now.strays.iter().map(|s| (s.location.clone(), s.size.min(u32::MAX as u64) as u32)).collect();
@@ -297,36 +299,36 @@ fn cure(mut writer: Writer, wish: &Cure, smarts: &[Smart], data: &Path) -> Resul
         left.settle();
     }
     let still = saved?.left + stuck;
-    let several = |n: usize, one: &str, all: &str| (n > 0).then(|| if n == 1 { format!("1 {one}") } else { format!("{n} {all}") });
+    let several = |n: usize, one: &'static str, all: &'static str| (n > 0).then(|| fill(t(if n == 1 { one } else { all }), &[&n]));
     let done = [
-        several(now.missing.len(), "song without a file", "songs without a file"),
-        several(extra.len(), "copy", "copies"),
-        several(now.strays.len() - stuck, "stray file", "stray files"),
+        several(now.missing.len(), "1 song without a file", "{} songs without a file"),
+        several(extra.len(), "1 copy", "{} copies"),
+        several(now.strays.len() - stuck, "1 stray file", "{} stray files"),
     ];
     let done: Vec<String> = done.into_iter().flatten().collect();
     let done = match &done[..] {
-        [] => "Nothing could be deleted".to_string(),
-        [one] => format!("Gone from the iPod: {one}"),
-        [all @ .., last] => format!("Gone from the iPod: {} and {last}", all.join(", ")),
+        [] => t("Nothing could be deleted").to_string(),
+        [one] => say!("Gone from the iPod: {}", one),
+        [all @ .., last] => say!("Gone from the iPod: {} and {}", all.join(", "), last),
     };
     Ok(match still {
         0 => done,
-        1 => format!("{done}. One file couldn't be deleted"),
-        n => format!("{done}. {n} files couldn't be deleted"),
+        1 => say!("{}. One file couldn't be deleted", done),
+        n => say!("{}. {} files couldn't be deleted", done, n),
     })
 }
 
 pub fn gone(list: &str) -> String {
-    format!("The playlist “{list}” isn't there any more")
+    say!("The playlist “{}” isn't there any more", list)
 }
 
 pub fn not_in(songs: &[(Arc<Track>, usize)], list: &str) -> String {
-    if let [(one, _)] = songs { format!("“{}” isn't in “{list}” any more", one.title) } else { format!("They aren't in “{list}” any more") }
+    if let [(one, _)] = songs { say!("“{}” isn't in “{}” any more", one.title, list) } else { say!("They aren't in “{}” any more", list) }
 }
 
 /// Why they can't be put elsewhere.
 pub fn not_there<T: PartialEq>(all: &[T], songs: &[(Arc<Track>, usize)], list: &str, name: impl Fn(&Track) -> Option<T>) -> String {
-    if places(all, songs, name).is_empty() { not_in(songs, list) } else { format!("“{list}” has changed meanwhile") }
+    if places(all, songs, name).is_empty() { not_in(songs, list) } else { say!("“{}” has changed meanwhile", list) }
 }
 
 /// Where these songs are in a list, in its order; those that aren't there any more are left out.
@@ -357,44 +359,44 @@ pub fn ordered<T: PartialEq + Clone>(all: &[T], songs: &[(Arc<Track>, usize)], b
 }
 
 pub fn made(list: &str, songs: usize) -> String {
-    format!("“{list}” was made{}", if songs == 0 { String::new() } else { format!(", with {}", count(songs)) })
+    if songs == 0 { say!("“{}” was made", list) } else { say!("“{}” was made, with {}", list, count(songs, "song")) }
 }
 
 /// `new` of them weren't in it yet.
 pub fn added(songs: &[Arc<Track>], new: usize, list: &str) -> String {
     match (songs, new) {
-        ([one], 0) => format!("“{}” is in “{list}” already", one.title),
-        (_, 0) => format!("They are all in “{list}” already"),
-        ([one], _) => format!("“{}” was added to “{list}”", one.title),
-        (_, 1) => format!("1 song was added to “{list}”"),
-        (_, n) => format!("{n} songs were added to “{list}”"),
+        ([one], 0) => say!("“{}” is in “{}” already", one.title, list),
+        (_, 0) => say!("They are all in “{}” already", list),
+        ([one], _) => say!("“{}” was added to “{}”", one.title, list),
+        (_, 1) => say!("1 song was added to “{}”", list),
+        (_, n) => say!("{} songs were added to “{}”", n, list),
     }
 }
 
 pub fn removed(songs: &[(Arc<Track>, usize)], n: usize, list: &str) -> String {
-    if let [(one, _)] = songs { format!("“{}” was taken out of “{list}”", one.title) } else { format!("{} {} taken out of “{list}”", count(n), if n == 1 { "was" } else { "were" }) }
+    match songs {
+        [(one, _)] => say!("“{}” was taken out of “{}”", one.title, list),
+        _ if n == 1 => say!("1 song was taken out of “{}”", list),
+        _ => say!("{} songs were taken out of “{}”", n, list),
+    }
 }
 
 pub fn reordered(list: &str) -> String {
-    format!("“{list}” is in its new order")
+    say!("“{}” is in its new order", list)
 }
 
 pub fn renamed(from: &str, to: &str) -> String {
-    format!("“{from}” is “{to}” now")
+    say!("“{}” is “{}” now", from, to)
 }
 
 pub fn deleted(list: &str) -> String {
-    format!("The playlist “{list}” was deleted, its songs are still there")
-}
-
-fn count(n: usize) -> String {
-    if n == 1 { "1 song".into() } else { format!("{n} songs") }
+    say!("The playlist “{}” was deleted, its songs are still there", list)
 }
 
 /// The songs' numbers in the list as it is now: another program may have written it since it was read.
 fn ids(library: &Library, songs: &[Arc<Track>]) -> Result<Vec<u32>, String> {
     let find = finder(library);
-    songs.iter().map(|s| find(s).ok_or_else(|| format!("“{}” isn't in the iPod's list any more", s.title))).collect()
+    songs.iter().map(|s| find(s).ok_or_else(|| say!("“{}” isn't in the iPod's list any more", s.title))).collect()
 }
 
 /// What says the number of a song in this list.

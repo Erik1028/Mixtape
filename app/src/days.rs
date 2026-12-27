@@ -1,6 +1,8 @@
 //! Days as people here count them: in this computer's own time.
 #![allow(unsafe_code)]
 
+use crate::words::{is_hungarian, t};
+
 /// Seconds since 1970, everywhere the same.
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
@@ -55,13 +57,16 @@ pub fn day(unix: i64) -> i64 {
 }
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS_HU: [&str; 12] = ["jan.", "febr.", "márc.", "ápr.", "máj.", "jún.", "júl.", "aug.", "szept.", "okt.", "nov.", "dec."];
 
 /// "Today", "Yesterday", "Dec 24", or with its year if that is another one.
 pub fn said(day: i64, today: i64) -> String {
     let ((year, month, of_month), this) = (date(day), date(today).0);
     match today - day {
-        0 => "Today".into(),
-        1 => "Yesterday".into(),
+        0 => t("Today").into(),
+        1 => t("Yesterday").into(),
+        _ if is_hungarian() && year == this => format!("{} {of_month}.", MONTHS_HU[month as usize - 1]),
+        _ if is_hungarian() => format!("{year}. {} {of_month}.", MONTHS_HU[month as usize - 1]),
         _ if year == this => format!("{} {of_month}", MONTHS[month as usize - 1]),
         _ => format!("{} {of_month}, {year}", MONTHS[month as usize - 1]),
     }

@@ -12,6 +12,7 @@ use crate::queue::Repeat;
 use crate::settings::{OnDiscord, Sound};
 use crate::smart::Smart;
 use crate::text::{Font, Weight};
+use crate::words::{count, dec, either, say, t};
 use image::RgbaImage;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -186,6 +187,8 @@ pub enum Act {
     Online,
     /// The same for covers, or what Discord is told.
     Internet,
+    /// "hu" or "en".
+    Language(&'static str),
     /// The small window instead of the big one, or the other way.
     Mini,
     /// Rows are high or low now.
@@ -283,6 +286,8 @@ pub enum Hit {
     OnDiscord,
     DiscordId,
     DiscordCover,
+    /// 0 is English, 1 Hungarian.
+    Language(u8),
     Converter,
     Data,
     /// Cover Flow: its button on the strip, that of a page, and what is on it.
@@ -616,22 +621,15 @@ pub fn clock(seconds: f64) -> String {
     if s < 3600 { format!("{}:{:02}", s / 60, s % 60) } else { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) }
 }
 
-fn count(n: usize, one: &str) -> String {
-    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
-}
-
 fn groups(tracks: &[Arc<Track>], albums: bool) -> Vec<Group> {
     let mut all: BTreeMap<String, (Group, Vec<&str>)> = BTreeMap::new();
+    let no_name = t(if albums { NO_ALBUM } else { NO_ARTIST });
     for t in tracks {
         let (name, second, key) = if albums { (&t.album, &t.album_artist, album_key(t)) } else { (&t.album_artist, &t.album, fold(&t.album_artist)) };
         // Those that name none are together, whoever sings them.
         let key = if name.is_empty() { String::new() } else { key };
         let new = || {
-            let (name, second) = match (name.is_empty(), albums) {
-                (false, _) => (name.clone(), second.clone()),
-                (_, true) => (NO_ALBUM.into(), String::new()),
-                _ => (NO_ARTIST.into(), String::new()),
-            };
+            let (name, second) = if name.is_empty() { (no_name.into(), String::new()) } else { (name.clone(), second.clone()) };
             Group { key: key.clone(), name, second, songs: 0, seconds: 0.0, year: 0, added: 0, art: Some(t.clone()) }
         };
         let (g, seen) = all.entry(key.clone()).or_insert_with(|| (new(), vec![]));
@@ -656,7 +654,7 @@ fn groups(tracks: &[Arc<Track>], albums: bool) -> Vec<Group> {
 /// 1 GB is 1000 MB, as on the iPod's box.
 fn bytes(n: u64) -> String {
     let gb = n as f64 / 1e9;
-    if gb >= 99.95 { format!("{gb:.0} GB") } else if gb >= 1.0 { format!("{gb:.1} GB") } else { format!("{:.0} MB", gb * 1000.0) }
+    if gb >= 99.95 { dec(gb, 0) + " GB" } else if gb >= 1.0 { dec(gb, 1) + " GB" } else { dec(gb * 1000.0, 0) + " MB" }
 }
 
 impl Ui {
@@ -805,13 +803,13 @@ impl Ui {
     fn tab_text(&self, view: &View) -> (&'static str, f32, Option<usize>, f32) {
         let (counts, ipod) = (self.shelf().counts, self.ipod());
         let (name, wide, n) = match view {
-            View::Songs => ("Songs", 35.0, Some(counts[0])),
-            View::Albums => ("Albums", 42.0, Some(counts[1])),
-            View::Artists => ("Artists", 39.0, Some(counts[2])),
-            View::Playlists => ("Playlists", 49.0, Some(ipod.map_or(0, |i| i.playlists.len()))),
-            View::Heard => ("Listening", 53.0, None),
+            View::Songs => (t("Songs"), 35.0, Some(counts[0])),
+            View::Albums => (t("Albums"), either(42.0, 53.0), Some(counts[1])),
+            View::Artists => (t("Artists"), either(39.0, 47.0), Some(counts[2])),
+            View::Playlists => (t("Playlists\u{4}tab"), either(49.0, 35.0), Some(ipod.map_or(0, |i| i.playlists.len()))),
+            View::Heard => (t("Listening"), either(53.0, 55.0), None),
             View::Device => ("iPod", 27.0, None),
-            _ => ("Folder", 39.0, Some(ipod.map_or(0, |i| i.files.len()))),
+            _ => (t("Folder\u{4}tab"), either(39.0, 43.0), Some(ipod.map_or(0, |i| i.files.len()))),
         };
         (name, wide, n, n.map_or(0.0, |n| 6.0 + 7.4 * n.to_string().len() as f32))
     }
@@ -921,6 +919,13 @@ impl Ui {
         songs
     }
 
+    /// In another language now: what keeps texts is made again.
+    pub fn respoken(&mut self) {
+        (self.menu, self.flyout) = (None, None);
+        self.refill(true);
+        self.recolor_flow();
+    }
+
     /// Build the list again; `stay` where it is, with the same row selected.
     fn refill(&mut self, stay: bool) {
         let held = self.held_names().filter(|_| stay);
@@ -945,7 +950,7 @@ impl Ui {
                 let place = self.place();
                 let lost = |l: &List| match self.smart(&place, l.pid) {
                     Some(smart) => smart.said(),
-                    None if l.lost > 0 => format!("{} not found", l.lost),
+                    None if l.lost > 0 => say!("{} not found", l.lost),
                     None => String::new(),
                 };
                 let group = |l: &List| Group { key: l.key(), name: l.name.clone(), second: lost(l), year: 0, added: 0, songs: l.songs.len(), seconds: l.songs.iter().map(|t| t.seconds).sum(), art: l.songs.iter().find(|t| !t.gone).cloned() };
@@ -1130,7 +1135,7 @@ impl Ui {
         let lead = s(if self.tall { 58.0 } else { 34.0 });
         // Files in an iPod's folder are in no list that could say this of them.
         let more = matches!(self.rows, Rows::Songs(_)) && self.view != View::Files;
-        let (stars, plays) = (if more && captions.w >= s(600.0) { s(96.0) } else { 0.0 }, if more && captions.w >= s(690.0) { s(60.0) } else { 0.0 });
+        let (stars, plays) = (if more && captions.w >= s(600.0) { s(96.0) } else { 0.0 }, if more && captions.w >= s(690.0) { s(either(60.0, 82.0)) } else { 0.0 });
         let room = captions.w - lead - s(16.0) - s(64.0) - stars - plays;
         let mut x = captions.x + lead;
         let [title, artist, album, stars, plays, time] = [(room * 0.38).floor(), (room * 0.27).floor(), (room * 0.35).floor(), stars, plays, s(64.0)].map(|w| {
@@ -1479,7 +1484,7 @@ impl Ui {
             }
             Hit::Settings => self.open_prefs(),
             Hit::Mini => acts.push(Act::Mini),
-            Hit::Prefs | Hit::PrefsPage(_) | Hit::Ground(_) | Hit::Accent(_) | Hit::Hues | Hit::PrefsClose | Hit::Covers | Hit::Converter | Hit::Data | Hit::FindCovers | Hit::OnDiscord | Hit::DiscordId | Hit::DiscordCover => {}
+            Hit::Prefs | Hit::PrefsPage(_) | Hit::Ground(_) | Hit::Accent(_) | Hit::Hues | Hit::PrefsClose | Hit::Covers | Hit::Converter | Hit::Data | Hit::FindCovers | Hit::OnDiscord | Hit::DiscordId | Hit::DiscordCover | Hit::Language(_) => {}
             Hit::Panel => {}
             Hit::Stage | Hit::StageClose | Hit::StageMore | Hit::Word(_) | Hit::Shift(_) | Hit::WordsOn => self.click_stage(hit, acts),
             Hit::QueueTab(_) | Hit::QueueClear | Hit::QueueDrop(_) | Hit::Waits(_) | Hit::Comes(_) | Hit::Heard(_) => self.click_queue(hit, double, p, acts),
@@ -1650,12 +1655,12 @@ impl Ui {
     /// Nothing else can be done with this iPod now: songs are copied to it or from it.
     fn is_copied(&self, root: &Path) -> Option<String> {
         let copying = self.copying.as_ref().filter(|c| c.root == root)?;
-        Some(format!("Songs are still being copied {} it", if copying.to.is_some() { "to" } else { "from" }))
+        Some(t(if copying.to.is_some() { "Songs are still being copied to it" } else { "Songs are still being copied from it" }).into())
     }
 
     /// Nor can it be taken away, or get another list, while its own is being written.
     fn is_written(&self, root: &Path) -> Option<String> {
-        self.is_copied(root).or_else(|| self.changing.iter().any(|c| c == root).then(|| "Its list is still being written".into()))
+        self.is_copied(root).or_else(|| self.changing.iter().any(|c| c == root).then(|| t("Its list is still being written").into()))
     }
 
     fn eject(&mut self, root: PathBuf, acts: &mut Vec<Act>) {
@@ -1865,7 +1870,7 @@ impl Ui {
     fn play(&mut self, i: usize, acts: &mut Vec<Act>) {
         let Rows::Songs(songs) = &self.rows else { return };
         match songs.get(i) {
-            Some(song) if song.gone => self.say(format!("“{}” is in the iPod's list, but its file is missing", song.title)),
+            Some(song) if song.gone => self.say(say!("“{}” is in the iPod's list, but its file is missing", song.title)),
             Some(_) => acts.push(Act::Play(self.there(), songs[..i].iter().filter(|t| !t.gone).count())),
             None => {}
         }
@@ -1995,16 +2000,16 @@ impl Ui {
         c.outline(r, 9.0 * s, self.look.border);
         let room = Rect::new(r.x + 14.0 * s, r.y + 6.0 * s, l.stop.x - r.x - 28.0 * s, 20.0 * s);
         let what = match () {
-            () if p.stopping => "Stopping…".to_string(),
-            () if let Some(to) = p.to.as_ref().filter(|_| p.done >= p.of) => format!("Writing the song list of “{to}”…"),
+            () if p.stopping => t("Stopping…").to_string(),
+            () if let Some(to) = p.to.as_ref().filter(|_| p.done >= p.of) => say!("Writing the song list of “{}”…", to),
             () => {
-                let to = p.to.as_ref().map_or("this computer".into(), |to| format!("“{to}”"));
-                format!("Copying to {to}, {} of {}{}{}", (p.done + 1).min(p.of), p.of, if p.title.is_empty() { "" } else { "  ·  " }, p.title)
+                let (n, title) = ((p.done + 1).min(p.of), if p.title.is_empty() { String::new() } else { format!("  ·  {}", p.title) });
+                p.to.as_ref().map_or_else(|| say!("Copying to this computer, {} of {}", n, p.of), |to| say!("Copying to “{}”, {} of {}", to, n, p.of)) + &title
             }
         };
         c.text(self.font(13.5, Weight::Regular), &what, room, self.look.text, Align::Left);
         self.slider(c, Rect::new(room.x, r.y + 27.0 * s, room.w, 10.0 * s), p.done as f32 / p.of.max(1) as f32, 0.0, self.look.accent);
-        self.button(c, l.stop, None, "Stop", Hit::StopCopying, false, p.stopping);
+        self.button(c, l.stop, None, t("Stop"), Hit::StopCopying, false, p.stopping);
     }
 
     fn paint_list(&self, c: &mut Canvas, l: &Places) {
@@ -2108,29 +2113,29 @@ impl Ui {
         let s = self.scale;
         if self.is_bare() {
             let (big, small) = if self.view == View::Heard {
-                ("Nothing was heard yet".to_string(), "A song counts once half of it was heard, or four minutes.".to_string())
+                (t("Nothing was heard yet").to_string(), t("A song counts once half of it was heard, or four minutes.").to_string())
             } else if self.view == View::Home && !self.here.tracks.is_empty() {
-                ("Nothing to show yet".into(), "New albums, and the songs that you hear most, will be here.".into())
+                (t("Nothing to show yet").into(), t("New albums, and the songs that you hear most, will be here.").into())
             } else if !self.query.is_empty() {
-                ("Nothing found".to_string(), "Try fewer letters.".to_string())
+                (t("Nothing found").to_string(), t("Try fewer letters.").to_string())
             } else if let Some(why) = self.ipod().and_then(|d| d.trouble.as_ref()) {
-                ("The iPod's list of songs can't be read".into(), why.clone())
+                (t("The iPod's list of songs can't be read").into(), why.clone())
             } else if self.ipod().is_some_and(|d| d.songs.is_empty() && !d.files.is_empty()) {
-                ("iTunes' list on this iPod is empty".into(), "The songs of its Music folder are under “Folder”.".into())
+                (t("iTunes' list on this iPod is empty").into(), t("The songs of its Music folder are under “Folder”.").into())
             } else if self.view == View::Playlists {
-                ("No playlists yet".into(), "“New list” makes one. Or right-click a song, an album or an artist, and choose “Add to playlist”.".into())
+                (t("No playlists yet").into(), t("“New list” makes one. Or right-click a song, an album or an artist, and choose “Add to playlist”.").into())
             } else if self.smart_here().is_some() {
-                ("No songs in it now".into(), "None goes by its rules. They can be changed with the button at the top.".into())
+                (t("No songs in it now").into(), t("None goes by its rules. They can be changed with the button at the top.").into())
             } else if matches!(self.view, View::Playlist(_)) {
-                ("No songs in it yet".into(), "Right-click a song, an album or an artist, and choose “Add to playlist”.".into())
+                (t("No songs in it yet").into(), t("Right-click a song, an album or an artist, and choose “Add to playlist”.").into())
             } else if self.on.is_some() {
-                (if self.is_inside() { "No songs here" } else { "No songs on this iPod" }.into(), String::new())
+                (if self.is_inside() { t("No songs here") } else { t("No songs on this iPod") }.into(), String::new())
             } else if self.scanning.is_some() {
-                ("Reading your music…".into(), String::new())
+                (t("Reading your music…").into(), String::new())
             } else if !self.folders.is_empty() {
-                ("No songs here".into(), "The music folder has none that can be played.".into())
+                (t("No songs here").into(), t("The music folder has none that can be played.").into())
             } else {
-                ("Where is your music?".into(), "Choose its folder with the button at the bottom left.".into())
+                (t("Where is your music?").into(), t("Choose its folder with the button at the bottom left.").into())
             };
             let middle = l.list.y + l.list.h * 0.4;
             c.text(self.font(18.0, Weight::Semibold), &big, Rect::new(l.list.x, middle, l.list.w, 26.0 * s), self.look.text, Align::Centre);
@@ -2147,14 +2152,14 @@ impl Ui {
         let device = self.ipod().filter(|_| !inside);
         let (icon, title) = match &self.view {
             _ if let Some(ipod) = device => (Icon::Ipod, ipod.name.clone()),
-            View::Home => (Icon::Home, "Home".to_string()),
-            View::Heard => (Icon::Bars, "Listening".into()),
+            View::Home => (Icon::Home, t("Home").to_string()),
+            View::Heard => (Icon::Bars, t("Listening").into()),
             View::Device => (Icon::Ipod, String::new()),
-            View::Songs | View::Files => (Icon::Note, "All songs".into()),
-            View::Playlists => (Icon::List, "Playlists".into()),
-            View::Albums => (Icon::Disc, "Albums".into()),
-            View::Artists => (Icon::Person, "Artists".into()),
-            View::Album(key) if key.is_empty() => (Icon::Disc, NO_ALBUM.into()),
+            View::Songs | View::Files => (Icon::Note, t("All songs").into()),
+            View::Playlists => (Icon::List, t("Playlists").into()),
+            View::Albums => (Icon::Disc, t("Albums").into()),
+            View::Artists => (Icon::Person, t("Artists").into()),
+            View::Album(key) if key.is_empty() => (Icon::Disc, t(NO_ALBUM).into()),
             View::Artist(key) if key.is_empty() => (Icon::Person, NO_ARTIST.into()),
             View::Album(key) => (Icon::Disc, first(&|t| album_key(t) == *key).album.clone()),
             View::Artist(key) => (Icon::Person, first(&|t| fold(&t.album_artist) == *key).album_artist.clone()),
@@ -2182,26 +2187,26 @@ impl Ui {
         };
         let long = match (seconds / 60.0).round() as u64 {
             0 => String::new(),
-            m if m < 60 => format!("  ·  {m} min"),
-            m => format!("  ·  {} hr", (m + 30) / 60),
+            m if m < 60 => format!("  ·  {}", say!("{} min", m)),
+            m => format!("  ·  {}", say!("{} hr", (m + 30) / 60)),
         };
-        let reading = self.scanning.filter(|_| self.on.is_none()).map(|(n, of)| if of == 0 { "  ·  reading…".into() } else { format!("  ·  reading, {n} of {of}") });
+        let reading = self.scanning.filter(|_| self.on.is_none()).map(|(n, of)| format!("  ·  {}", if of == 0 { t("reading…").into() } else { say!("reading, {} of {}", n, of) }));
         let second = if self.has_bar() {
             let songs = self.chosen_songs();
             let minutes = (songs.iter().map(|t| t.seconds).sum::<f64>() / 60.0).round().max(1.0) as u64;
-            let long = if minutes < 60 { format!("{minutes} min") } else { format!("{} hr {} min", minutes / 60, minutes % 60) };
-            format!("{} selected  ·  {long}  ·  {}", songs.len(), bytes(songs.iter().map(|t| t.size()).sum::<u64>().max(1_000_000)))
+            let long = if minutes < 60 { say!("{} min", minutes) } else { say!("{} hr {} min", minutes / 60, minutes % 60) };
+            say!("{} selected  ·  {}  ·  {}", songs.len(), long, bytes(songs.iter().map(|t| t.size()).sum::<u64>().max(1_000_000)))
         } else {
             device.map_or(n + &reading.unwrap_or(long) + &self.smart_here().map(|s| format!("  ·  {}", s.said())).unwrap_or_default(), |d| about(d))
         };
         c.text(self.font(13.0, Weight::Regular), &second, Rect::new(x, l.card.y + 33.0 * s + rise, room, 20.0 * s), self.look.subtle.alpha(k), Align::Left);
         if let Rows::Songs(songs) = &self.rows {
             let off = songs.iter().all(|t| t.gone);
-            self.button(c, l.play_all, Some(Icon::Play), "Play", Hit::PlayAll, !off, off);
-            self.button(c, l.shuffle_all, Some(Icon::Shuffle), "Shuffle", Hit::ShuffleAll, false, off);
+            self.button(c, l.play_all, Some(Icon::Play), t("Play"), Hit::PlayAll, !off, off);
+            self.button(c, l.shuffle_all, Some(Icon::Shuffle), t("Shuffle"), Hit::ShuffleAll, false, off);
         }
         if let Some(r) = l.new_list {
-            self.button(c, r, Some(Icon::Plus), "New list", Hit::NewList, false, false);
+            self.button(c, r, Some(Icon::Plus), t("New list"), Hit::NewList, false, false);
         }
         if let Some(r) = l.rules {
             self.icon_button(c, r, Icon::Sound, Hit::Rules, false);
@@ -2215,7 +2220,7 @@ impl Ui {
         if let Some(r) = l.to_here {
             let off = self.copying.is_some();
             if r.w > 50.0 * s {
-                self.button(c, r, Some(Icon::Down), "To PC", Hit::ToHere, false, off);
+                self.button(c, r, Some(Icon::Down), t("To PC"), Hit::ToHere, false, off);
             } else {
                 self.icon_button(c, r, Icon::Down, Hit::ToHere, off);
             }
@@ -2224,7 +2229,7 @@ impl Ui {
             Some((Hit::Eject, r)) => {
                 self.icon_button(c, r, Icon::Eject, Hit::Eject, self.copying.is_some() || !self.changing.is_empty());
             }
-            Some((hit, r)) => self.button(c, r, Some(Icon::Ipod), "To iPod", hit, false, self.copying.is_some()),
+            Some((hit, r)) => self.button(c, r, Some(Icon::Ipod), t("To iPod"), hit, false, self.copying.is_some()),
             None => {}
         }
         self.paint_tabs(c, l);
@@ -2234,10 +2239,10 @@ impl Ui {
         }
         c.fill(Rect::new(l.captions.x, l.captions.bottom() - 1.0, l.captions.w, 1.0), self.look.border);
         let captions = match (&self.rows, &self.view) {
-            (Rows::Songs(_), _) => ["SONG", "ARTIST", "ALBUM", "TIME", "STARS", "PLAYS"],
-            (_, View::Albums) => ["ALBUM", "ARTIST", "SONGS", "TIME", "", ""],
-            (_, View::Playlists) => ["PLAYLIST", "", "SONGS", "TIME", "", ""],
-            _ => ["ARTIST", "ALBUMS", "SONGS", "TIME", "", ""],
+            (Rows::Songs(_), _) => [t("SONG"), t("ARTIST"), t("ALBUM"), t("TIME"), t("STARS"), t("PLAYS")],
+            (_, View::Albums) => [t("ALBUM"), t("ARTIST"), t("SONGS"), t("TIME"), "", ""],
+            (_, View::Playlists) => [t("PLAYLIST"), "", t("SONGS"), t("TIME"), "", ""],
+            _ => [t("ARTIST"), t("ALBUMS"), t("SONGS"), t("TIME"), "", ""],
         };
         for (i, caption) in captions.iter().enumerate().filter(|(i, _)| l.columns[*i].w > 0.0) {
             let mut caption = caption.to_string();
@@ -2336,7 +2341,7 @@ impl Ui {
         let field = Rect::new(l.search.x + l.search.h, l.search.y, l.search.w - 2.0 * l.search.h + 6.0 * s, l.search.h);
         let font = self.font(14.0, Weight::Regular);
         if self.query.is_empty() && !self.typing {
-            c.text(font, "Search", field, self.look.faint, Align::Left);
+            c.text(font, t("Search"), field, self.look.faint, Align::Left);
         } else {
             // The end is what is being typed: cut the beginning.
             let mut shown = self.query.as_str();
@@ -2358,14 +2363,14 @@ impl Ui {
         // A little nearer where there is less room.
         let gap = l.nav[1].y - l.nav[0].bottom();
         let above = |r: &Rect| Rect::new(r.x + 8.0 * s, r.y - 20.0 * s - (gap - 26.0 * s) * 0.4, 120.0 * s, 20.0 * s);
-        c.text(self.font(12.0, Weight::Regular), "LIBRARY", above(&l.nav[1]), self.look.faint, Align::Left);
+        c.text(self.font(12.0, Weight::Regular), t("LIBRARY"), above(&l.nav[1]), self.look.faint, Align::Left);
         let chosen = self.chosen_nav();
         if let Some(r) = l.ipods.first() {
-            let caption = if self.ipods.len() == 1 { "IPOD" } else { "IPODS" };
+            let caption = if self.ipods.len() == 1 { t("IPOD") } else { t("IPODS") };
             c.text(self.font(12.0, Weight::Regular), caption, above(r), self.look.faint, Align::Left);
         }
         let [songs, albums, artists] = self.here.counts;
-        let nav = [(Icon::Home, "Home", None), (Icon::Note, "All songs", Some(songs)), (Icon::Disc, "Albums", Some(albums)), (Icon::Person, "Artists", Some(artists)), (Icon::List, "Playlists", Some(self.lists.len())), (Icon::Bars, "Listening", None)].into_iter().zip(l.nav).enumerate();
+        let nav = [(Icon::Home, t("Home"), None), (Icon::Note, t("All songs"), Some(songs)), (Icon::Disc, t("Albums"), Some(albums)), (Icon::Person, t("Artists"), Some(artists)), (Icon::List, t("Playlists"), Some(self.lists.len())), (Icon::Bars, t("Listening"), None)].into_iter().zip(l.nav).enumerate();
         let nav = nav.map(|(i, ((icon, name, n), r))| (Hit::Nav(i as u8), r, icon, name, n));
         let ipods = self.ipods.iter().zip(&l.ipods).enumerate();
         let ipods = ipods.map(|(i, ((d, _), r))| (Hit::Ipod(i as u8), *r, Icon::Ipod, d.name.as_str(), Some(if d.songs.is_empty() { d.files.len() } else { d.songs.len() })));
@@ -2402,8 +2407,8 @@ impl Ui {
                 }
             }
         }
-        self.button(c, l.rescan, None, "Rescan", Hit::Rescan, false, self.folders.is_empty());
-        self.button(c, l.folder, None, "Folder…", Hit::Folder, self.folders.is_empty(), false);
+        self.button(c, l.rescan, None, t("Rescan"), Hit::Rescan, false, self.folders.is_empty());
+        self.button(c, l.folder, None, t("Folder…"), Hit::Folder, self.folders.is_empty(), false);
     }
 
     fn make_pictures(&mut self) {
@@ -2441,19 +2446,19 @@ fn about(d: &Ipod) -> String {
     if d.name != d.model {
         parts.push(d.model.clone());
     }
-    parts.extend(d.space.map(|(free, all)| format!("{} free of {}", bytes(free), bytes(all))));
+    parts.extend(d.space.map(|(free, all)| say!("{} free of {}", bytes(free), bytes(all))));
     parts.extend(d.system.clone());
     if let Some(of) = d.reading {
-        parts.push(format!("reading its folder, {} of {of}", d.files.len()));
+        parts.push(say!("reading its folder, {} of {}", d.files.len(), of));
     }
     if d.damaged > 0 {
-        parts.push("part of its list is damaged".into());
+        parts.push(t("part of its list is damaged").into());
     }
     if d.gone > 0 {
-        parts.push(format!("{} missing", count(d.gone, "file")));
+        parts.push(say!("{} missing", count(d.gone, "file")));
     }
     if d.videos > 0 {
-        parts.push(format!("{} not shown", count(d.videos, "video")));
+        parts.push(say!("{} not shown", count(d.videos, "video")));
     }
     parts.join("  ·  ")
 }

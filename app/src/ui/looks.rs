@@ -70,7 +70,7 @@ impl Ui {
     pub(super) fn paint_looks(&self, c: &mut Canvas, body: Rect) {
         let (s, l) = (self.scale, self.looks(body));
         let (name, small) = (self.font(14.5, Weight::Semibold), self.font(13.0, Weight::Regular));
-        for (r, text) in l.titles.into_iter().zip(["Background", "Accent color"]) {
+        for (r, text) in l.titles.into_iter().zip([t("Background"), t("Accent color")]) {
             c.text(name, text, r, self.look.text, Align::Left);
         }
         for (i, (r, (name, _))) in l.grounds.into_iter().zip(BACKGROUNDS).enumerate() {
@@ -91,7 +91,7 @@ impl Ui {
             for (n, (long, color)) in [(0.5, there.accent), (0.8, there.border), (0.66, there.border), (0.74, there.border)].into_iter().enumerate() {
                 c.round(Rect::new(card.x + 5.0 * s, card.y + (6.0 + 8.0 * n as f32) * s, (card.w - 10.0 * s) * long, 3.0 * s), 1.5 * s, color);
             }
-            c.text(small, name, Rect::new(r.x - 4.0 * s, r.bottom() + 5.0 * s, r.w + 8.0 * s, 18.0 * s), mix(self.look.subtle, self.look.text, if is { 1.0 } else { warm }), Align::Centre);
+            c.text(small, t(name), Rect::new(r.x - 4.0 * s, r.bottom() + 5.0 * s, r.w + 8.0 * s, 18.0 * s), mix(self.look.subtle, self.look.text, if is { 1.0 } else { warm }), Align::Centre);
         }
         let chosen = ACCENTS.iter().position(|a| a.0.eq_ignore_ascii_case(&self.colors[1]));
         let dot = |c: &mut Canvas, x: f32, y: f32, color: Color, is: bool, warm: f32| {

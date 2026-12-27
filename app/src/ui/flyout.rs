@@ -169,10 +169,10 @@ impl Ui {
         let (big, small) = (self.font(16.0, Weight::Semibold), self.font(12.0, Weight::Regular));
         let left = l.presets[0].x;
         let row = Rect::new(left, l.presets[0].y, l.presets[5].right() - left, l.presets[0].h);
-        c.text(big, "Equalizer", Rect::new(left, l.eq.y - 4.0 * s, 200.0 * s, l.eq.h + 8.0 * s), self.look.text, Align::Left);
+        c.text(big, t("Equalizer"), Rect::new(left, l.eq.y - 4.0 * s, 200.0 * s, l.eq.h + 8.0 * s), self.look.text, Align::Left);
         self.switch(c, l.eq, Hit::EqOn);
         let chosen = PRESETS.iter().position(|(_, bands)| sound.eq && bands.iter().zip(&sound.bands).all(|(a, b)| (a - b).abs() < 0.3));
-        self.choice(c, &l.presets, &PRESETS.map(|p| p.0), chosen, Hit::Preset);
+        self.choice(c, &l.presets, &PRESETS.map(|p| t(p.0)), chosen, Hit::Preset);
         let middle = ((l.top + l.bottom) / 2.0).round();
         c.fill(Rect::new(left, middle, row.w, 1.0), self.look.edge);
         for (i, r) in l.bands.iter().enumerate() {
@@ -197,24 +197,24 @@ impl Ui {
         let (plain, small) = (self.font(14.0, Weight::Regular), self.font(12.5, Weight::Regular));
         let left = l.sleep[0].x;
         let beside = |r: Rect, w: f32| Rect::new(left, r.y - 4.0 * s, w * s, r.h + 8.0 * s);
-        c.text(self.font(16.0, Weight::Semibold), "Sound", Rect::new(left, l.fade.y - 38.0 * s, 200.0 * s, 26.0 * s), self.look.text, Align::Left);
-        c.text(plain, "Crossfade", beside(l.fade, 90.0), self.look.text, Align::Left);
+        c.text(self.font(16.0, Weight::Semibold), t("Sound"), Rect::new(left, l.fade.y - 38.0 * s, 200.0 * s, 26.0 * s), self.look.text, Align::Left);
+        c.text(plain, t("Crossfade"), beside(l.fade, 90.0), self.look.text, Align::Left);
         self.slider(c, l.seconds, (sound.fade_seconds - 1.0) / 11.0, 5.0 + self.warm(Hit::FadeSeconds), self.look.accent);
-        let seconds = Rect::new(l.seconds.right() + 12.0 * s, l.seconds.y, 36.0 * s, l.seconds.h);
-        c.text(self.font(13.0, Weight::Regular), &format!("{} s", sound.fade_seconds), seconds, self.look.subtle, Align::Left);
+        let seconds = Rect::new(l.seconds.right() + 12.0 * s, l.seconds.y, 42.0 * s, l.seconds.h);
+        c.text(self.font(13.0, Weight::Regular), &say!("{} s", sound.fade_seconds), seconds, self.look.subtle, Align::Left);
         self.switch(c, l.fade, Hit::FadeOn);
-        c.text(plain, "Play all songs equally loud", beside(l.even, 280.0), self.look.text, Align::Left);
+        c.text(plain, t("Play all songs equally loud"), beside(l.even, 280.0), self.look.text, Align::Left);
         self.switch(c, l.even, Hit::EvenOn);
-        c.text(plain, "The same in both ears (mono)", beside(l.mono, 280.0), self.look.text, Align::Left);
+        c.text(plain, t("The same in both ears (mono)"), beside(l.mono, 280.0), self.look.text, Align::Left);
         self.switch(c, l.mono, Hit::MonoOn);
         c.fill(Rect::new(left, l.mono.bottom() + 13.0 * s, l.mono.right() - left, 1.0), self.look.line);
         let title = Rect::new(left, l.sleep[0].y - 28.0 * s, 160.0 * s, 22.0 * s);
-        c.text(plain, "Sleep timer", title, self.look.text, Align::Left);
+        c.text(plain, t("Sleep timer"), title, self.look.text, Align::Left);
         let chosen = self.sleeps.map_or(0, |(minutes, _)| SLEEPS.iter().position(|m| *m == minutes).unwrap_or(0));
-        self.choice(c, &l.sleep, &["Off", "15 min", "30 min", "60 min", "90 min"], Some(chosen), Hit::Sleep);
+        self.choice(c, &l.sleep, &[t("Off"), t("15 min"), t("30 min"), t("60 min"), t("90 min")], Some(chosen), Hit::Sleep);
         if let Some((_, until)) = self.sleeps {
             let left = until.saturating_duration_since(self.motion.clock).as_secs();
-            let text = if left > 90 { format!("Pauses in {} minutes", left.div_ceil(60)) } else { format!("Pauses in {left} seconds") };
+            let text = if left > 90 { say!("Pauses in {} minutes", left.div_ceil(60)) } else { say!("Pauses in {} seconds", left) };
             c.text(small, &text, Rect::new(title.x, l.sleep[0].bottom() + 6.0 * s, 300.0 * s, 20.0 * s), self.look.subtle, Align::Left);
         }
     }

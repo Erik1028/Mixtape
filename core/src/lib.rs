@@ -19,6 +19,7 @@ pub mod sign;
 pub mod sysinfo;
 #[cfg(test)]
 mod tests;
+pub mod words;
 
 use std::fmt;
 

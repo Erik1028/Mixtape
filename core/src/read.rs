@@ -190,11 +190,11 @@ impl Library {
 /// The length of the database's own header, once it is certain that this is a database.
 pub(crate) fn database_header(r: &Reader) -> Result<u32> {
     if r.len() < 0x68 || !r.is(0, b"mhbd")? {
-        return Err(Error::Damaged("Not an iTunesDB: the file does not start with an 'mhbd' header.".into()));
+        return Err(Error::Damaged(crate::words::t("Not an iTunesDB: the file does not start with an 'mhbd' header.").into()));
     }
     let len = r.u32(4)?;
     if len < 16 || len > r.len() as u32 {
-        return Err(Error::Damaged(format!("iTunesDB mhbd header length 0x{len:X} is invalid for a {}-byte file.", r.len())));
+        return Err(Error::Damaged(crate::say!("iTunesDB mhbd header length 0x{} is invalid for a {}-byte file.", format!("{len:X}"), r.len())));
     }
     Ok(len)
 }

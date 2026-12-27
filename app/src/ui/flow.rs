@@ -213,7 +213,7 @@ impl Ui {
         }
         let items = self.flow_items(self.on, self.flow_mode);
         if items.is_empty() {
-            return self.say("There is no music here yet".into());
+            return self.say(t("There is no music here yet").into());
         }
         self.close_stage();
         self.typing = false;
@@ -435,7 +435,7 @@ impl Ui {
         let first = songs.get(i).is_some_and(|t| t.gone);
         let there: Vec<_> = songs.iter().filter(|t| !t.gone).cloned().collect();
         if there.is_empty() || self.flow_mode == 0 && first {
-            return self.say(format!("“{}” is in the iPod's list, but its file is missing", item.title));
+            return self.say(say!("“{}” is in the iPod's list, but its file is missing", item.title));
         }
         let before = songs[..i].iter().filter(|t| !t.gone).count();
         acts.push(Act::Play(there, before));
@@ -737,7 +737,7 @@ impl Ui {
             if is || warm > 0.0 {
                 c.round(r.inset(3.0 * s, 3.0 * s), r.h / 2.0 - 3.0 * s, if is { self.look.accent.alpha(0.92) } else { WHITE.alpha(0.14 * warm) });
             }
-            c.text(font, name, r, if is { self.look.on_accent } else { WHITE.alpha(0.8) }, Align::Centre);
+            c.text(font, t(name), r, if is { self.look.on_accent } else { WHITE.alpha(0.8) }, Align::Centre);
         }
         if self.flow_playing(flow).is_some() {
             let r = at.playing;
@@ -745,7 +745,7 @@ impl Ui {
             for (i, high) in [8.0, 13.0, 6.0].into_iter().enumerate() {
                 c.round(Rect::new(r.x + (15.0 + 4.5 * i as f32) * s, r.y + r.h / 2.0 + (6.0 - high) * s, 2.6 * s, high * s), s, self.look.bright);
             }
-            c.text(font, "Now playing", Rect::new(r.x + 36.0 * s, r.y, r.w - 42.0 * s, r.h), WHITE, Align::Left);
+            c.text(font, t("Now playing"), Rect::new(r.x + 36.0 * s, r.y, r.w - 42.0 * s, r.h), WHITE, Align::Left);
         }
         c.circle(at.close.x + at.close.w / 2.0, at.close.y + at.close.h / 2.0, at.close.w / 2.0, WHITE.alpha(0.13 + 0.12 * self.warm(Hit::FlowClose)));
         c.icon(Icon::Close, at.close, 13.0 * s, WHITE.alpha(0.9));

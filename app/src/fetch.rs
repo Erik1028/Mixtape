@@ -5,6 +5,7 @@
 
 use crate::copy::{Copying, Order, Outcome, Temp, Told};
 use crate::library::Track;
+use crate::words::{say, t};
 use lofty::config::{ParseOptions, WriteOptions};
 use lofty::file::{FileType, TaggedFileExt};
 use lofty::probe::Probe;
@@ -56,7 +57,7 @@ fn fetch(root: &Path, folder: &Path, songs: &[Arc<Track>], go_on: &dyn Fn() -> b
         match why {
             Why::Stopped => outcome.stopped = true,
             Why::All(why) => outcome.trouble = Some(why),
-            Why::Song(_) if !root.join("iPod_Control").is_dir() => outcome.trouble = Some("The iPod was disconnected".into()),
+            Why::Song(_) if !root.join("iPod_Control").is_dir() => outcome.trouble = Some(t("The iPod was disconnected").into()),
             Why::Song(why) => {
                 outcome.failed.push((song.title.clone(), why));
                 continue;
@@ -85,7 +86,7 @@ fn as_written(file: &Path, folder: &Path) -> PathBuf {
 
 /// Copy a file as it is.
 fn take(from: &Path, to: &Path, go_on: &dyn Fn() -> bool) -> Result<(), Why> {
-    let read_error = |e: std::io::Error| Why::Song(if e.kind() == ErrorKind::NotFound { "its file isn't there any more".into() } else { format!("its file can't be read: {e}") });
+    let read_error = |e: std::io::Error| Why::Song(if e.kind() == ErrorKind::NotFound { t("its file isn't there any more").into() } else { say!("its file can't be read: {}", e) });
     let mut from = File::open(from).map_err(read_error)?;
     let mut to = patiently(|| File::create(to)).map_err(write_error)?;
     let (mut part, mut all) = (vec![0; 1 << 20], 0);
@@ -101,7 +102,7 @@ fn take(from: &Path, to: &Path, go_on: &dyn Fn() -> bool) -> Result<(), Why> {
         all += n;
     }
     if all == 0 {
-        return Err(Why::Song("its file on the iPod is empty".into()));
+        return Err(Why::Song(t("its file on the iPod is empty").into()));
     }
     // Somebody may delete the other one soon.
     to.sync_all().map_err(write_error)
@@ -109,9 +110,9 @@ fn take(from: &Path, to: &Path, go_on: &dyn Fn() -> bool) -> Result<(), Why> {
 
 fn write_error(e: std::io::Error) -> Why {
     Why::All(match e.kind() {
-        ErrorKind::StorageFull => "There is no room left on this computer".into(),
-        ErrorKind::NotFound => "The music folder isn't there any more".into(),
-        _ => format!("The music folder can't be written to: {e}"),
+        ErrorKind::StorageFull => t("There is no room left on this computer").into(),
+        ErrorKind::NotFound => t("The music folder isn't there any more").into(),
+        _ => say!("The music folder can't be written to: {}", e),
     })
 }
 

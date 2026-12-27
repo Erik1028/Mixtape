@@ -165,7 +165,7 @@ impl Ui {
             NEXT | QUEUE => {
                 let songs = there();
                 if songs.is_empty() {
-                    self.say("The files of these songs are missing".into());
+                    self.say(t("The files of these songs are missing").into());
                 } else {
                     acts.push(Act::Queue(songs, which == NEXT));
                 }
@@ -189,13 +189,13 @@ impl Ui {
         }
         let (s, n) = (self.scale, self.several.len());
         let font = self.font(13.0, Weight::Semibold);
-        let out = self.out().map(|o| (OUT, if o == Out::Remove { "Remove" } else { "Delete…" }));
+        let out = self.out().map(|o| (OUT, if o == Out::Remove { t("Remove") } else { t("Delete…") }));
         let room = self.bar(l);
         let mut parts: (String, Vec<(u8, &str)>) = Default::default();
         let mut wide = 0.0;
         for step in 0..4 {
-            let label = if step < 2 { format!("{n} songs selected") } else { n.to_string() };
-            let mut buttons = if step == 0 { vec![(TO_LIST, "Add to playlist"), (NEXT, "Play next"), (QUEUE, "Add to queue")] } else { vec![(TO_LIST, "Playlist"), (NEXT, "Next"), (QUEUE, "Queue")] };
+            let label = if step < 2 { say!("{} songs selected", n) } else { n.to_string() };
+            let mut buttons = if step == 0 { vec![(TO_LIST, t("Add to playlist")), (NEXT, t("Play next")), (QUEUE, t("Add to queue"))] } else { vec![(TO_LIST, t("Playlist\u{4}button")), (NEXT, t("Next\u{4}button")), (QUEUE, t("Queue\u{4}button"))] };
             buttons.retain(|b| (b.0 != TO_LIST || self.can_be_listed()) && (b.0 != QUEUE || step < 3));
             buttons.extend(out);
             let width = |c: &mut Canvas, (which, text): &(u8, &str)| (c.text.width(font, text) as f32 + if *which == TO_LIST { 44.0 } else { 28.0 } * s).ceil();

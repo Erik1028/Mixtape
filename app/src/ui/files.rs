@@ -18,20 +18,20 @@ impl Ui {
     pub fn drop_files(&mut self, paths: Vec<PathBuf>, acts: &mut Vec<Act>) {
         self.files_over = false;
         if self.mini {
-            return self.say("The big window takes files".into());
+            return self.say(t("The big window takes files").into());
         }
         if self.dialog.is_some() || self.question.is_some() {
-            return self.say("There is a question to answer first".into());
+            return self.say(t("There is a question to answer first").into());
         }
         self.prefs = None;
-        let nothing = "There is no music in it that can be played";
+        let nothing = t("There is no music in it that can be played");
         if let Some(i) = self.on {
             let ipod = self.ipods[i].0.clone();
             match ipod.refuses.clone() {
                 Some(why) => self.say(why),
-                None if paths.iter().any(|p| self.ipods.iter().any(|(i, _)| is_in(p, &i.root))) => self.say("These are on an iPod already".into()),
+                None if paths.iter().any(|p| self.ipods.iter().any(|(i, _)| is_in(p, &i.root))) => self.say(t("These are on an iPod already").into()),
                 None => {
-                    self.say("Reading them…".into());
+                    self.say(t("Reading them…").into());
                     acts.push(Act::Read(ipod.root.clone(), paths));
                 }
             }
@@ -49,7 +49,7 @@ impl Ui {
         }
         folders.retain(|f| !self.folders.iter().any(|k| is_in(f, k)));
         if folders.is_empty() {
-            return self.say("The library has it already".into());
+            return self.say(t("The library has it already").into());
         }
         // There may be much more in it than what was dragged.
         self.ask_folders(folders);
@@ -59,7 +59,7 @@ impl Ui {
     pub fn ask_for_files(&mut self, root: PathBuf, songs: Vec<Arc<Track>>) {
         self.files_read.push((root, songs));
         if !self.ask_files() && self.copying.is_some() {
-            self.say("You will be asked about them when the copying is done".into());
+            self.say(t("You will be asked about them when the copying is done").into());
         }
     }
 
@@ -74,9 +74,9 @@ impl Ui {
         let (root, songs) = self.files_read.remove(0);
         self.message = None;
         if !self.ipods.iter().any(|(i, _)| i.root == root) {
-            self.say("The iPod isn't there any more".into());
+            self.say(t("The iPod isn't there any more").into());
         } else if songs.is_empty() {
-            self.say("There is no music in it that can be played".into());
+            self.say(t("There is no music in it that can be played").into());
         } else {
             self.chosen = root;
             self.ask_for(songs, None);
@@ -91,12 +91,12 @@ impl Ui {
         let s = self.scale;
         let refuses = self.ipod().and_then(|i| i.refuses.clone());
         let (title, note) = match (self.ipod(), &refuses) {
-            (_, Some(why)) => ("Not to this iPod".into(), why.clone()),
-            (Some(i), _) => (format!("Drop to copy to “{}”", i.name), "Before that you'll be asked".into()),
-            _ => ("Drop to add to the library".into(), "Folders or songs".into()),
+            (_, Some(why)) => (t("Not to this iPod").into(), why.clone()),
+            (Some(i), _) => (say!("Drop to copy to “{}”", i.name), t("Before that you'll be asked").into()),
+            _ => (t("Drop to add to the library").into(), t("Folders or songs").into()),
         };
         let k = self.motion.at(Thing::Files, 1.0);
-        let (w, h) = ((440.0 * s).min(self.size.0 - 64.0 * s).round(), (210.0 * s).min(self.size.1 - 48.0 * s).round());
+        let (w, h) = ((either(440.0, 480.0) * s).min(self.size.0 - 64.0 * s).round(), (210.0 * s).min(self.size.1 - 48.0 * s).round());
         let r = Rect::new(((self.size.0 - w) / 2.0).round(), ((self.size.1 - h) / 2.0).round(), w, h);
         c.fill(c.whole(), self.look.veil.alpha(0.72 * k));
         c.veiled(r, k, 8.0 * (1.0 - k) * s, |c| {

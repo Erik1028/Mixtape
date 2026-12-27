@@ -1,6 +1,7 @@
 //! Writing to an iPod: songs, and changes to what its database says. First the files, then the database that lists
 //! them. Until the database is written, all that was copied can be taken back, and is, if anything goes wrong.
 
+use crate::words;
 use crate::device::{Device, Generation, Generation::*, System};
 use crate::edit::{Database, NewTrack, TrackEdit};
 use crate::play_counts::{self, Entry};
@@ -41,15 +42,15 @@ pub struct Song {
 pub fn refusal(device: &Device, system: &System) -> Option<String> {
     let model = device.model.unwrap_or("iPod");
     Some(match (system, device.scheme, device.signature_matches) {
-        (System::Encore(_) | System::Rockbox(_), ..) => format!("This iPod runs {}, and its songs can't be changed from here yet", system.name().unwrap_or_default()),
-        _ if device.generation == Generation::Unknown => "It isn't known which iPod this is, so nothing is written to it".into(),
-        _ if device.generation == Generation::Shuffle => "An iPod shuffle can't be written to yet".into(),
+        (System::Encore(_) | System::Rockbox(_), ..) => crate::say!("This iPod runs {}, and its songs can't be changed from here yet", system.name().unwrap_or_default()),
+        _ if device.generation == Generation::Unknown => words::t("It isn't known which iPod this is, so nothing is written to it").into(),
+        _ if device.generation == Generation::Shuffle => words::t("An iPod shuffle can't be written to yet").into(),
         // The later ones want it signed: if it isn't, something is wrong already.
         (_, Scheme::None, _) if matches!(device.generation, Fourth | Photo | Mini1 | Mini2 | Video | Nano1 | Nano2) => return None,
         (_, Scheme::Hash58, Some(true)) if !matches!(device.generation, Nano5 | Nano6 | Nano7) => return None,
         // It would show no songs at all afterwards.
-        (_, Scheme::None | Scheme::Hash58, _) if !matches!(device.generation, Nano5 | Nano6 | Nano7) => format!("This {model} wants its list signed, and that can't be done for it yet"),
-        _ => format!("The song list of an {model} can't be signed, so nothing is written to it"),
+        (_, Scheme::None | Scheme::Hash58, _) if !matches!(device.generation, Nano5 | Nano6 | Nano7) => crate::say!("This {} wants its list signed, and that can't be done for it yet", model),
+        _ => crate::say!("The song list of an {} can't be signed, so nothing is written to it", model),
     })
 }
 
@@ -95,13 +96,13 @@ impl Writer {
             return Err(Error::Refused(why));
         }
         let was = fs::read(device.database()).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => Error::Refused("This iPod has no song list yet: it has to be set up in iTunes first".into()),
+            io::ErrorKind::NotFound => Error::Refused(words::t("This iPod has no song list yet: it has to be set up in iTunes first").into()),
             _ => e.into(),
         })?;
         let library = Library::read(&was)?;
         let mut database = Database::parse(&was)?;
         if !library.warnings.is_empty() || library.tracks.len() != database.track_count() || database.master_count() == 0 {
-            return Err(Error::Refused("Part of this iPod's song list is damaged, so nothing is written to it".into()));
+            return Err(Error::Refused(words::t("Part of this iPod's song list is damaged, so nothing is written to it").into()));
         }
         // By place in the list: so before anything is added to it.
         let counts = fs::read(counts_file(&device)).ok().and_then(|f| play_counts::parse(&f));
@@ -174,7 +175,7 @@ impl Writer {
         let (go, stay): (Vec<_>, Vec<_>) = library.tracks.iter().partition(|t| ids.contains(&t.id));
         // If two have the same number, the wrong one would go as well.
         if go.len() != ids.len() {
-            return Err(Error::Refused("The iPod's song list doesn't tell these songs from others, so nothing was deleted".into()));
+            return Err(Error::Refused(words::t("The iPod's song list doesn't tell these songs from others, so nothing was deleted").into()));
         }
         self.database.remove_tracks(ids);
         // Two songs may have the same file.
@@ -237,7 +238,7 @@ impl Writer {
     fn write(&self) -> Result<()> {
         let place = self.device.database();
         if fs::read(&place)? != self.was {
-            return Err(Error::Refused("Another program has changed the iPod's song list meanwhile, so it was left alone".into()));
+            return Err(Error::Refused(words::t("Another program has changed the iPod's song list meanwhile, so it was left alone").into()));
         }
         let mut before = Database::parse(&self.counted)?;
         keep_on_the_go(&mut before, self.on_the_go.iter().map(|(_, songs)| &songs[..]))?;
@@ -262,7 +263,7 @@ impl Writer {
     /// Copy a file and list it: the song's number. `go_on` is asked all the time; once it says no, this ends with
     /// "interrupted". `begins` hears where the file will be before there is anything in it: see [`Writer::clean`].
     pub fn add(&mut self, from: &Path, song: &Song, go_on: &dyn Fn() -> bool, begins: &mut dyn FnMut(Placed)) -> Result<u32> {
-        let id = self.database.free_track_id().ok_or_else(|| Error::Refused("This iPod's song list has no numbers left".into()))?;
+        let id = self.database.free_track_id().ok_or_else(|| Error::Refused(words::t("This iPod's song list has no numbers left").into()))?;
         let (location, to, size) = self.copy(from, go_on, begins)?;
         self.copied.push(to);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
@@ -286,7 +287,7 @@ impl Writer {
         let mut source = File::open(from)?;
         let size = source.metadata()?.len();
         let small = u32::try_from(size).ok().filter(|n| *n > 0);
-        let small = small.ok_or_else(|| Error::Refused(if size == 0 { "the file is empty" } else { "the file is over 4 GB" }.into()))?;
+        let small = small.ok_or_else(|| Error::Refused(if size == 0 { words::t("the file is empty") } else { words::t("the file is over 4 GB") }.into()))?;
         let ending = from.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         let folder = self.folders.iter_mut().min_by_key(|f| f.1).expect("one at least");
         let place = self.device.root.join("iPod_Control").join("Music").join(&folder.0);
@@ -316,7 +317,7 @@ impl Writer {
             // The list must not name a file that is still on its way.
             file.sync_all()?;
             let there = fs::metadata(&to)?.len();
-            if there == size { Ok(()) } else { Err(Error::NotVerified(format!("only {there} of {size} bytes arrived"))) }
+            if there == size { Ok(()) } else { Err(Error::NotVerified(crate::say!("only {} of {} bytes arrived", there, size))) }
         };
         if let Err(why) = all() {
             drop(file);
@@ -427,7 +428,7 @@ pub fn go_back(device: Device, copy: &Path) -> Result<usize> {
     if let Some(why) = refusal(&device, &System::find(&device.root)) {
         return Err(Error::Refused(why));
     }
-    let (library, database) = whole(&kept).ok_or_else(|| Error::Refused("That copy of the song list is damaged, so the present one was left alone".into()))?;
+    let (library, database) = whole(&kept).ok_or_else(|| Error::Refused(words::t("That copy of the song list is damaged, so the present one was left alone").into()))?;
     let (place, songs) = (device.database(), library.tracks.len());
     let (last, held) = (place.with_file_name(LAST), place.with_file_name(HELD));
     let Ok(mut writer) = Writer::open(device.clone()) else {
