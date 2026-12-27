@@ -88,7 +88,10 @@ impl Track {
         let open = || Probe::open(&path).map(|p| p.options(options));
         // Some have an ending that isn't theirs.
         let read = || open().and_then(|p| p.read()).or_else(|_| open().and_then(|p| Ok(p.guess_file_type()?)).and_then(|p| p.read()));
-        if let Some(Ok(file)) = guarded(read) {
+        if let Some(w) = Some(&path).filter(|p| crate::wma::is_wma(p)).and_then(|p| crate::wma::tags(p)) {
+            (t.title, t.artist, t.album, t.album_artist) = (w.title, w.artist, w.album, w.album_artist);
+            (t.seconds, t.year, t.place) = (w.seconds, w.year, w.disc.0.max(1) * 1000 + w.track.0);
+        } else if let Some(Ok(file)) = guarded(read) {
             t.seconds = file.properties().duration().as_secs_f64();
             if let Some(tag) = file.primary_tag().or(file.first_tag()) {
                 let text = |s: Option<std::borrow::Cow<str>>| s.map(|s| s.trim().to_string()).unwrap_or_default();
@@ -149,6 +152,11 @@ impl Track {
     }
 
     #[cfg(test)]
+    pub fn read_one(path: &Path) -> Track {
+        Track::read(File { path: path.into(), size: 1, changed: 0, made: 0 })
+    }
+
+    #[cfg(test)]
     pub fn named(title: &str, artist: &str, album: &str) -> Track {
         let path = format!("{artist}/{album}/{title}.flac").into();
         Track { path, title: title.into(), artist: artist.into(), album: album.into(), album_artist: artist.into(), seconds: 100.0, ..Track::default() }.ready()
@@ -203,7 +211,7 @@ pub fn with_folders(known: &[PathBuf], new: &[PathBuf]) -> (Vec<PathBuf>, usize)
 
 /// Something that can be played, by its name.
 pub fn is_music(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| mixtape_player::decode::ENDINGS.contains(&e.to_ascii_lowercase().as_str()))
+    mixtape_player::decode::is_music(path)
         && !path.file_name().unwrap_or_default().to_string_lossy().starts_with("._")
 }
 

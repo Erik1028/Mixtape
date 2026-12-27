@@ -14,7 +14,7 @@ Mixtape's next version. Until it can do all that the C# app can, that one stays 
 | 3. The player | plays without gaps or fades songs into each other, all equally loud if wished, equalizer; finds its way back when the sound output goes |
 | 4. The window | the music folder, albums, artists, playlists, search, iPods, a menu on the right button, the player and its sound, the queue, lyrics, a sleep timer, settings, a small window, Windows' media buttons, covers as a grid, several songs at once, Home, Listening, stars and counts of plays, Cover Flow, covers from the internet, Discord, three looks, English and Hungarian; what changes moves |
 | 5. Covers and photos in an iPod's own form | the engine only (`core/src/pictures.rs`), the same as the C# app byte for byte; nothing in the window yet |
-| 6. Still only in the C# app | videos and photos, covers for the iPod, Opus and WMA, the phone, what an iPod with Encore OS takes |
+| 6. Still only in the C# app | videos and photos, covers for the iPod, the phone, what an iPod with Encore OS takes |
 
     cargo build --release                                  target\release\mixtape-cli.exe
     cargo build --release -p mixtape-app                   target\release\mixtape-rust.exe, the window
@@ -128,7 +128,7 @@ whose list is damaged or gone.
 "Play next" and "Add to queue" in the menu of the right button (`app/src/ui/menu.rs`, also on the menu key and Shift+F10)
 put songs after the present one, before the rest of the list; "Up next" on the strip shows them, and there they can be moved.
 
-Known gaps of the player: Opus and WMA files aren't played; AAC (.m4a) begins with 23 ms of silence, so two of them
+Known gaps of the player: AAC (.m4a) begins with 23 ms of silence, so two of them
 don't join without a gap; a jump in an Ogg Vorbis file lands 23 ms off. Text is drawn by Windows (`app/src/text.rs`);
 Linux needs its own version of that file and of `once.rs`.
 

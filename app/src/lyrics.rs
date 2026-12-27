@@ -184,6 +184,9 @@ fn read(file: &Path) -> Option<String> {
 }
 
 pub fn inside(song: &Path) -> Option<String> {
+    if crate::wma::is_wma(song) {
+        return crate::wma::tags(song).map(|w| w.lyrics).filter(|t| !t.is_empty());
+    }
     let file = guarded(|| lofty::read_from_path(song).ok()).flatten()?;
     let words = |key: ItemKey| file.tags().iter().find_map(|t| t.get_string(key)).filter(|t| !t.trim().is_empty()).map(str::to_owned);
     words(ItemKey::Lyrics).or_else(|| words(ItemKey::UnsyncLyrics))

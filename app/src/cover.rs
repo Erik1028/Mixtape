@@ -50,6 +50,9 @@ pub fn on_ipod(song: &Track) -> Option<RgbaImage> {
 }
 
 fn inside(song: &Path) -> Option<RgbaImage> {
+    if crate::wma::is_wma(song) {
+        return decode(&crate::wma::tags(song)?.picture?);
+    }
     let file = lofty::read_from_path(song).ok()?;
     let pictures: Vec<_> = file.tags().iter().flat_map(|t| t.pictures()).collect();
     let front = pictures.iter().find(|p| p.pic_type() == PictureType::CoverFront);

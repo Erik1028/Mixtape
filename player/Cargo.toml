@@ -8,6 +8,7 @@ edition.workspace = true
 symphonia = { version = "0.6", default-features = false, features = ["aac", "adpcm", "aiff", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 cpal = { version = "0.18", features = ["realtime"] }
 rtrb = "0.3"
+opus-pure = "0.2"
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -376,6 +376,12 @@ fn prepare(track: &Track, ffmpeg: Option<&Path>, temp: &Path, go_on: &dyn Fn() -
 
 /// What the list of songs in the window doesn't know, but the iPod wants to.
 fn tags(path: &Path, song: &mut Song) {
+    if crate::wma::is_wma(path) {
+        let w = crate::wma::tags(path).unwrap_or_default();
+        (song.genre, song.composer, song.year) = (w.genre, w.composer, w.year);
+        ((song.track_number, song.total_tracks), (song.disc_number, song.total_discs)) = (w.track, w.disc);
+        return;
+    }
     let options = ParseOptions::new().read_cover_art(false);
     let Some(Ok(file)) = guarded(|| Probe::open(path).map(|p| p.options(options)).and_then(|p| p.read())) else { return };
     let Some(tag) = file.primary_tag().or(file.first_tag()) else { return };

@@ -176,7 +176,7 @@ mod film {
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
-mod film {
+pub mod film {
     use super::Frame;
     use windows::Win32::Foundation::FreeLibrary;
     use windows::Win32::Media::MediaFoundation::*;
@@ -212,10 +212,10 @@ mod film {
     }
 
     /// Windows' media parts are ready for this thread.
-    struct Begun;
+    pub struct Begun;
 
     impl Begun {
-        fn new() -> Option<Begun> {
+        pub fn new() -> Option<Begun> {
             // SAFETY: plain questions; what is loaded is given back. Where there are no such parts, nothing of them is called.
             unsafe {
                 for part in [w!("mfplat.dll"), w!("mfreadwrite.dll")] {

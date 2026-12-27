@@ -10,6 +10,7 @@ mod feed;
 pub mod guard;
 pub mod level;
 mod mp3;
+mod opus;
 pub mod output;
 mod resample;
 pub use feed::EBB;
