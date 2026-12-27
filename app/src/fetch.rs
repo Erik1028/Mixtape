@@ -375,10 +375,10 @@ mod tests {
         let again = fetch(&root, &music, &songs[..4], &|| true, &|_| {});
         assert_eq!((again.copied, again.there, under(&music).len()), (0, 4, 4));
 
-        // Another list writes the names in another way; the folders stay as they are.
+        // Another list writes the names in another way; the folders stay as they are, where that is the same to the computer.
         let big = song(on_it.join("DDDD.wav"), "TWO", "x", "UNKNOWN ALBUM", more(5, 1, ""));
         let made = fetch(&root, &music, std::slice::from_ref(&big), &|| true, &|_| {}).made;
-        assert_eq!(made[&big.path].strip_prefix(&music).unwrap(), Path::new("X/Unknown Album/05 TWO.wav"));
+        assert_eq!(made[&big.path].strip_prefix(&music).unwrap(), Path::new(if cfg!(windows) { "X/Unknown Album/05 TWO.wav" } else { "x/UNKNOWN ALBUM/05 TWO.wav" }));
         std::fs::remove_file(&made[&big.path]).unwrap();
 
         // A song that says all the same itself is copied to the last bit.

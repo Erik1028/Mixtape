@@ -20,7 +20,7 @@ cp THIRD-PARTY.txt LICENSE "$share/mixtape/"
 # The letters it is drawn with.
 font() {
     local file
-    file=$(find /usr/share/fonts -name "$1" | head -1)
+    file=$(find /usr/share/fonts -iname "$1" | head -1)
     [ -n "$file" ] || { echo "there is no $1"; exit 1; }
     cp -L "$file" "$share/mixtape/fonts/"
 }

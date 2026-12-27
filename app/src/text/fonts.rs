@@ -91,7 +91,8 @@ impl Fonts {
         buffer.shape_until_scroll(&mut self.system, false);
         let mut line = Line { glyphs: vec![], wide: 0.0 };
         if let Some(run) = buffer.layout_runs().next() {
-            line = Line { glyphs: run.glyphs.to_vec(), wide: run.line_w };
+            // Each letter begins at a whole pixel, which the width it tells of the line doesn't know.
+            line = Line { glyphs: run.glyphs.to_vec(), wide: run.glyphs.iter().map(|g| g.x + g.w).fold(0.0, f32::max) };
         }
         line
     }

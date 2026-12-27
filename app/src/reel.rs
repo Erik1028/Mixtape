@@ -1,4 +1,4 @@
-//! The moving picture of a video, by Windows' own decoders, on a thread of its own. Its sound is played like any song's,
+//! The moving picture of a video, by Windows' own decoders or by ffmpeg, on a thread of its own. Its sound is played like any song's,
 //! by the player: this keeps up with where that is, wherever it jumps to.
 
 use std::path::PathBuf;
@@ -22,7 +22,7 @@ pub enum Shown {
     #[default]
     Nothing,
     Frame(Arc<Frame>),
-    /// Windows can't show this one. It may be heard all the same.
+    /// This one can't be shown. It may be heard all the same.
     Broken,
 }
 
@@ -148,29 +148,155 @@ fn go_on<P: Pictures>(film: &mut P, clock: &dyn Fn() -> Option<(f64, bool)>, gon
     }
 }
 
+/// By ffmpeg, which writes the bare pictures into a pipe and waits when nobody takes them.
 #[cfg(not(windows))]
 mod film {
-    pub struct Film;
+    use super::Frame;
+    use std::io::{BufRead, BufReader, Read};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, ChildStdout, Command, Stdio};
 
-    pub fn stay_awake() {}
+    /// The desktop has a program for that.
+    pub fn stay_awake() {
+        let ask = || Command::new("xdg-screensaver").arg("reset").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        std::thread::spawn(ask);
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Form {
+        width: usize,
+        height: usize,
+        /// Pictures in a second, and how wide a pixel is.
+        rate: f64,
+        pixel: f32,
+    }
+
+    struct Run {
+        ffmpeg: Child,
+        from: BufReader<ChildStdout>,
+        form: Form,
+    }
+
+    impl Drop for Run {
+        fn drop(&mut self) {
+            let _ = self.ffmpeg.kill();
+            let _ = self.ffmpeg.wait();
+        }
+    }
+
+    pub struct Film {
+        program: PathBuf,
+        path: PathBuf,
+        run: Run,
+        /// Where this run began, and how many came since.
+        begun: f64,
+        count: u32,
+        is_over: bool,
+    }
+
+    /// Its first line: "YUV4MPEG2 W640 H480 F30:1 Ip A1:1 C420jpeg".
+    fn form(line: &str) -> Option<Form> {
+        let mut words = line.trim_end().split(' ');
+        words.next().filter(|w| *w == "YUV4MPEG2")?;
+        let mut form = Form { width: 0, height: 0, rate: 0.0, pixel: 1.0 };
+        for word in words {
+            let (what, is) = word.split_at_checked(1)?;
+            let part = || is.split_once(':').and_then(|(a, b)| Some(a.parse::<f64>().ok()? / b.parse::<f64>().ok()?)).filter(|n| n.is_finite() && *n > 0.0);
+            match what {
+                "W" => form.width = is.parse().ok()?,
+                "H" => form.height = is.parse().ok()?,
+                "F" => form.rate = part()?,
+                "A" => form.pixel = part().unwrap_or(1.0) as f32,
+                _ => {}
+            }
+        }
+        ((1..=8192).contains(&form.width) && (1..=8192).contains(&form.height) && form.rate > 0.0).then_some(form)
+    }
+
+    fn run(program: &Path, path: &Path, at: f64) -> Option<Run> {
+        // Not more than a screen can show; and always the same kind of colors.
+        let look = "fps=fps='min(source_fps,60)':start_time=0,scale=w='min(iw,1920)':h=-2:out_color_matrix=bt709:out_range=tv,format=yuv420p";
+        let mut ask = Command::new(program);
+        ask.args(["-v", "quiet", "-nostdin", "-ss", &format!("{:.6}", at.max(0.0)), "-i"]).arg(path);
+        ask.args(["-map", "0:v:0", "-an", "-sn", "-vf", look, "-f", "yuv4mpegpipe", "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut ffmpeg = ask.spawn().ok()?;
+        let from = BufReader::with_capacity(1 << 20, ffmpeg.stdout.take()?);
+        let mut run = Run { ffmpeg, from, form: Form { width: 0, height: 0, rate: 0.0, pixel: 1.0 } };
+        let mut line = vec![];
+        (&mut run.from).take(1000).read_until(b'\n', &mut line).ok()?;
+        run.form = form(std::str::from_utf8(&line).ok()?)?;
+        Some(run)
+    }
 
     impl Film {
-        pub fn open(_: &std::path::Path) -> Option<Film> {
-            None
+        pub fn open(path: &Path) -> Option<Film> {
+            let program = crate::copy::ffmpeg(crate::copy::CHOSEN.get().map(|c| c.as_path()))?;
+            let path = std::path::absolute(path).ok()?;
+            let run = run(&program, &path, 0.0)?;
+            Some(Film { program, path, run, begun: 0.0, count: 0, is_over: false })
         }
     }
 
     impl super::Pictures for Film {
-        type One = ();
-        fn next(&mut self) -> Result<Option<(f64, ())>, ()> {
-            Err(())
+        /// How bright each pixel is, then how blue and how red each four of them are.
+        type One = Vec<u8>;
+
+        fn next(&mut self) -> Result<Option<(f64, Vec<u8>)>, ()> {
+            if self.is_over {
+                return Ok(None);
+            }
+            let Form { width, height, rate, .. } = self.run.form;
+            let mut line = vec![];
+            (&mut self.run.from).take(200).read_until(b'\n', &mut line).map_err(drop)?;
+            if !line.starts_with(b"FRAME") {
+                return Ok(None);
+            }
+            let mut one = vec![0; width * height + 2 * width.div_ceil(2) * height.div_ceil(2)];
+            if self.run.from.read_exact(&mut one).is_err() {
+                return Ok(None);
+            }
+            self.count += 1;
+            Ok(Some((self.begun + (self.count - 1) as f64 / rate, one)))
         }
-        fn seek(&mut self, _: f64) -> Result<(), ()> {
-            Err(())
+
+        fn seek(&mut self, at: f64) -> Result<(), ()> {
+            // After the end nothing comes, not even what it is like.
+            let new = run(&self.program, &self.path, at);
+            self.is_over = new.is_none();
+            if let Some(run) = new {
+                (self.run, self.begun, self.count) = (run, at.max(0.0), 0);
+            }
+            Ok(())
         }
-        fn frame(&self, _: &()) -> Option<super::Frame> {
-            None
+
+        fn frame(&self, one: &Vec<u8>) -> Option<Frame> {
+            let Form { width, height, pixel, .. } = self.run.form;
+            let (half, rows) = (width.div_ceil(2), height.div_ceil(2));
+            let (light, colors) = one.split_at_checked(width * height)?;
+            let (blue, red) = colors.split_at_checked(half * rows)?;
+            let mut pixels = vec![255; width * height * 4];
+            for (y, row) in pixels.chunks_exact_mut(width * 4).enumerate() {
+                let (light, blue, red) = (&light[y * width..][..width], &blue[y / 2 * half..][..half], &red[y / 2 * half..][..half]);
+                for (((two, light), u), v) in row.chunks_mut(8).zip(light.chunks(2)).zip(blue).zip(red) {
+                    // In parts of 1024, as television has them.
+                    let (u, v) = (*u as i32 - 128, *v as i32 - 128);
+                    let (b, g, r) = (2163 * u, -218 * u - 546 * v, 1836 * v);
+                    for (p, l) in two.chunks_exact_mut(4).zip(light) {
+                        let l = 1192 * (*l as i32 - 16) + 512;
+                        [p[0], p[1], p[2]] = [b, g, r].map(|c| ((l + c) >> 10).clamp(0, 255) as u8);
+                    }
+                }
+            }
+            Some(Frame { width, height, shape: width as f32 * pixel / height as f32, pixels })
         }
+    }
+
+    #[test]
+    fn what_it_says_first() {
+        let is = |width, height, rate, pixel| Some(Form { width, height, rate, pixel });
+        assert_eq!(form("YUV4MPEG2 W640 H480 F30000:1001 Ip A4:3 C420jpeg XYSCSS=420JPEG\n"), is(640, 480, 30000.0 / 1001.0, 4.0 / 3.0));
+        assert_eq!(form("YUV4MPEG2 W2 H2 F25:1 A0:0"), is(2, 2, 25.0, 1.0));
+        assert!([form(""), form("YUV4MPEG2 W0 H2 F25:1"), form("YUV4MPEG2 W2 H2"), form("YUV4MPEG2 W2 H2 F1:0"), form("RIFF")].iter().all(|f| f.is_none()));
     }
 }
 
@@ -407,7 +533,6 @@ mod tests {
 
     /// With a real one, if ffmpeg is there to make it.
     #[test]
-    #[cfg(windows)]
     fn a_real_one() {
         let Some(ffmpeg) = crate::copy::ffmpeg(None) else { return };
         let file = std::env::temp_dir().join(format!("mixtape-reel-{}.m4v", std::process::id()));

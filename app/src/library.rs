@@ -190,6 +190,9 @@ pub fn fold(s: &str) -> String {
 
 /// It is this folder, or somewhere in it. To Windows big and small letters are the same.
 pub fn is_in(path: &Path, folder: &Path) -> bool {
+    if cfg!(not(windows)) {
+        return path.starts_with(folder);
+    }
     let parts = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
     parts(path).starts_with(&parts(folder))
 }
@@ -353,8 +356,14 @@ pub fn save(file: &Path, tracks: &[Arc<Track>]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// The same file by another path.
+    pub fn otherwise(file: &Path) -> PathBuf {
+        let folder = file.parent().unwrap();
+        folder.join("..").join(folder.file_name().unwrap()).join(file.file_name().unwrap())
+    }
 
     #[test]
     fn letters_fold() {
@@ -365,12 +374,17 @@ mod tests {
     #[test]
     fn folders_in_folders() {
         let paths = |all: &[&str]| all.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert!(is_music(Path::new("x/Ő.FLAC")) && !is_music(Path::new("x/._a.mp3")) && !is_music(Path::new("x/mp3")) && !is_music(Path::new("x/a.jpg")));
+        if cfg!(not(windows)) {
+            assert!(is_in(Path::new("/m/Új"), Path::new("/m/")) && !is_in(Path::new("/m/Új"), Path::new("/M")) && !is_in(Path::new("/mm"), Path::new("/m")));
+            assert_eq!(with_folders(&paths(&["/a/1", "/b"]), &paths(&["/a", "/b/c", "/A"])), (paths(&["/a", "/b", "/A"]), 2));
+            return;
+        }
         assert!(is_in(Path::new("C:/Zene/Új"), Path::new("c:/zene")) && is_in(Path::new("C:/ZENE/"), Path::new("C:\\zene")) && !is_in(Path::new("C:/Zenék"), Path::new("C:/Zene")) && !is_in(Path::new("C:/"), Path::new("C:/Zene")));
         let with = |known: &[&str], new: &[&str]| with_folders(&paths(known), &paths(new));
         assert_eq!(with(&["C:/a"], &["D:/b", "c:/A", "D:/b/c", "E:/"]), (paths(&["C:/a", "D:/b", "E:/"]), 2));
         assert_eq!(with(&["X:/x", "C:/a/1", "D:/d", "C:/a/2"], &["C:/a"]), (paths(&["X:/x", "C:/a", "D:/d"]), 1));
         assert_eq!(with(&[], &["C:/a/1", "C:/a"]), (paths(&["C:/a"]), 2));
-        assert!(is_music(Path::new("x/Ő.FLAC")) && !is_music(Path::new("x/._a.mp3")) && !is_music(Path::new("x/mp3")) && !is_music(Path::new("x/a.jpg")));
     }
 
     #[test]

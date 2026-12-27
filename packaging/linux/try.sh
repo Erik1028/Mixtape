@@ -77,6 +77,28 @@ say "     memory: $(awk '/VmRSS/ {print int($2 / 1024)}' "/proc/$pid/status") MB
 kill "$pid"; wait_for "! kill -0 $pid"
 is "it ends when it is told to" "! kill -0 $pid"
 is "what was set is kept" '[ -s "$data/settings.json" ]'
+
+# A drive like an iPod, as the desktop would show it. This time it is started as anybody starts it.
+if [ -e /etc/polkit-1/localauthority ] && command -v udisksctl >/dev/null; then
+    dd if=/dev/zero of="$HOME/pod.img" bs=1M count=200 status=none
+    mkfs.vfat -F 32 -n TESTPOD "$HOME/pod.img" >/dev/null
+    chmod 755 "$HOME"
+    device=$(udisksctl loop-setup --no-user-interaction -f "$HOME/pod.img" | grep -o '/dev/loop[0-9]*')
+    place=$(udisksctl mount --no-user-interaction -b "$device" | sed 's/.* at //; s/\.$//')
+    say "     a drive: $device at $place"
+    python3 packaging/linux/pretend.py "$place"
+    mkdir -p "$HOME/.config/Mixtape-rust"
+    "$app" --folder "$music" >>"$out/said.txt" 2>&1 &
+    wait_for 'xdotool search --name Mixtape'; sleep 5
+    window=$(xdotool search --name Mixtape | tail -1)
+    xdotool windowactivate --sync "$window"
+    picture 6-ipod
+    cp -r "$place/iPod_Control/iTunes" "$out/iTunes" 2>/dev/null
+    pid=$(pgrep -f 'bin/mixtape --folder' | head -1)
+    kill "$pid"; wait_for "! kill -0 $pid"
+    cat "$HOME/.config/Mixtape-rust/crash.txt" 2>/dev/null >>"$out/notes.txt"
+fi
+
 is "nothing crashed" '[ ! -e "$data/crash.txt" ] && [ ! -e "$HOME/pictures/crash.txt" ]'
 cat "$data/crash.txt" "$HOME/pictures/crash.txt" 2>/dev/null >>"$out/notes.txt"
 cat "$out/said.txt"

@@ -246,9 +246,10 @@ fn the_music_folders() {
     };
     ui.folders = vec![];
     assert!(matches!(click(&mut ui)[..], [Act::Folder]) && ui.menu.is_none());
-    ui.folders = vec!["Z:/Zene".into(), "D:/".into()];
+    let whole = if cfg!(windows) { "D:/" } else { "/" };
+    ui.folders = vec!["Z:/Zene".into(), whole.into()];
     assert!(click(&mut ui).is_empty());
-    assert_eq!(texts(&ui), ["Add a folder…", "Leave out “Zene”", "Leave out “D:/”"]);
+    assert_eq!(texts(&ui), ["Add a folder…", "Leave out “Zene”", &format!("Leave out “{whole}”")]);
     let all = ui.menu_places(ui.menu.as_ref().unwrap()).0;
     assert!(all.bottom() < ui.places().folder.y && all.y > 0.0);
     assert!(matches!(&choose(&mut ui, "Leave out “Zene”")[..], [Act::LeaveOut(f)] if f == Path::new("Z:/Zene")));

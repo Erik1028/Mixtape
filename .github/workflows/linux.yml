@@ -63,7 +63,10 @@ jobs:
 
       - name: Try it
         run: |
-          sudo apt-get install -qy --no-install-recommends xvfb openbox xdotool imagemagick pulseaudio pulseaudio-utils libasound2-plugins playerctl ffmpeg dbus x11-utils libxcursor1 libxi6 libxrandr2 fonts-noto-cjk
+          sudo apt-get install -qy --no-install-recommends xvfb openbox xdotool imagemagick pulseaudio pulseaudio-utils libasound2-plugins playerctl ffmpeg dbus udisks2 dosfstools x11-utils libxcursor1 libxi6 libxrandr2 fonts-noto-cjk
+          # Whoever sits at a desktop may do this; here nobody does.
+          printf '[drives]\nIdentity=unix-user:*\nAction=org.freedesktop.udisks2.*\nResultAny=yes\nResultInactive=yes\nResultActive=yes\n' | sudo tee /etc/polkit-1/localauthority/50-local.d/drives.pkla
+          sudo systemctl restart polkit udisks2
           packaging/linux/try.sh
 
       - uses: actions/upload-artifact@v4

@@ -233,7 +233,7 @@ mod tests {
             let photo = put("small.bmp", &bmp).unwrap();
             assert_eq!((photo.image.dimensions(), photo.image.get_pixel(0, 0).0, photo.image.get_pixel(0, 1).0), ((2, 2), [0, 0, 255], [255, 0, 0]));
         }
-        assert!(put("bad.jpg", b"no picture").is_err_and(|e| e.contains("damaged")) && put("cut.jpg", &jpeg[..30]).is_err() && put("iphone.heic", b"no").is_err_and(|e| e.contains("Store")));
+        assert!(put("bad.jpg", b"no picture").is_err_and(|e| e.contains("damaged")) && put("cut.jpg", &jpeg[..30]).is_err() && put("iphone.heic", b"no").is_err_and(|e| e.contains(if cfg!(windows) { "Store" } else { "here yet" })));
         // Seen through half.
         image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 100, 0, 128])).save(folder.join("half.png")).unwrap();
         assert_eq!(read(&folder.join("half.png")).unwrap().image.get_pixel(1, 1).0, [100, 50, 0]);

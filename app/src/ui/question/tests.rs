@@ -179,7 +179,7 @@ fn songs_without_a_file_and_playlists_of_one_name() {
         Arc::new(t)
     };
     // One file written in two ways, as two.
-    let ours = [here(6, file.clone()), here(5, std::fs::canonicalize(&file).unwrap())];
+    let ours = [here(6, file.clone()), here(5, crate::library::tests::otherwise(&file))];
     ui.set_tracks(ours.to_vec());
     let folder = std::env::temp_dir();
     let all = |ui: &Ui| ui.offer_with(&ipod, Some(&folder), ipod.songs.clone(), &ipod.playlists.iter().collect::<Vec<_>>());

@@ -98,6 +98,7 @@ fn what_is_wrong_is_found() {
     [("F49/AAAA.mp3", 70), ("F49/cover.jpg", 10), ("loose.M4A", 20), ("F49/BBBB.mp3", 30), ("F49/CCCC.mp3", 30)].into_iter().for_each(|(name, size)| std::fs::write(music.join(name), vec![0; size]).unwrap());
     // Two of them came just now, one with the time of the file it was made of: somebody may still be copying.
     ["F49/AAAA.mp3", "F49/cover.jpg", "loose.M4A"].into_iter().for_each(|name| aged(&music.join(name)));
+    #[cfg(windows)]
     File::options().write(true).open(music.join("F49/CCCC.mp3")).unwrap().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000)).unwrap();
     let found = look(&root);
     assert_eq!((titles(&found.missing), titles(&found.short)), (vec!["Előadó – Two"], vec!["Előadó – Five"]));

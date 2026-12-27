@@ -168,16 +168,17 @@ mod tests {
         assert_eq!(std::fs::read(&there).unwrap(), "\u{feff}tej\r\nkenyér".as_bytes());
         let one = all(&root).unwrap().remove(0);
         assert_eq!((one.name.as_str(), one.text.as_str(), one.size as usize), ("Bevásárlás hét", "tej\nkenyér", size("tej\nkenyér")));
-        // One of the same name is another one.
-        write(&root, None, "bevásárlás hét", "x").unwrap();
+        // One of the same name is another one. An iPod takes big and small letters for the same; not every folder does.
+        let (small, big) = if cfg!(windows) { ("bevásárlás hét", "NOTE") } else { ("Bevásárlás hét", "Note") };
+        write(&root, None, small, "x").unwrap();
         write(&root, None, "..", "névtelen").unwrap();
-        assert_eq!(all(&root).unwrap().iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["Bevásárlás hét", "bevásárlás hét (2)", "Note"]);
+        assert_eq!(all(&root).unwrap().iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["Bevásárlás hét", &format!("{small} (2)"), "Note"]);
         // Another text; another name; and the name of one that is there.
         write(&root, Some(&one), "Bevásárlás hét", "vaj").unwrap();
         let one = all(&root).unwrap().remove(0);
-        write(&root, Some(&one), "NOTE", "vaj 2").unwrap();
+        write(&root, Some(&one), big, "vaj 2").unwrap();
         let now = all(&root).unwrap();
-        assert_eq!(now.iter().map(|n| (n.name.as_str(), n.text.as_str())).collect::<Vec<_>>(), [("bevásárlás hét (2)", "x"), ("Note", "névtelen"), ("NOTE (2)", "vaj 2")]);
+        assert_eq!(now.iter().map(|n| (n.name.as_str(), n.text.as_str())).collect::<Vec<_>>(), [(format!("{small} (2)").as_str(), "x"), ("Note", "névtelen"), (format!("{big} (2)").as_str(), "vaj 2")]);
         write(&root, Some(&now[2]), "Note (2)", "nagy és kicsi").unwrap();
         assert_eq!(all(&root).unwrap()[2].text, "nagy és kicsi");
         delete(&root, &now[1]).unwrap();

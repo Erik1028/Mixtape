@@ -85,7 +85,7 @@ fn songs_are_deleted_from_the_ipod_after_a_question() {
     };
     assert_eq!(twice(&mut ui, 0.0).1, "From the iPod; they stay on this computer.");
     assert_eq!(twice(&mut ui, 1.0), ("Delete 2 songs?".into(), "One wasn't found on this computer: it will be gone for good.".into(), true));
-    ui.here = Shelf::new(vec![here(length, &file), here(length, &std::fs::canonicalize(&file).unwrap())]);
+    ui.here = Shelf::new(vec![here(length, &file), here(length, &crate::library::tests::otherwise(&file))]);
     assert_eq!(twice(&mut ui, 1.0).1, "From the iPod; they stay on this computer.");
     ui.dialog = None;
     paint(&mut ui);

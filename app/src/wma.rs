@@ -371,7 +371,8 @@ mod tests {
             let (whole, long) = heard(&file, 0.0);
             assert!((whole - 660.0).abs() < 12.0 && (long - 6.0).abs() < 0.15, "{name} {whole} {long}");
             let (high, long) = heard(&file, 3.5);
-            assert!((high - 880.0).abs() < 5.0 && (long - 2.5).abs() < 0.15, "{name} {high} {long}");
+            // ffmpeg begins in the middle of a piece, which crackles.
+            assert!((high - 880.0).abs() < if cfg!(windows) { 5.0 } else { 12.0 } && (long - 2.5).abs() < 0.15, "{name} {high} {long}");
             let track = Track::read_one(&file);
             assert_eq!((track.title.as_str(), track.artist.as_str(), track.album.as_str(), track.album_artist.as_str(), track.year(), track.place % 1000), ("Őszi szél", "Zoltán", "Tél", "Többen", 1999, 3), "{name}");
             assert!((track.seconds - 6.0).abs() < 0.15, "{name} {}", track.seconds);

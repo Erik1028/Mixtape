@@ -453,6 +453,8 @@ fn songs_are_deleted_from_an_ipod() {
     let files = || walk(&music).iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
     fs::create_dir_all(music.join("F00")).unwrap();
     (1..=6).filter(|i| *i != 4).for_each(|i| fs::write(music.join(format!("F00/{i}.mp3")), "x".repeat(i)).unwrap());
+    // To an iPod's drive big and small letters are the same, but not to every folder a test is run in.
+    let otherwise = if cfg!(windows) { [":IPOD_CONTROL:Music:f00:2.MP3", ":IPOD_control:Music:F00:3.mp3"] } else { [":iPod_Control:Music:F00:2.mp3", ":iPod_Control:Music:F00:3.mp3"] };
     // The third has the file of the second, under another spelling; the fifth is outside of where songs are.
     let mut writer = open();
     let pid = writer.database().create_playlist("Lista").unwrap();
@@ -465,7 +467,7 @@ fn songs_are_deleted_from_an_ipod() {
         let at = bytes.windows(from.len()).position(|w| w == from).unwrap();
         bytes[at..at + to.len()].copy_from_slice(&to);
     };
-    put(":iPod_Control:Music:F00:3.mp3", ":IPOD_CONTROL:Music:f00:2.MP3");
+    put(":iPod_Control:Music:F00:3.mp3", otherwise[0]);
     put(":iPod_Control:Music:F00:5.mp3", ":iPod_Control:Other:F00:5.mp3");
     fs::write(&list, &bytes).unwrap();
     fs::create_dir_all(root.join("iPod_Control/Other/F00")).unwrap();
@@ -509,7 +511,7 @@ fn songs_are_deleted_from_an_ipod() {
 
     // Pulled out before the files were deleted: the note does it, but not to what is listed, or is another file.
     fs::write(&list, &bytes).unwrap();
-    assert_eq!(open().clean(vec![placed(2), (":iPod_Control:Music:F00:5.mp3".into(), 4), (":IPOD_control:Music:F00:3.mp3".into(), 3)]), []);
+    assert_eq!(open().clean(vec![placed(2), (":iPod_Control:Music:F00:5.mp3".into(), 4), (otherwise[1].into(), 3)]), []);
     assert_eq!((files(), open().identity()), (vec!["5.mp3".to_string()], "90".to_string()));
     // One that can't be deleted waits for the next time. Only Windows lets a program hold a file like that.
     #[cfg(windows)]
