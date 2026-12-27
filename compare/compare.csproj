@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Prints what mixtape-cli prints, from the C# app's own Mixtape.Core.dll, as built. The name lets it see the
+       internal classes (InternalsVisibleTo); nothing of the app is changed or copied. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>Mixtape.App</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <AppDir Condition="'$(AppDir)'==''">$(MSBuildThisFileDirectory)..\..\Mixtape-phone\bin\Release\net8.0-windows10.0.19041.0\</AppDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="pictures/**" />
+    <Reference Include="Mixtape.Core"><HintPath>$(AppDir)Mixtape.Core.dll</HintPath></Reference>
+    <Reference Include="TagLibSharp"><HintPath>$(AppDir)TagLibSharp.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

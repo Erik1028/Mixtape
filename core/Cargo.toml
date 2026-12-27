@@ -1,0 +1,21 @@
+[package]
+name = "mixtape-core"
+description = "Mixtape's engine: the iPod's database, read, edited, signed and written safely"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sha1 = "0.10"
+
+[features]
+# Small databases for tests.
+sample = []
+
+[[bin]]
+name = "mixtape-cli"
+path = "src/bin/cli.rs"
+
+[lints.rust]
+unsafe_code = "forbid"

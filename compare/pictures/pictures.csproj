@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The C# app's own code for photos and covers, compiled from its folder as it is there, to make the same databases
+       as `mixtape-cli pictures`. The name lets it see the internal classes of Mixtape.Core.dll. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>Mixtape.App</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <OutDir>$(MSBuildThisFileDirectory)..\bin\pictures\</OutDir>
+    <App Condition="'$(App)'==''">$(MSBuildThisFileDirectory)..\..\..\Mixtape-phone\</App>
+    <AppDir>$(App)bin\Release\net8.0-windows10.0.19041.0\</AppDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(App)Photo.cs;$(App)PhotoDb.cs;$(App)PhotoLibrary.cs;$(App)PhotoFormats.cs;$(App)ArtworkDb.cs;$(App)ArtworkLibrary.cs;$(App)ArtworkFormats.cs;$(App)Ithmb.cs" />
+    <Reference Include="Mixtape.Core"><HintPath>$(AppDir)Mixtape.Core.dll</HintPath></Reference>
+    <Reference Include="TagLibSharp"><HintPath>$(AppDir)TagLibSharp.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

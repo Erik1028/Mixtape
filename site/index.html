@@ -37,8 +37,8 @@
 <p>Your click-wheel iPod on Windows, without iTunes. Copy music, videos and photos onto it, copy songs back to your PC, make playlists, pick the cover art.</p>
 <div class="get">
 <a class="btn" href="https://github.com/Erik1028/Mixtape/releases/latest/download/Mixtape.exe" data-asset="^Mixtape\.exe$"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M6 10l6 6 6-6M4 21h16"/></svg>Download Mixtape.exe</a>
-<span class="mono" id="ver">v0.23.0 · 19 Oct 2026</span>
-<span class="alt"><a href="https://github.com/Erik1028/Mixtape/releases/latest" data-asset="win-x64\.zip$">Small zip<span class="size"> (10 MB)</span></a> needs the .NET 8 Desktop Runtime · <a href="https://github.com/Erik1028/Mixtape/releases/latest" data-asset="\.AppImage$">Linux AppImage</a>, a separate, simpler version</span>
+<span class="mono" id="ver">v1.0.0 · 27 Dec 2026</span>
+<span class="alt">One file, 11 MB, nothing to install · <a href="https://github.com/Erik1028/Mixtape/releases/download/v0.24.1/Mixtape-x86_64.AppImage" data-asset="\.AppImage$">Linux AppImage</a>, a separate, simpler version (0.24.1)</span>
 </div>
 <div class="looks" role="group" aria-label="Page look, as in Settings › Appearance › Look"><span>Look</span><button type="button" data-look="modern" aria-pressed="true">Modern</button><button type="button" data-look="95" aria-pressed="false">Windows 95</button><button type="button" data-look="cyber" aria-pressed="false">Cyber</button></div>
 </div>
@@ -68,8 +68,8 @@
 <main class="wrap">
 
 <figure class="hero-shot" style="margin:0">
-<div class="shot"><img src="img/songs.webp" width="1264" height="781" alt="Mixtape's song list for an iPod: covers, artists, albums, star ratings and play counts, with a song playing in the player at the top"></div>
-<figcaption>Mixtape 0.21 with a made-up demo iPod: invented artists and albums, generated covers.</figcaption>
+<div class="shot"><img src="img/songs.webp" width="1264" height="781" alt="Mixtape's song list for an iPod: covers, artists, albums, stars and counts of plays, with a song playing in the player at the top"></div>
+<figcaption>Mixtape 1.0 with a made-up demo iPod: invented artists and albums, drawn covers.</figcaption>
 </figure>
 
 <section class="block try" id="try" data-reveal>
@@ -98,10 +98,10 @@
 <div class="jside">
 <h3 class="side">Side A</h3>
 <ol class="tracks" data-stagger="80">
-<li><span class="no">A1</span><div><b class="hand">Your library</b><p>Songs, albums, artists and playlists, with star ratings and play counts. A player with a 10-band equalizer plays from the iPod or from music folders on your PC.</p></div></li>
-<li><span class="no">A2</span><div><b class="hand">On and off</b><p>Drag music, videos, photos or whole folders onto the window. Formats the iPod can't play are converted (with FFmpeg), and songs already on the iPod are caught before they're copied twice. Songs copy back to your PC too.</p></div></li>
-<li><span class="no">A3</span><div><b class="hand">Safe writes</b><p>It backs up the iPod's database before every change, checks the result and rolls back if anything doesn't match.</p></div></li>
-<li><span class="no">A4</span><div><b class="hand">In VR</b><p>In <a href="https://erik1028.github.io/OrbitOverlay/">OrbitOverlay</a>, the watch's Now playing shows Mixtape's song and opens into a full player: Up Next, your albums and playlists, synced lyrics. Mixtape does the playing; <i>Settings › Safety</i> turns it off.</p></div></li>
+<li><span class="no">A1</span><div><b class="hand">Your library</b><p>Songs, albums, artists and playlists, with stars and counts of plays. The player plays from the iPod or from music folders on your PC, without gaps or fading one song into the next, with a 10-band equalizer.</p></div></li>
+<li><span class="no">A2</span><div><b class="hand">On and off</b><p>Copy music, videos and photos to the iPod: press a button, or drag them onto the window. Formats the iPod can't play are converted (with FFmpeg), and songs already on it aren't copied twice. Songs and playlists copy back to your PC too.</p></div></li>
+<li><span class="no">A3</span><div><b class="hand">Safe writes</b><p>It keeps the iPod's song list from before every change, reads the new one back, and puts the old one back if anything doesn't match.</p></div></li>
+<li><span class="no">A4</span><div><b class="hand">In VR</b><p>In <a href="https://erik1028.github.io/OrbitOverlay/">OrbitOverlay</a>, the watch's Now playing shows Mixtape's song and opens into a full player: Up Next, your albums and playlists, synced lyrics. Mixtape does the playing.</p></div></li>
 </ol>
 </div>
 <div class="jside">
@@ -112,53 +112,54 @@
 <li><span class="no">B3</span><b class="hand">Synced lyrics as you listen</b></li>
 <li><span class="no">B4</span><b class="hand">Cover Flow</b></li>
 <li><span class="no">B5</span><b class="hand">Smart playlists</b></li>
-<li><span class="no">B6</span><b class="hand">A real tag editor</b></li>
+<li><span class="no">B6</span><b class="hand">Library Doctor and tidy tags</b></li>
 <li><span class="no">B7</span><b class="hand">Windows 95 and Cyber looks</b></li>
-<li><span class="no">B8</span><b class="hand">Knows Rockbox and Encore OS</b></li>
+<li><span class="no">B8</span><b class="hand">Your song on Discord</b></li>
 <li><span class="no">B9</span><b class="hand">English and Magyar</b></li>
-<li class="faint"><span class="no">B10</span><b class="hand">Something hidden</b></li>
+<li><span class="no">B10</span><b class="hand">Written in Rust, one small file</b></li>
 </ol>
 </div>
 </div>
 <div class="cards" data-stagger="110">
-<article class="card"><div class="shot"><img src="img/coverflow.webp" width="800" height="500" alt="Cover Flow: album covers turning in a row, the middle one large with its title underneath" loading="lazy"></div><h3>Cover Flow</h3><p>Albums, songs or artists as a row of turning covers. Type a letter to jump; Enter plays the album in the middle.</p></article>
-<article class="card"><div class="shot"><img src="img/ipod-page.webp" width="800" height="500" alt="The iPod's page: a storage ring with music, video, photos and free space, the model, its signature and the last automatic backup" loading="lazy"></div><h3>The iPod's page</h3><p>What fills the space, which model it is, whether it can be written, and the backup taken before the last change, with Restore.</p></article>
-<article class="card"><div class="shot"><img src="img/windows95.webp" width="800" height="500" alt="The same song list in the Windows 95 look: grey 3D panels, a tree of folders, navy selection and a status bar" loading="lazy"></div><h3>Windows 95, or Cyber</h3><p>Settings › Appearance › Look. The whole window the way a program looked in 1995: grey 3D panels, square corners, navy selection. Or Cyber: a sci-fi HUD with cut corners and yellow tags, a scan line sweeping each page.</p></article>
+<article class="card"><div class="shot"><img src="img/coverflow.webp" width="960" height="600" alt="Cover Flow: album covers turning in a row, the middle one large with its title underneath" loading="lazy"></div><h3>Cover Flow</h3><p>Albums, songs or artists as a row of turning covers. Type a letter to jump; Enter plays the album in the middle.</p></article>
+<article class="card"><div class="shot"><img src="img/ipod-page.webp" width="960" height="600" alt="The iPod's page: a ring that shows what fills it, which model it is and its signature, and below that the Library Doctor, tidy tags, covers and lyrics" loading="lazy"></div><h3>The iPod's page</h3><p>What fills it, which model it is and whether it can be written to. The Library Doctor finds songs that are there twice or lost their file, and <i>Go back</i> brings the list from before the last change.</p></article>
+<article class="card"><div class="shot"><img src="img/windows95.webp" width="960" height="600" alt="The same song list in the Windows 95 look: grey 3D panels, a tree of folders, navy selection and a status bar" loading="lazy"></div><h3>Windows 95, or Cyber</h3><p>Settings › Appearance › Look. The whole window the way a program looked in 1995: grey 3D panels, square corners, navy selection. Or Cyber: a sci-fi HUD with cut corners and yellow tags, a scan line sweeping each page.</p></article>
 </div>
 </section>
 
 <section class="block" id="ipods">
 <h2>Which iPods</h2>
-<p style="color:var(--dim);margin-top:10px;max-width:44em">Click-wheel models that show up as a drive in Windows. Every one can be read and its songs copied off; writing depends on how Apple signed its database.</p>
+<p style="color:var(--dim);margin-top:10px;max-width:44em">Click-wheel models that show up as a drive in Windows. Most can be read and their songs copied off; writing depends on how the database has to be signed.</p>
 <div class="tbl" style="margin-top:18px">
 <table>
 <thead><tr><th scope="col">iPod</th><th scope="col">Signature</th><th scope="col">Add music</th></tr></thead>
 <tbody data-stagger="90">
-<tr><td>1G–5G, photo, mini, nano 1G / 2G</td><td>none</td><td class="yes">Yes</td></tr>
-<tr><td>Classic, nano 3G / 4G</td><td>hash58</td><td class="yes">Yes, once Mixtape reads its ID</td></tr>
-<tr><td>nano 5G and later</td><td>hash72 / hashAB</td><td class="no">Read only</td></tr>
+<tr><td>4G, photo, mini, 5G and 5.5G (video), nano 1G / 2G</td><td>none</td><td class="yes">Yes, if its model can be told</td></tr>
+<tr><td>Classic, nano 3G / 4G</td><td>hash58</td><td class="yes">Yes, once its ID is on it*</td></tr>
+<tr><td>nano 5G and later</td><td>hash72 / hashAB</td><td class="no">No, and not every one can be read</td></tr>
+<tr><td>1G–3G, shuffle, and any with Rockbox or Encore OS</td><td>none</td><td class="no">Read only for now</td></tr>
 </tbody>
 </table>
 </div>
-<p class="cap">Writing to hash58 iPods has had less testing on real devices than the others. The iPod shuffle and the iPod touch aren't supported.</p>
+<p class="cap">* Often it isn't. Then <a href="https://github.com/Erik1028/Mixtape/releases/tag/v0.24.1">Mixtape 0.24.1</a> puts it there once (<i>Read device ID</i>); that version also writes to iPods with Encore OS. Mixtape 1.0 is new: on real hardware it has copied to an iPod mini so far, everything else was tried on made-up iPods. The iPod touch isn't supported.</p>
 </section>
 
 <section class="block two" id="install" data-reveal>
 <div><h2>Download</h2></div>
 <div>
 <ol>
-<li><a href="https://github.com/Erik1028/Mixtape/releases/latest/download/Mixtape.exe" data-asset="^Mixtape\.exe$">Download Mixtape.exe<span class="size"> (187 MB)</span></a> and run it. No installer, nothing to set up.</li>
+<li><a href="https://github.com/Erik1028/Mixtape/releases/latest/download/Mixtape.exe" data-asset="^Mixtape\.exe$">Download Mixtape.exe<span class="size"> (11 MB)</span></a> and run it. No installer, nothing to set up.</li>
 <li>Plug in your iPod.</li>
 </ol>
-<p class="aside">Windows 10 or 11, 64-bit. Mixtape.exe is big because .NET comes inside it; the small zip needs the <a href="https://dotnet.microsoft.com/download/dotnet/8.0">.NET 8 Desktop Runtime</a>. Converting FLAC, OGG, Opus, WMA and videos needs <a href="https://ffmpeg.org/">FFmpeg</a> (<code>winget install Gyan.FFmpeg</code>), which Mixtape finds by itself. Lyrics and missing covers are looked up online by artist and title; Settings can turn that off.</p>
-<p class="aside">Windows SmartScreen may warn, because Mixtape isn't signed: <i>More info › Run anyway</i>. Back up your iPod before the first write. Problems? See <a href="https://github.com/Erik1028/Mixtape/blob/main/TROUBLESHOOTING.md">Troubleshooting</a>.</p>
+<p class="aside">Windows 10 or 11, 64-bit. If you used an earlier Mixtape, 1.0 takes over its music folders, playlists, settings and counts of plays. Converting FLAC, OGG, Opus, WMA and videos for the iPod needs <a href="https://ffmpeg.org/">FFmpeg</a> (<code>winget install Gyan.FFmpeg</code>), which Mixtape finds by itself. Lyrics are looked up online by artist, title and length, missing covers by artist and album; Settings can turn both off.</p>
+<p class="aside">Windows SmartScreen may warn, because Mixtape isn't signed: <i>More info › Run anyway</i>. Copy what is on your iPod to a safe place before you change it for the first time. Problems? See <a href="https://github.com/Erik1028/Mixtape/blob/main/TROUBLESHOOTING.md">Troubleshooting</a>.</p>
 <p class="aside">Found a bug, or have an idea? <a href="https://github.com/Erik1028/Mixtape/issues/new">Tell me on GitHub</a>. To hear about new versions, follow the <a href="https://github.com/Erik1028/Mixtape/releases.atom">releases feed</a> (RSS) or watch the repository's releases on GitHub.</p>
 </div>
 </section>
 
 <section class="block" data-reveal>
 <h2>Latest update</h2>
-<div class="latest" id="latest"><span class="v">v0.23.0</span><div><h3>Mixtape on OrbitOverlay's watch</h3><p>In OrbitOverlay 1.16 (the SteamVR overlay), the watch's Now playing card shows Mixtape's song while Mixtape plays, and opens into a full player: what's playing, Up Next, your songs, albums and playlists, and synced lyrics.</p><p><a href="https://github.com/Erik1028/Mixtape/releases/tag/v0.23.0">Release notes</a> · 19 Oct 2026</p></div></div>
+<div class="latest" id="latest"><span class="v">v1.0.0</span><div><h3>Written anew in Rust</h3><p>Mixtape is one file of 11 MB now instead of 187 and needs no .NET. It takes over your music folders, playlists, settings and counts of plays from the earlier version.</p><p><a href="https://github.com/Erik1028/Mixtape/releases/tag/v1.0.0">Release notes</a> · 27 Dec 2026</p></div></div>
 </section>
 
 </main>
