@@ -10,9 +10,10 @@ Mixtape's next version. Until it can do all that the C# app can, that one stays 
 | 2c. Its playlists, and what it says of its songs (title, artist, stars and so on) | done, tried on folders like iPods only |
 | 2d. Deleting songs from it; copying a playlist of this computer to it, as a playlist | done, tried on folders like iPods only |
 | 2e. Copying songs and playlists from it to this computer | done, tried on folders like iPods only |
+| 2f. Playlists by rules, and its own page: the Doctor, tidying of tags, notes, going back to an earlier list, a report | done, tried on folders like iPods only |
 | 3. The player | plays without gaps or fades songs into each other, all equally loud if wished, equalizer; finds its way back when the sound output goes |
-| 4. The window | the music folder, albums, artists, playlists, search, iPods, a menu on the right button, the player and its sound, the queue, lyrics, a sleep timer, settings, a small window, Windows' media buttons; what changes moves |
-| 5. Still only in the C# app | covers as a grid and Cover Flow, choosing several songs at once, the page "Home", stars and counts of plays in the lists, playlists by rules, the other looks and colors, Hungarian, videos and photos, covers for the iPod, covers from the internet, Discord, the phone |
+| 4. The window | the music folder, albums, artists, playlists, search, iPods, a menu on the right button, the player and its sound, the queue, lyrics, a sleep timer, settings, a small window, Windows' media buttons, covers as a grid, several songs at once, Home, Listening, stars and counts of plays; what changes moves |
+| 5. Still only in the C# app | Cover Flow, the other looks and colors, Hungarian, covers from the internet, videos and photos, covers for the iPod, Discord, the phone |
 
     cargo build --release                                  target\release\mixtape-cli.exe
     cargo build --release -p mixtape-app                   target\release\mixtape-rust.exe, the window
@@ -93,6 +94,26 @@ all others. The big one is hidden meanwhile, and its cross brings that back.
 
 With any of the switches for tests a real iPod is neither shown nor written to (`ipod::only_pretend`): only `--ipod`
 folders and folders with a letter given by `subst`.
+
+How often a song of this computer was heard, and its stars, are in `plays.json` beside the settings (`app/src/plays.rs`); on the
+first start those of the C# app are taken over. A song counts once half of it was heard, or four minutes. An iPod counts for
+itself; what it has noted since the last change to its list is shown, and goes into the list with the next change.
+
+A playlist by rules (`app/src/smart.rs`) is an ordinary one for the iPod. Its rules are on this computer, in `smart.json`
+beside the settings, and it is filled anew whenever something is written to that iPod.
+
+The iPod's page (`app/src/ui/device.rs`) has the Library Doctor (`app/src/doctor.rs`): songs without a file go out of the list,
+of songs that are there twice the best file stays, with the plays of both and in all playlists, and files that no song
+belongs to are deleted, but only if that is ticked, and never one that came within the last hour or while iTunes works
+with the iPod. What was found is looked for once more before anything is changed. "Tidy tags" (`app/src/tidy.rs`) changes names that
+are written in several ways, in the list only. Notes are the text files that an iPod shows under Extras; one that was changed
+by somebody else meanwhile is neither written over nor deleted.
+
+Beside the iPod's list there is one from before the last change (`iTunesDB.bak`) and one from before the very first
+(`iTunesDB.original`). "Go back" brings either of them back (the end of `core/src/put.rs`); the plays, the stars and the lists that
+were made on the iPod stay. While it does, the copy has the name `iTunesDB.kept`, so that it is still known if the iPod is pulled out
+in the middle; a list that nobody can read is put aside as `iTunesDB.damaged`. This is the only thing that can be done with an iPod
+whose list is damaged or gone.
 
 "Play next" and "Add to queue" in the menu of the right button (`app/src/ui/menu.rs`, also on the menu key and Shift+F10)
 put songs after the present one, before the rest of the list; "Up next" on the strip shows them, and there they can be moved.
