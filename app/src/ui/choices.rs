@@ -10,7 +10,7 @@ use crate::notes::{self, Note};
 use crate::tidy::{self, Fix};
 
 const WIDE: f32 = 620.0;
-const NOTE: &str = "The iPod shows it under Extras, Notes, by this name.";
+pub(super) const NOTE: &str = "The iPod shows it under Extras, Notes, by this name.";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -137,7 +137,7 @@ impl Dialog {
     }
 
     fn of_tidy(place: Place, fixes: Vec<Fix>, tracks: Vec<mixtape_core::read::Track>) -> Dialog {
-        let row = |(id, f): (usize, &Fix)| Choice { id, on: Some(true), name: if f.spaces { format!("“{}”", f.from) } else { f.from.clone() }, note: f.to.clone(), right: format!("{}  ·  {}", f.tag.name(), count(f.songs, "song")), more: vec![] };
+        let row = |(id, f): (usize, &Fix)| Choice { id, on: Some(true), name: if f.spaces { format!("“{}”", f.from) } else { f.from.clone() }, note: f.to.clone(), right: if f.by.is_empty() { format!("{}  ·  {}", f.tag.name(), count(f.songs, "song")) } else { format!("{} by {}  ·  {}", f.tag.name(), f.by, count(f.songs, "song")) }, more: vec![] };
         let rows: Vec<_> = fixes.iter().enumerate().map(row).collect();
         let note = if rows.is_empty() { "" } else { "Only the iPod's list is changed, not the songs' files. Untick what is meant to be so." };
         let mut dialog = Dialog::new(place, What::Tidy(fixes, tracks), "Tidy tags", "Tidy");
@@ -200,7 +200,7 @@ impl Dialog {
                 strays: if has(2) { found.strays.clone() } else { vec![] },
             }),
             What::Tidy(fixes, _) => Change::Tidy(all.chosen().map(|i| fixes[i].clone()).collect()),
-            What::Back => Change::Restore { first: has(1) },
+            What::Back(kept) => Change::Restore { first: has(1), age: kept[has(1) as usize]? },
             _ => return None,
         })
     }
@@ -251,9 +251,12 @@ impl Ui {
     pub fn told(&mut self, root: &Path, care: &Care, seen: Result<Seen, String>) {
         let is_it = |d: &mut Dialog| d.place.as_deref() == Some(root) && matches!(&d.what, What::Looking(c, ..) if c == care);
         let Some(Dialog { what: What::Looking(_, _, before), .. }) = self.dialog.take_if(is_it) else {
-            // That a note wasn't written has to be said all the same.
+            // Nobody waits for it any more; but that a note wasn't written has to be said all the same, and here it is again.
+            let aside = self.aside.iter().position(|(r, c, _)| r == root && c == care).map(|i| self.aside.remove(i).2);
             if let (Err(why), Care::Note(..) | Care::NoteOut(_)) = (seen, care) {
                 self.say(why);
+                self.unwritten.extend(aside);
+                self.bring_back();
             }
             return;
         };
@@ -268,15 +271,37 @@ impl Ui {
             (_, None) => before.map(|b| *b).filter(|b| matches!(b.what, What::Note(..))),
             (Ok(Seen::Found(found)), Some(ipod)) => Some(Dialog::of_found(place, found, &ipod)),
             (Ok(Seen::Tidy(fixes, tracks)), _) => Some(Dialog::of_tidy(place, fixes, tracks)),
-            (Ok(Seen::Notes(notes)), _) => Some(Dialog::of_notes(place, notes)),
+            (Ok(Seen::Notes(notes)), Some(ipod)) => Some(Dialog { whose: Some(ipod.facts.whose.clone()), ..Dialog::of_notes(place, notes) }),
         };
         self.hover = self.hit(self.mouse);
+    }
+
+    /// A note that wasn't written, once there is nothing in its way. True if there was one.
+    pub(super) fn bring_back(&mut self) -> bool {
+        if self.unwritten.is_empty() || self.is_asking() || self.mini || self.menu.is_some() || self.files_over || self.is_carrying() {
+            return false;
+        }
+        self.dialog = Some(*self.unwritten.remove(0));
+        self.hover = self.hit(self.mouse);
+        true
+    }
+
+    /// Is there anything written that isn't saved? Then that is said once before the window closes, and it stays open.
+    pub fn keeps_open(&mut self) -> bool {
+        let mut open = self.dialog.as_mut().filter(|d| d.is_unsaved());
+        if open.is_none() && !self.unwritten.is_empty() {
+            (self.prefs, self.question) = (None, None);
+            self.close_menu();
+            self.dialog = Some(*self.unwritten.remove(0));
+            open = self.dialog.as_mut();
+        }
+        open.filter(|d| !d.warns).map(Dialog::warn).is_some()
     }
 
     /// Which list is to come back?
     pub fn ask_back(&mut self) {
         let Some(ipod) = self.ipod().cloned() else { return };
-        if let Some(why) = self.is_copied(&ipod.root) {
+        if let Some(why) = self.is_written(&ipod.root) {
             return self.say(why);
         }
         let row = |id: usize, name: &str| ipod.facts.kept[id].map(|t| Choice { id, on: Some(false), name: name.into(), note: format!("The list of {}", when(t).to_lowercase_first()), ..Choice::default() });
@@ -284,7 +309,7 @@ impl Ui {
         let mut rows: Vec<_> = [row(0, "Before the last change"), row(1, "Before the very first change by Mixtape").filter(|_| !same)].into_iter().flatten().collect();
         let Some(first) = rows.first_mut() else { return };
         first.on = Some(true);
-        let mut dialog = Dialog::new(Some(ipod.root.clone()), What::Back, "Go back to an earlier song list", "Go back");
+        let mut dialog = Dialog::new(Some(ipod.root.clone()), What::Back(ipod.facts.kept), "Go back to an earlier song list", "Go back");
         dialog.note = "Playlists and names are as they were then. Songs whose files are deleted don't come back.".into();
         dialog.choices = Some(Box::new(Choices::new(Kind::Back, rows, "")));
         self.dialog = Some(dialog);
@@ -363,7 +388,7 @@ impl Ui {
                     let note = notes[i as usize].clone();
                     let title = format!("Delete the note “{}”?", note.name);
                     let mut ask = Dialog::new(d.place, What::NoteOut(note, notes), title, "Delete");
-                    (ask.note, ask.careful) = ("It is only on the iPod: it will be gone for good.".into(), true);
+                    (ask.note, ask.careful, ask.whose) = ("It is only on the iPod: it will be gone for good.".into(), true, d.whose);
                     self.dialog = Some(ask);
                     return;
                 }
@@ -376,8 +401,15 @@ impl Ui {
     /// One of them, or a new one.
     fn open_note(&mut self, d: Dialog, i: Option<usize>) {
         if let What::Notes(notes) = d.what {
-            self.dialog = Some(Dialog::of_note(d.place, i.map(|i| notes[i].clone()), notes));
+            let mut note = Dialog::of_note(d.place, i.map(|i| notes[i].clone()), notes);
+            note.whose = d.whose;
+            self.dialog = Some(note);
         }
+    }
+
+    /// Which iPod is there now.
+    fn whose(&self, root: Option<&Path>) -> Option<String> {
+        self.ipods.iter().find(|(i, _)| Some(i.root.as_path()) == root).map(|(i, _)| i.facts.whose.clone())
     }
 
     /// The button at the left of the notes.
@@ -390,28 +422,29 @@ impl Ui {
     /// One step back: from what a row is about to all of them, from a note to all notes, or out.
     pub(super) fn leave_dialog(&mut self) {
         let Some(mut d) = self.dialog.take() else { return };
-        if let What::Note(was, _) = &d.what && !d.warns {
-            let now = (d.lines[0].field.text(), d.pad.as_ref().map(|p| p.field.text()).unwrap_or_default());
-            if now != was.as_ref().map(|n| (n.name.clone(), n.text.clone())).unwrap_or_default() {
-                (d.note, d.warns) = ("What you wrote isn't saved. Once more, and it is gone.".into(), true);
-                self.dialog = Some(d);
-                return;
-            }
+        if d.is_unsaved() && !d.warns {
+            d.warn();
+            self.dialog = Some(d);
+            return;
         }
-        if let Some(all) = d.choices.as_mut().filter(|a| a.open.is_some()) {
+        if let (What::Looking(care @ Care::Note(..), _, Some(before)), Some(root)) = (&mut d.what, &d.place) {
+            // It is still being written, and that may fail.
+            self.aside.push((root.clone(), care.clone(), std::mem::replace(before, Box::new(Dialog::of_notes(None, vec![])))));
+        } else if let Some(all) = d.choices.as_mut().filter(|a| a.open.is_some()) {
             (all.open, all.first) = (None, 0);
             self.dialog = Some(d);
         } else if let What::Note(_, notes) | What::NoteOut(_, notes) = d.what {
-            self.dialog = Some(Dialog::of_notes(d.place, notes));
+            self.dialog = Some(Dialog { whose: d.whose, ..Dialog::of_notes(d.place, notes) });
         }
     }
 
     /// A note is written or deleted.
     pub(super) fn finish_note(&mut self, d: Dialog, acts: &mut Vec<Act>) {
         let Some(root) = d.place.clone() else { return };
-        // Another drive may have its letter by now.
-        if self.ipods.iter().all(|(i, _)| i.root != root) {
-            self.say("The iPod isn't there any more".into());
+        // Another one may have its letter by now.
+        let there = self.whose(Some(&root));
+        if there.is_none() || there != d.whose {
+            self.say(if there.is_none() { "The iPod isn't there any more" } else { "This is another iPod than the one that the note is for" }.into());
             self.dialog = Some(d);
             return;
         }

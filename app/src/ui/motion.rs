@@ -232,7 +232,7 @@ impl Ui {
             self.hover = self.hit(self.mouse);
             dirty = Dirty::All;
         }
-        if self.ask_files() {
+        if self.bring_back() || self.ask_files() {
             dirty = Dirty::All;
         }
         if self.is_looking() {

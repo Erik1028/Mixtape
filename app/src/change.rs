@@ -59,8 +59,9 @@ pub enum Change {
     Cure(Cure),
     /// These tags are written in the other way.
     Tidy(Vec<Fix>),
-    /// The list as it was before the last change; or else before the very first one.
-    Restore { first: bool },
+    /// The list as it was before the last change; or else before the very first one. It is that old, by its file: another
+    /// change may have come in between.
+    Restore { first: bool, age: i64 },
 }
 
 /// One that is being written.
@@ -87,14 +88,19 @@ impl Drop for Changing {
 fn apply(root: &Path, change: &Change, smarts: &[Smart], data: &Path) -> Result<String, String> {
     // One of them says where a good list is: it must be heard.
     let there = |why: Error| if root.join("iPod_Control").is_dir() || matches!(why, Error::NotRestored(_)) { why.to_string() } else { "The iPod was disconnected".into() };
-    if let Change::Restore { first } = change {
+    if let Change::Restore { first, age } = change {
         // The one that is there may be damaged: that is no reason not to go back.
         if !ipod::may_write(root) {
             return Err("This is a test: a real iPod is only read".into());
         }
-        let kept = std::fs::read(&copies(root)[*first as usize]).map_err(|_| "That copy of the song list isn't there any more".to_string())?;
+        let copy = &put::copies(root)[*first as usize];
+        let now = ipod::age(copy).ok_or("That copy of the song list isn't there any more")?;
+        // FAT32 counts in steps of two seconds.
+        if now.abs_diff(*age) > 2 {
+            return Err("The iPod's list was changed meanwhile. Look once more which one is to come back".into());
+        }
         let device = Device::find(root, ipod::space(root).map_or(0, |s| s.1)).ok_or("The iPod isn't there")?;
-        let songs = put::go_back(device, &kept).map_err(there)?;
+        let songs = put::go_back(device, copy).map_err(there)?;
         return Ok(format!("The earlier song list is back, with {}", count(songs)));
     }
     let mut writer = copy::open(root)?;
@@ -265,14 +271,12 @@ impl Change {
     }
 }
 
-/// The copies of an iPod's list that are kept beside it: from before the last change, and from before the very first.
-pub fn copies(root: &Path) -> [PathBuf; 2] {
-    ["iTunesDB.bak", "iTunesDB.original"].map(|name| root.join("iPod_Control").join("iTunes").join(name))
-}
-
 /// What was found is looked for once more: only what is still so is put right.
 fn cure(mut writer: Writer, wish: &Cure, smarts: &[Smart], data: &Path) -> Result<String, Error> {
     let refused = |why: String| Error::Refused(why);
+    if doctor::is_in_use(&writer.device().root) {
+        return Err(refused("Another program is working with this iPod. Close it first".into()));
+    }
     let mut left = Left::clean(data, &writer);
     let library = writer.library()?;
     let now = doctor::still(wish, &doctor::examine(writer.device(), &library, false).map_err(refused)?);

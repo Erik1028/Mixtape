@@ -84,7 +84,8 @@ impl Text {
     /// How far from the left each place between letters is, the one before the first and the one after the last too.
     pub fn stops(&mut self, font: Font, text: &str) -> Vec<f32> {
         self.choose(font);
-        let wide: Vec<u16> = text.encode_utf16().collect();
+        // As it is drawn: a tab is a space.
+        let wide: Vec<u16> = text.encode_utf16().map(|c| if c < 32 { 32 } else { c }).collect();
         let mut ends = vec![0i32; wide.len()];
         let mut size = SIZE::default();
         if !wide.is_empty() {

@@ -2,7 +2,6 @@
 //! A thread of its own looks when it starts, when Windows says that a drive came or went, and when asked.
 #![allow(unsafe_code)]
 
-use crate::change::copies;
 use crate::library::{self, Found, Track};
 use mixtape_core::device::{Device, System};
 use mixtape_core::edit::Database;
@@ -69,6 +68,8 @@ pub struct Facts {
     pub number: Option<String>,
     pub serial: Option<String>,
     pub guid: Option<String>,
+    /// What tells this iPod from any other that may have its letter next.
+    pub whose: String,
     /// By what it is, it can be written to; so a damaged list can be replaced.
     pub writable: bool,
     /// How its list has to be signed.
@@ -322,6 +323,12 @@ pub fn space(root: &Path) -> Option<(u64, u64)> {
     Some((free, all))
 }
 
+/// When it was changed last.
+pub fn age(file: &Path) -> Option<i64> {
+    let time = std::fs::metadata(file).and_then(|m| m.modified()).ok()?;
+    time.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64)
+}
+
 fn find(roots: impl Iterator<Item = PathBuf>, known: &[Arc<Ipod>]) -> Vec<Arc<Ipod>> {
     let roots = roots.filter(|r| r.join("iPod_Control").is_dir());
     let read = |root: PathBuf| {
@@ -350,19 +357,24 @@ fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
     let device = Device::find(root, space.map_or(0, |s| s.1))?;
     let model = device.model.or(device.model_number.as_deref()).unwrap_or("iPod").to_string();
     let system = System::find(root);
+    let kept = put::copies(root).map(|copy| age(&copy));
+    let is_there = device.database().is_file();
     let mut refuses = put::refusal(&device, &system);
+    let writable = may_write(root) && put::may_go_back(&device, &system);
     if !may_write(root) {
         refuses = Some("This is a test: a real iPod is only read".into());
-    } else if !device.database().is_file() {
+    } else if writable && kept != [None, None] && (refuses.is_some() || !is_there) {
+        refuses = Some(format!("This iPod's song list is {}. “Go back…” on its page brings an earlier one back", if is_there { "damaged" } else { "gone" }));
+    } else if !is_there {
         refuses = refuses.or(Some("This iPod has no song list yet: it has to be set up in iTunes first".into()));
     }
-    let age = |file: PathBuf| std::fs::metadata(file).and_then(|m| m.modified()).ok()?.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64);
     let facts = Facts {
         used: [0, 0, size_of(&root.join("Photos").join("Thumbs"))],
         known_by: device.known_by,
         number: device.model_number.clone(),
         serial: device.serial.clone(),
         guid: device.guid.clone(),
+        whose: device.guid.clone().or(device.serial.clone()).unwrap_or_default(),
         signature: match device.scheme {
             Scheme::None => "None needed",
             Scheme::Hash58 => "hash58",
@@ -370,8 +382,8 @@ fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
             Scheme::HashAb => "hashAB",
             Scheme::Unknown => "Not known",
         },
-        writable: refuses.is_none() && may_write(root),
-        kept: copies(root).map(age),
+        writable,
+        kept,
         skipped: vec![],
     };
     let mut ipod = Ipod { facts, root: root.into(), name: model.clone(), model, system: system.name(), space, refuses, stamp, read: Some(now), ..Ipod::default() };
@@ -432,7 +444,7 @@ fn fill(ipod: &mut Ipod, device: &Device, library: Library) {
             continue;
         }
         let location = t.location.as_deref().unwrap_or_default();
-        if let Some(kind) = not_for_encore(t.file_type.as_deref().unwrap_or_default(), location) {
+        if let Some(kind) = not_for_encore(t) {
             match ipod.facts.skipped.iter_mut().find(|s| s.0 == kind) {
                 Some((_, n)) => *n += 1,
                 None => ipod.facts.skipped.push((kind, 1)),
@@ -453,6 +465,9 @@ fn fill(ipod: &mut Ipod, device: &Device, library: Library) {
             if !p.name.trim().is_empty() {
                 ipod.name = p.name.trim().into();
             }
+            if ipod.facts.whose.is_empty() {
+                ipod.facts.whose = format!("{:x}", p.pid);
+            }
             continue;
         }
         let name = if p.name.trim().is_empty() { "Without a name".into() } else { p.name.trim().to_string() };
@@ -461,11 +476,14 @@ fn fill(ipod: &mut Ipod, device: &Device, library: Library) {
 }
 
 /// Encore OS plays FLAC and Apple Lossless; None if it is one of those.
-fn not_for_encore(kind: &str, location: &str) -> Option<&'static str> {
-    let ending = location.rsplit('.').next().unwrap_or_default().to_lowercase();
-    match (ending.as_str(), kind) {
+fn not_for_encore(t: &mixtape_core::read::Track) -> Option<&'static str> {
+    let ending = t.location.as_deref().unwrap_or_default().rsplit('.').next().unwrap_or_default().to_lowercase();
+    // The other Mixtape called all of these AAC once. That is never so large.
+    let kbps = if t.bitrate > 0 { t.bitrate as u64 } else { (t.file_size as u64 * 8).checked_div(t.length_ms as u64).unwrap_or(0) };
+    match (ending.as_str(), t.file_type.as_deref().unwrap_or_default()) {
         ("flac", _) => None,
         (_, kind) if kind.contains("Lossless") => None,
+        ("m4a" | "m4b", _) if kbps >= 500 => None,
         ("mp3", _) => Some("MP3"),
         ("wav", _) => Some("WAV"),
         ("aif" | "aiff", _) => Some("AIFF"),

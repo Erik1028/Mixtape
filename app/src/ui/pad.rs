@@ -37,7 +37,7 @@ impl Pad {
         self.changed();
     }
 
-    fn changed(&mut self) {
+    pub fn changed(&mut self) {
         self.lines.clear();
         (self.goal, self.moved) = (None, true);
     }

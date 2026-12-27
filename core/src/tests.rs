@@ -103,7 +103,7 @@ fn a_save_keeps_the_first_and_the_last_one() {
     for title in ["Egy", "Kettő"] {
         assert!(db.edit_track(101, &TrackEdit { title: Some(title), ..Default::default() }));
         let bytes = db.to_bytes().unwrap();
-        safe_write::write(&path, &bytes, expected(&bytes)).unwrap();
+        safe_write::write(&path, &bytes, None, expected(&bytes)).unwrap();
         versions.push(bytes);
     }
     let there = |name| fs::read(folder.file(name)).unwrap();
@@ -131,10 +131,10 @@ fn a_bad_one_never_stays() {
     ];
     for (what, bytes, expected) in &bad {
         fs::write(&path, &good).unwrap();
-        assert!(matches!(safe_write::write(&path, bytes, *expected), Err(Error::NotVerified(_) | Error::Damaged(_))), "{what}");
+        assert!(matches!(safe_write::write(&path, bytes, None, *expected), Err(Error::NotVerified(_) | Error::Damaged(_))), "{what}");
         assert!(fs::read(&path).unwrap() == good, "{what}: the earlier one is not back");
         fs::remove_file(&path).unwrap();
-        assert!(safe_write::write(&path, bytes, *expected).is_err() && !path.exists(), "{what}: left where there was none");
+        assert!(safe_write::write(&path, bytes, None, *expected).is_err() && !path.exists(), "{what}: left where there was none");
     }
 }
 
@@ -149,7 +149,7 @@ fn a_locked_database_is_left_alone() {
     let mut db = Database::parse(&good).unwrap();
     db.edit_track(101, &TrackEdit { title: Some("x"), ..Default::default() });
     let bytes = db.to_bytes().unwrap();
-    let result = safe_write::write(&path, &bytes, expected(&bytes));
+    let result = safe_write::write(&path, &bytes, None, expected(&bytes));
     let there = fs::read(&path).unwrap();
     assert!(if result.is_ok() { there == bytes } else { there == good }, "{result:?}");
     for file in fs::read_dir(&folder.0).unwrap() {
@@ -181,6 +181,18 @@ fn plays_are_added_once_or_not_at_all() {
         assert!(play_counts::fold(&entries, &mut db).unwrap());
         assert_eq!((last(&db), library.tracks[0].last_played, library.tracks[1].last_played), (is, is, 0));
     }
+    // The iPod was pulled out before the file went: the same plays aren't added again, but one from a second later is.
+    let plays = |entries: &[Entry], db: &mut Database| {
+        let mut library = Library::read(&db.to_bytes().unwrap()).unwrap();
+        play_counts::show(entries, db, &mut library);
+        assert!(play_counts::fold(entries, db).unwrap());
+        let now = Library::read(&db.to_bytes().unwrap()).unwrap().tracks[0].play_count;
+        assert_eq!(library.tracks[0].play_count, now);
+        now
+    };
+    let first = |last: u32| [Entry { plays: 2, last, rating: 0 }, Entry { plays: 0, last: 0, rating: 60 }];
+    let was = plays(&first(day + 20), &mut db);
+    assert_eq!([day + 20, day + 21, 0, 0, day + 21].map(|t| plays(&first(t), &mut db) - was), [0, 2, 4, 6, 6]);
     let before = db.to_bytes().unwrap();
     assert!(!play_counts::fold(&entries[..1], &mut db).unwrap(), "a file for another number of songs");
     assert!(!play_counts::fold(&[Entry::default(); 2], &mut db).unwrap(), "nothing in it");
@@ -361,7 +373,11 @@ fn songs_are_put_onto_an_ipod() {
     assert_eq!(fs::read(Device::find(&root, 0).unwrap().file(&location).unwrap()).unwrap(), fs::read(&one).unwrap());
     let master = after.playlists.iter().find(|p| p.is_master).unwrap();
     assert!(after.tracks[before.tracks.len()..].iter().all(|t| master.tracks.contains(&t.id) && t.dbid != 0));
-    assert_eq!(fs::read(list.with_file_name("iTunesDB.bak")).unwrap(), db);
+    // The copy is the list as it was, but it says what was noted on the iPod: nothing else does any more.
+    let kept = fs::read(list.with_file_name("iTunesDB.bak")).unwrap();
+    let copy = Library::read(&kept).unwrap();
+    assert!(sign::matches(&kept, guid) == Some(true) && copy.tracks.len() == before.tracks.len());
+    assert!(copy.tracks.iter().zip(&before.tracks).all(|(a, b)| (a.id, &a.title, a.play_count, a.rating) == (b.id, &b.title, b.play_count + 3, 80)));
 
     // Left over from a time when it was pulled out: only what we made, and only if it isn't listed.
     fs::write(music.join("F00/ipcm1.mp3"), "left").unwrap();

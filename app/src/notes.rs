@@ -1,7 +1,7 @@
 //! Notes on an iPod: text files in its folder "Notes", which it shows under Extras. Nothing here touches its list of
 //! songs, so this works on every iPod.
 
-use crate::ipod;
+use crate::{ipod, letters};
 use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
 
@@ -52,29 +52,9 @@ pub fn read(bytes: &[u8]) -> String {
         [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
         [0xFF, 0xFE, ..] => wide(u16::from_le_bytes),
         [0xFE, 0xFF, ..] => wide(u16::from_be_bytes),
-        // Older programs write each letter as one byte.
-        _ => String::from_utf8(bytes.to_vec()).unwrap_or_else(|_| bytes.iter().map(|b| old_letter(*b)).collect()),
+        _ => String::from_utf8(bytes.to_vec()).unwrap_or_else(|_| letters::read(bytes)),
     };
     text.replace("\r\n", "\n").replace('\r', "\n")
-}
-
-/// As Windows writes in the middle of Europe, as far as Hungarian needs it.
-fn old_letter(b: u8) -> char {
-    match b {
-        0xD5 => 'Ő',
-        0xF5 => 'ő',
-        0xDB => 'Ű',
-        0xFB => 'ű',
-        0x80 => '€',
-        0x84 => '„',
-        0x85 => '…',
-        0x91 | 0x92 => '’',
-        0x93 => '“',
-        0x94 => '”',
-        0x96 => '–',
-        0x97 => '—',
-        b => b as char,
-    }
 }
 
 /// How it is written there.
@@ -106,11 +86,34 @@ fn may(root: &Path) -> Result<()> {
     if root.join("iPod_Control").is_dir() { Ok(()) } else { Err(Error::other("the iPod isn't there any more")) }
 }
 
+/// Is this note still there as it was? There may be another one by its name: somebody else has written it, or it is
+/// another iPod.
+fn is_still(root: &Path, note: &Note) -> Result<bool> {
+    match std::fs::read(folder(root).join(&note.file)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        there => Ok(read(&there?) == note.text),
+    }
+}
+
+/// One that is only to be read can't be written over, or deleted.
+fn open_up(file: &Path) {
+    if let Ok(mut may) = std::fs::metadata(file).map(|m| m.permissions()) && may.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)] // FAT knows nothing of users
+        may.set_readonly(false);
+        let _ = std::fs::set_permissions(file, may);
+    }
+}
+
 /// A new one, or `was` with another text and maybe another name. No other note is ever written over.
 pub fn write(root: &Path, was: Option<&Note>, name: &str, text: &str) -> Result<()> {
     may(root)?;
     let folder = folder(root);
     std::fs::create_dir_all(&folder)?;
+    // Else it is a new one.
+    let was = match was {
+        Some(was) if is_still(root, was)? => Some(was),
+        _ => None,
+    };
     let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
     let file = match was {
         Some(was) if was.name == name.trim() => was.file.clone(),
@@ -122,23 +125,30 @@ pub fn write(root: &Path, was: Option<&Note>, name: &str, text: &str) -> Result<
     };
     // Whole or not at all.
     let new = folder.join(".new");
-    let put = std::fs::write(&new, written(text)).and_then(|()| std::fs::File::options().write(true).open(&new)?.sync_all()).and_then(|()| std::fs::rename(&new, folder.join(&file)));
+    let put = std::fs::write(&new, written(text)).and_then(|()| std::fs::File::options().write(true).open(&new)?.sync_all()).and_then(|()| {
+        open_up(&folder.join(&file));
+        std::fs::rename(&new, folder.join(&file))
+    });
     if put.is_err() {
         let _ = std::fs::remove_file(&new);
     }
     put?;
-    match was {
-        Some(was) if !same(&was.file, &file) => std::fs::remove_file(folder.join(&was.file)),
-        _ => Ok(()),
+    // It is written: if the one by its old name can't go, that one is seen in the list.
+    if let Some(was) = was.filter(|w| !same(&w.file, &file)) {
+        open_up(&folder.join(&was.file));
+        let _ = std::fs::remove_file(folder.join(&was.file));
     }
+    Ok(())
 }
 
 pub fn delete(root: &Path, note: &Note) -> Result<()> {
     may(root)?;
-    match std::fs::remove_file(folder(root).join(&note.file)) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        done => done,
+    let file = folder(root).join(&note.file);
+    if !is_still(root, note)? {
+        return if file.exists() { Err(Error::other("it was changed meanwhile")) } else { Ok(()) };
     }
+    open_up(&file);
+    std::fs::remove_file(file)
 }
 
 #[cfg(test)]
@@ -163,6 +173,7 @@ mod tests {
         assert_eq!(all(&root).unwrap().iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["Bevásárlás hét", "bevásárlás hét (2)", "Note"]);
         // Another text; another name; and the name of one that is there.
         write(&root, Some(&one), "Bevásárlás hét", "vaj").unwrap();
+        let one = all(&root).unwrap().remove(0);
         write(&root, Some(&one), "NOTE", "vaj 2").unwrap();
         let now = all(&root).unwrap();
         assert_eq!(now.iter().map(|n| (n.name.as_str(), n.text.as_str())).collect::<Vec<_>>(), [("bevásárlás hét (2)", "x"), ("Note", "névtelen"), ("NOTE (2)", "vaj 2")]);
@@ -177,6 +188,43 @@ mod tests {
         assert_eq!(now.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["x", "Arvíztűrő", "nagy és kicsi", "aő"]);
         write(&root, Some(&now[1]), "Instructions", "más").unwrap();
         assert_eq!(std::fs::read(root.join("Notes/Instructions")).unwrap(), "\u{feff}más".as_bytes());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_note_that_is_another_one_by_now() {
+        let root = std::env::temp_dir().join(format!("mixtape-notes-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("iPod_Control")).unwrap();
+        let now = || all(&root).unwrap().into_iter().map(|n| (n.name, n.text)).collect::<Vec<_>>();
+        let is = |name: &str, text: &str| (name.to_string(), text.to_string());
+        write(&root, None, "List", "one").unwrap();
+        let was = all(&root).unwrap().remove(0);
+        // Another iPod has this letter, or it was written elsewhere: both stay, by whatever name.
+        std::fs::write(root.join("Notes/List.txt"), "another").unwrap();
+        write(&root, Some(&was), "List", "one and two").unwrap();
+        write(&root, Some(&was), "Todo", "three").unwrap();
+        assert_eq!(now(), [is("List", "another"), is("List (2)", "one and two"), is("Todo", "three")]);
+        assert!(delete(&root, &was).is_err() && now().len() == 3);
+        // It is gone: then it is a new one, once.
+        std::fs::remove_file(root.join("Notes/List.txt")).unwrap();
+        write(&root, Some(&was), "Else", "four").unwrap();
+        assert_eq!(now(), [is("Else", "four"), is("List (2)", "one and two"), is("Todo", "three")]);
+        // One that is only to be read is changed, renamed and deleted as any other.
+        let lock = |name: &str| {
+            let file = root.join("Notes").join(name);
+            let mut may = std::fs::metadata(&file).unwrap().permissions();
+            may.set_readonly(true);
+            std::fs::set_permissions(file, may).unwrap();
+        };
+        lock("Todo.txt");
+        write(&root, all(&root).unwrap().last(), "Todo", "five").unwrap();
+        lock("Todo.txt");
+        write(&root, all(&root).unwrap().last(), "Zero", "six").unwrap();
+        lock("Zero.txt");
+        assert_eq!(now(), [is("Else", "four"), is("List (2)", "one and two"), is("Zero", "six")]);
+        delete(&root, all(&root).unwrap().last().unwrap()).unwrap();
+        assert_eq!(now().len(), 2);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -62,11 +62,15 @@ pub struct Writer {
     warnings: usize,
     /// So many master playlists there are to be once it is written.
     masters: usize,
-    /// The iPod's own count of plays is in the new database, so its file has to go.
-    counted: bool,
+    /// The database with what the iPod itself has counted, before anything else is changed.
+    counted: Vec<u8>,
+    /// That is all of what its file says, so the file has to go.
+    is_counted: bool,
     /// The lists that were made on the iPod itself, and their files. It forgets them when its database changes. They are
     /// empty if they may belong to another database.
     on_the_go: Vec<(PathBuf, Vec<u32>)>,
+    /// The same as they will be in the new database.
+    made_there: Vec<Vec<u32>>,
     /// The folders in Music, and how many files are in each.
     folders: Vec<(String, usize)>,
     copied: Vec<PathBuf>,
@@ -101,7 +105,8 @@ impl Writer {
         }
         // By place in the list: so before anything is added to it.
         let counts = fs::read(counts_file(&device)).ok().and_then(|f| play_counts::parse(&f));
-        let counted = counts.as_ref().is_some_and(|c| play_counts::fold(c, &mut database).unwrap_or(false) || c.iter().all(|e| *e == Entry::default()));
+        let is_counted = counts.as_ref().is_some_and(|c| play_counts::fold(c, &mut database).unwrap_or(false) || c.iter().all(|e| *e == Entry::default()));
+        let counted = database.to_bytes()?;
 
         // These are by place, too. Another program may have changed the list since: the count of plays shows that, or else
         // the time does. (The iPod's own clock may be wrong, so that comes second.)
@@ -126,12 +131,17 @@ impl Writer {
         if folders.is_empty() {
             folders = (0..20).map(|i| (format!("F{i:02}"), 0)).collect();
         }
-        Ok(Writer { masters: database.master_count(), device, database, was, warnings: library.warnings.len(), counted, on_the_go, folders, copied: vec![], leaving: vec![] })
+        let made_there = on_the_go.iter().map(|(_, songs)| songs.clone()).collect();
+        Ok(Writer { masters: database.master_count(), device, database, was, warnings: library.warnings.len(), counted, is_counted, on_the_go, made_there, folders, copied: vec![], leaving: vec![] })
     }
 
     /// The iPod was pulled out once, and these files may have been left that nothing names: delete them. Those that
     /// can't be deleted now.
     pub fn clean(&self, left: Vec<Placed>) -> Vec<Placed> {
+        // Another program may have listed them by now.
+        if left.is_empty() || !fs::read(self.device.database()).is_ok_and(|now| now == self.was) {
+            return left;
+        }
         let Ok(library) = self.library() else { return left };
         let listed: HashSet<String> = library.tracks.iter().filter_map(|t| t.location.as_deref().map(plain)).collect();
         let stays = |(location, size): &Placed| {
@@ -189,23 +199,54 @@ impl Writer {
         Library::read(&self.database.to_bytes()?)
     }
 
-    /// Go back to a list that was kept, instead of all changes so far. What was heard since stays counted.
+    /// One song takes the place of another, which is to go, in the lists that were made on the iPod.
+    pub fn replace(&mut self, instead: &HashMap<u32, u32>) {
+        for songs in &mut self.made_there {
+            *songs = replaced(songs, instead);
+        }
+    }
+
+    /// Go back to a list that was kept, instead of all changes so far. What was heard since stays counted, and stars and
+    /// lists that wait on the iPod stay.
     fn restore(&mut self, then: &Library, mut database: Database) -> Result<()> {
-        let now = self.library_now()?;
+        let (before, now) = (self.library()?, self.library_now()?);
         let known: HashMap<u64, &Track> = then.tracks.iter().filter(|t| t.dbid != 0).map(|t| (t.dbid, t)).collect();
-        for (new, old) in now.tracks.iter().filter_map(|t| Some((t, *known.get(&t.dbid)?))) {
-            let (plays, last) = (new.play_count.max(old.play_count), new.last_played.max(old.last_played));
-            if (plays, last) != (old.play_count, old.last_played) {
-                database.edit_track(old.id, &TrackEdit { play_count: Some(plays), last_played: Some(last), ..TrackEdit::default() });
+        for (was, new) in before.tracks.iter().zip(&now.tracks) {
+            let Some(old) = known.get(&new.dbid) else { continue };
+            let edit = TrackEdit {
+                play_count: Some(new.play_count).filter(|n| *n > old.play_count),
+                last_played: Some(new.last_played).filter(|t| *t > old.last_played),
+                rating: Some(new.rating).filter(|r| *r != was.rating && *r != old.rating),
+                ..TrackEdit::default()
+            };
+            if (edit.play_count, edit.last_played, edit.rating) != (None, None, None) {
+                database.edit_track(old.id, &edit);
             }
         }
         // The numbers of the songs may be others there.
         let ids: HashMap<u32, u32> = now.tracks.iter().filter_map(|t| Some((t.id, known.get(&t.dbid)?.id))).collect();
-        for (_, songs) in &mut self.on_the_go {
+        for songs in &mut self.made_there {
             *songs = songs.iter().filter_map(|id| ids.get(id).copied()).collect();
         }
         (self.masters, self.database) = (database.master_count(), database);
         Ok(())
+    }
+
+    /// Instead of the list that is there. That one is kept with all that the iPod has noted: its files go now, so if
+    /// somebody goes back, nothing else says it any more.
+    fn write(&self) -> Result<()> {
+        let place = self.device.database();
+        if fs::read(&place)? != self.was {
+            return Err(Error::Refused("Another program has changed the iPod's song list meanwhile, so it was left alone".into()));
+        }
+        let mut before = Database::parse(&self.counted)?;
+        keep_on_the_go(&mut before, self.on_the_go.iter().map(|(_, songs)| &songs[..]))?;
+        let signed = |database: &Database| {
+            let mut bytes = database.to_bytes()?;
+            sign::sign(&mut bytes, self.device.scheme, self.device.guid.as_deref()).map(|()| bytes)
+        };
+        let expected = Expected { tracks: self.database.track_count(), masters: self.masters, warnings: self.warnings };
+        safe_write::write(&place, &signed(&self.database)?, Some(&signed(&before)?), expected)
     }
 
     /// Where its lists are, and what it is.
@@ -286,102 +327,161 @@ impl Writer {
         Ok((location, to, small))
     }
 
-    /// Write the list with all that was added and changed. Nothing is written if it is the same as before.
+    /// Write the list with all that was added and changed. Nothing is written if it is the same as before: what the iPod
+    /// has noted can wait.
     pub fn save(mut self) -> Result<Saved> {
         let added = self.copied.len();
-        let mut bytes = self.database.to_bytes()?;
-        if bytes == self.was {
+        if self.database.to_bytes()? == self.counted {
             return Ok(Saved::default());
         }
-        let place = self.device.database();
-        if fs::read(&place)? != self.was {
-            return Err(Error::Refused("Another program has changed the iPod's song list meanwhile, so it was left alone".into()));
-        }
-        if self.keep_on_the_go()? {
-            bytes = self.database.to_bytes()?;
-        }
-        sign::sign(&mut bytes, self.device.scheme, self.device.guid.as_deref())?;
-        let expected = Expected { tracks: self.database.track_count(), masters: self.masters, warnings: self.warnings };
-        match safe_write::write(&place, &bytes, expected) {
-            Ok(()) => {}
-            Err(why) => {
-                if matches!(why, Error::NotRestored(_)) {
-                    self.copied.clear(); // nobody knows which list is there now: it may name them
-                }
-                return Err(why);
+        keep_on_the_go(&mut self.database, self.made_there.iter().map(|songs| &songs[..]))?;
+        if let Err(why) = self.write() {
+            if matches!(why, Error::NotRestored(_)) {
+                self.copied.clear(); // nobody knows which list is there now: it may name them
             }
+            return Err(why);
         }
         self.copied.clear();
-        // Or they would be counted again the next time.
-        let done = |file: &Path| drop(fs::remove_file(file).or_else(|e| if file.exists() { fs::write(file, []) } else { Err(e) }));
+        // Going back was broken off once, and is over now: the last copy is another one.
+        let _ = fs::remove_file(self.device.database().with_file_name(HELD));
         // Those that didn't fit the old list must not fit the new one by accident.
         let aside = |file: &Path| {
             let mut name = file.as_os_str().to_owned();
             name.push(".bak");
-            fs::rename(file, name).unwrap_or_else(|_| done(file));
+            fs::rename(file, name).unwrap_or_else(|_| forget(file));
         };
         let counts = counts_file(&self.device);
-        if self.counted { done(&counts) } else { aside(&counts) }
+        if self.is_counted { forget(&counts) } else { aside(&counts) }
         self.on_the_go.iter().for_each(|(file, _)| aside(file));
         let left = self.leaving.iter().filter(|f| !delete(f)).count();
         Ok(Saved { added, left })
     }
 }
 
-impl Writer {
-    /// They become playlists as any other, as iTunes does it. True if there are any.
-    fn keep_on_the_go(&mut self) -> Result<bool> {
-        let there: HashSet<u32> = self.database.track_ids().flatten().collect();
-        let lists = Library::read(&self.database.to_bytes()?)?.playlists;
-        let mut names: HashSet<String> = lists.iter().map(|p| p.name.clone()).collect();
-        // It was pulled out after the list was written, before their files were put aside: they are there already.
-        let is_there = |songs: &[u32]| lists.iter().any(|p| p.name.starts_with("On-The-Go ") && p.tracks == songs);
-        let mut any = false;
-        for (_, songs) in &self.on_the_go {
-            let songs: Vec<u32> = songs.iter().copied().filter(|id| there.contains(id)).collect();
-            if !songs.is_empty() && !is_there(&songs) {
-                let name = (1..).map(|i| format!("On-The-Go {i}")).find(|n| names.insert(n.clone())).expect("endless");
-                let pid = self.database.create_playlist(&name)?;
-                any |= self.database.set_playlist(pid, &songs);
-            }
-        }
-        Ok(any)
+/// Lists that were made on the iPod become playlists as any other, as iTunes does it.
+fn keep_on_the_go<'a>(database: &mut Database, made_there: impl Iterator<Item = &'a [u32]>) -> Result<()> {
+    let mut made_there = made_there.filter(|songs| !songs.is_empty()).peekable();
+    if made_there.peek().is_none() {
+        return Ok(());
     }
+    let there: HashSet<u32> = database.track_ids().flatten().collect();
+    let lists = Library::read(&database.to_bytes()?)?.playlists;
+    let mut names: HashSet<String> = lists.iter().map(|p| p.name.clone()).collect();
+    // It was pulled out after the list was written, before their files were put aside: they are there already.
+    let is_there = |songs: &[u32]| lists.iter().any(|p| p.name.starts_with("On-The-Go ") && p.tracks == songs);
+    for songs in made_there {
+        let songs: Vec<u32> = songs.iter().copied().filter(|id| there.contains(id)).collect();
+        if !songs.is_empty() && !is_there(&songs) {
+            let name = (1..).map(|i| format!("On-The-Go {i}")).find(|n| names.insert(n.clone())).expect("endless");
+            let pid = database.create_playlist(&name)?;
+            database.set_playlist(pid, &songs);
+        }
+    }
+    Ok(())
 }
 
-/// Go back to a list that was kept: how many songs it has. The one that is there now, which may be damaged, is kept as
-/// any other that is written over.
-pub fn go_back(device: Device, kept: &[u8]) -> Result<usize> {
+/// The list from before the last change, the one from before the very first, the first of them while it comes back, and
+/// one that nobody could read.
+const LAST: &str = "iTunesDB.bak";
+const ORIGINAL: &str = "iTunesDB.original";
+const HELD: &str = "iTunesDB.kept";
+const DAMAGED: &str = "iTunesDB.damaged";
+
+/// A list of which nothing is missing.
+fn whole(bytes: &[u8]) -> Option<(Library, Database)> {
+    let (library, database) = (Library::read(bytes).ok()?, Database::parse(bytes).ok()?);
+    (library.warnings.is_empty() && library.tracks.len() == database.track_count() && database.master_count() > 0).then_some((library, database))
+}
+
+/// The copies of an iPod's list that are kept beside it: from before the last change, and from before the very first.
+pub fn copies(root: &Path) -> [PathBuf; 2] {
+    let [last, original, held, now] = [LAST, ORIGINAL, HELD, "iTunesDB"].map(|name| root.join("iPod_Control").join("iTunes").join(name));
+    // The iPod was pulled out while that one came back: then the last copy is of the list that is still there, or one of
+    // the two isn't whole. (Once it is back, the list is newer than the copy.)
+    let is_whole = |file: &Path| fs::read(file).is_ok_and(|bytes| whole(&bytes).is_some());
+    let time = |file: &Path| fs::metadata(file).and_then(|m| m.modified()).ok();
+    let is_held = || is_whole(&held) && (!is_whole(&last) || !is_whole(&now) || time(&last) >= time(&now));
+    [if held.exists() && is_held() { held } else { last }, original]
+}
+
+/// The iPod as this copy of its list shows it. Its signature tells whether we can sign for this iPod, and the list that
+/// is there may be damaged or gone.
+fn by_copy(mut device: Device, kept: &[u8]) -> Device {
+    if device.scheme == Scheme::Hash58 && device.signature_matches != Some(true) {
+        device.signature_matches = device.guid.as_deref().and_then(|guid| sign::matches(kept, guid));
+    }
+    device
+}
+
+/// Can the present list be replaced by a copy? That may be so although nothing else can be written.
+pub fn may_go_back(device: &Device, system: &System) -> bool {
+    let is_by_copy = |file: PathBuf| fs::read(file).is_ok_and(|kept| refusal(&by_copy(device.clone(), &kept), system).is_none());
+    refusal(device, system).is_none() || device.scheme == Scheme::Hash58 && copies(&device.root).into_iter().any(is_by_copy)
+}
+
+/// Go back to a list that was kept, one of [`copies`]: how many songs it has. The one that is there now is kept as any
+/// other that is written over.
+pub fn go_back(device: Device, copy: &Path) -> Result<usize> {
+    let kept = fs::read(copy)?;
+    let device = by_copy(device, &kept);
     if let Some(why) = refusal(&device, &System::find(&device.root)) {
         return Err(Error::Refused(why));
     }
-    let good = || {
-        let (library, database) = (Library::read(kept).ok()?, Database::parse(kept).ok()?);
-        (library.warnings.is_empty() && library.tracks.len() == database.track_count() && database.master_count() > 0).then_some((library, database))
+    let (library, database) = whole(&kept).ok_or_else(|| Error::Refused("That copy of the song list is damaged, so the present one was left alone".into()))?;
+    let (place, songs) = (device.database(), library.tracks.len());
+    let (last, held) = (place.with_file_name(LAST), place.with_file_name(HELD));
+    let Ok(mut writer) = Writer::open(device.clone()) else {
+        replace(&device, kept, Expected { tracks: songs, masters: database.master_count(), warnings: 0 })?;
+        return Ok(songs);
     };
-    let (library, database) = good().ok_or_else(|| Error::Refused("That copy of the song list is damaged, so the present one was left alone".into()))?;
-    // The copy itself may be written over now, and the iPod may be pulled out in the middle of it.
-    let place = device.database();
-    let safe = place.with_file_name("iTunesDB.kept");
-    fs::write(&safe, kept).and_then(|()| File::options().write(true).open(&safe)?.sync_all())?;
-    let songs = library.tracks.len();
-    let done = match Writer::open(device.clone()) {
-        Ok(mut writer) => writer.restore(&library, database).and_then(|()| writer.save()).map(drop),
-        Err(_) => {
-            let mut bytes = kept.to_vec();
-            sign::sign(&mut bytes, device.scheme, device.guid.as_deref())?;
-            let done = safe_write::write(&place, &bytes, Expected { tracks: songs, masters: database.master_count(), warnings: 0 });
-            // Its plays are by place in a list that nobody could read.
-            if done.is_ok() {
-                let counts = counts_file(&device);
-                let _ = fs::rename(&counts, counts.with_extension("bak"));
-            }
-            done
+    // The present list gets this one's name, and the iPod may be pulled out in the middle of it.
+    if copy == last {
+        let _ = fs::remove_file(&held);
+        fs::rename(&last, &held)?;
+    }
+    let done = writer.restore(&library, database).and_then(|()| writer.save());
+    if copy == last || copy == held {
+        match &done {
+            // Nobody knows which list is there now.
+            Err(Error::NotRestored(_)) => {}
+            Ok(_) if last.exists() => drop(fs::remove_file(&held)),
+            // It is as it was before.
+            _ => drop((fs::remove_file(&last), fs::rename(&held, &last))),
         }
-    };
-    done?;
-    let _ = fs::remove_file(safe);
-    Ok(songs)
+    }
+    done.map(|_| songs)
+}
+
+/// Nobody can read the list that is there, if there is one. It is put aside, but not where the good copies are.
+fn replace(device: &Device, mut bytes: Vec<u8>, expected: Expected) -> Result<()> {
+    sign::sign(&mut bytes, device.scheme, device.guid.as_deref())?;
+    let place = device.database();
+    let aside = place.with_file_name(DAMAGED);
+    let had_one = place.exists();
+    if had_one {
+        fs::rename(&place, &aside)?;
+    }
+    if let Err(why) = safe_write::write(&place, &bytes, None, expected) {
+        if had_one {
+            let _ = fs::rename(&aside, &place);
+        }
+        return Err(why);
+    }
+    // Its plays are by place in that list.
+    let counts = counts_file(device);
+    let _ = fs::rename(&counts, counts.with_extension("bak"));
+    Ok(())
+}
+
+/// These songs, but others instead of some; one that is there already doesn't come a second time.
+pub fn replaced(songs: &[u32], instead: &HashMap<u32, u32>) -> Vec<u32> {
+    let mut there: HashSet<u32> = songs.iter().copied().filter(|id| !instead.contains_key(id)).collect();
+    songs.iter().filter_map(|id| instead.get(id).map_or(Some(*id), |to| there.insert(*to).then_some(*to))).collect()
+}
+
+/// It is in the list now, and would be counted again the next time.
+fn forget(file: &Path) {
+    let _ = fs::remove_file(file).or_else(|e| if file.exists() { fs::write(file, []) } else { Err(e) });
 }
 
 impl Drop for Writer {

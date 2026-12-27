@@ -18,15 +18,16 @@ pub struct Expected {
     pub warnings: usize,
 }
 
-pub fn write(database: &Path, bytes: &[u8], expected: Expected) -> Result<()> {
-    write_by(database, bytes, expected, &|to, bytes| {
+/// `kept`: what the copy of the present list is to say, if that is more than the list itself.
+pub fn write(database: &Path, bytes: &[u8], kept: Option<&[u8]>, expected: Expected) -> Result<()> {
+    write_by(database, bytes, kept, expected, &|to, bytes| {
         let mut file = File::create(to)?;
         file.write_all(bytes)?;
         file.sync_all()
     })
 }
 
-fn write_by(database: &Path, bytes: &[u8], expected: Expected, put: &dyn Fn(&Path, &[u8]) -> io::Result<()>) -> Result<()> {
+fn write_by(database: &Path, bytes: &[u8], kept: Option<&[u8]>, expected: Expected, put: &dyn Fn(&Path, &[u8]) -> io::Result<()>) -> Result<()> {
     let beside = |ending: &str| -> PathBuf {
         let mut name = database.as_os_str().to_owned();
         name.push(ending);
@@ -51,7 +52,7 @@ fn write_by(database: &Path, bytes: &[u8], expected: Expected, put: &dyn Fn(&Pat
             aged(&original);
         }
         if had_one {
-            put(&backup, &was)?;
+            put(&backup, kept.unwrap_or(&was))?;
             aged(&backup);
         }
         put(&new, bytes)
@@ -75,7 +76,7 @@ fn write_by(database: &Path, bytes: &[u8], expected: Expected, put: &dyn Fn(&Pat
     let Err(why) = written else { return Ok(()) };
     if !had_one {
         let _ = fs::remove_file(database);
-    } else if let Err(e) = fs::copy(&backup, database) {
+    } else if let Err(e) = fs::write(database, &was) {
         return Err(Error::NotRestored(format!(
             "The iTunesDB could not be written, and putting the earlier one back failed too. A good copy is at \"{}\": copy it over \"{}\". ({why}; {e})",
             backup.display(),
@@ -133,7 +134,7 @@ mod tests {
                 fs::remove_file(f.path()).unwrap();
             }
             fs::write(&list, &old).unwrap();
-            let done = write_by(&list, &new, expected, &|to, bytes| {
+            let done = write_by(&list, &new, None, expected, &|to, bytes| {
                 let there: u64 = fs::read_dir(&folder).unwrap().flatten().filter(|f| f.path() != to).map(|f| f.metadata().unwrap().len()).sum();
                 let fits = there as usize + bytes.len() <= room;
                 fs::write(to, &bytes[..if fits { bytes.len() } else { 9 }]).unwrap();

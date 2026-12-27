@@ -13,6 +13,7 @@ mod draw;
 mod fetch;
 mod ipod;
 mod left;
+mod letters;
 mod library;
 mod lists;
 mod lyrics;

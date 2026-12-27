@@ -504,6 +504,10 @@ pub struct Ui {
     thumbs: RefCell<Thumbs>,
     question: Option<Question>,
     dialog: Option<Dialog>,
+    /// Notes that are being written, though nobody waits for them: one comes back if that fails.
+    aside: Vec<(PathBuf, Care, Box<Dialog>)>,
+    /// Those that weren't written. They come back as soon as nothing else is asked.
+    unwritten: Vec<Box<Dialog>>,
     menu: Option<Menu>,
     /// These keys are held.
     pub shift: bool,
@@ -640,7 +644,7 @@ impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
         let logo = strip::in_our_color(image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8());
         Ui {
-            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
             query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), carry: None, files_over: false, waits: vec![], taken: false, rests: None, top: None, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, over_star: None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo, logo_picture: None, scanning: None, folders: vec![], message: None,
         }
@@ -1003,6 +1007,8 @@ impl Ui {
             self.target = self.scroll;
         }
         (self.pictures, self.old_pictures, self.logo_picture) = (None, None, None);
+        self.dialog.iter_mut().for_each(Dialog::measure);
+        self.aside.iter_mut().map(|a| &mut a.2).chain(&mut self.unwritten).for_each(|d| d.measure());
         self.close_menu();
         self.settle();
     }
@@ -1582,19 +1588,26 @@ impl Ui {
         self.dialog.is_some() && self.menu.is_none()
     }
 
+    /// Enter is a letter like any other there.
+    pub fn is_in_text(&self) -> bool {
+        self.is_writing() && !self.control && self.dialog.as_ref().is_some_and(|d| d.pad.is_some() && d.focus == d.lines.len())
+    }
+
     /// Nothing else can be done with this iPod now: songs are copied to it or from it.
     fn is_copied(&self, root: &Path) -> Option<String> {
         let copying = self.copying.as_ref().filter(|c| c.root == root)?;
         Some(format!("Songs are still being copied {} it", if copying.to.is_some() { "to" } else { "from" }))
     }
 
+    /// Nor can it be taken away, or get another list, while its own is being written.
+    fn is_written(&self, root: &Path) -> Option<String> {
+        self.is_copied(root).or_else(|| self.changing.iter().any(|c| c == root).then(|| "Its list is still being written".into()))
+    }
+
     fn eject(&mut self, root: PathBuf, acts: &mut Vec<Act>) {
-        if let Some(why) = self.is_copied(&root) {
-            self.say(why);
-        } else if self.changing.contains(&root) {
-            self.say("Its list is still being written".into());
-        } else {
-            acts.push(Act::Eject(root));
+        match self.is_written(&root) {
+            Some(why) => self.say(why),
+            None => acts.push(Act::Eject(root)),
         }
     }
 

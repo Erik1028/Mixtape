@@ -31,6 +31,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::Sender;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -106,6 +107,8 @@ struct App {
     lost: Option<PathBuf>,
     /// Close when that is done.
     closing: bool,
+    /// Notes that are being written to an iPod, or deleted.
+    noting: Vec<(Care, JoinHandle<()>)>,
     window: Option<(Rc<Window>, Surface)>,
     /// The small one, if that is there instead; and where it was before it had to come up for what opened under it, and
     /// where it came to.
@@ -131,6 +134,8 @@ struct App {
     /// The same of a click that chose from a menu, or brought up a question or answered it.
     asked: (Instant, (f32, f32)),
     keys: ModifiersState,
+    /// The key that is held went down while a note was written.
+    in_text: bool,
     choosing: bool,
     /// For tests: where nobody is disturbed.
     away: bool,
@@ -194,8 +199,8 @@ impl App {
         let loader = Loader::new(move |key, picture| drop(tell.send_event(Msg::Thumb(key, picture))));
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
-            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, smarts, plays, ear: Ear::default(), copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, past: vec![], ebbs: None,
-            mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), choosing: false, away: false, with_media: false, media: None, unsaved: None, moved: false, dropped: vec![],
+            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, smarts, plays, ear: Ear::default(), copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, noting: vec![], window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, past: vec![], ebbs: None,
+            mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), in_text: false, choosing: false, away: false, with_media: false, media: None, unsaved: None, moved: false, dropped: vec![],
         };
         app.set_volume();
         app.set_sound();
@@ -627,7 +632,7 @@ impl App {
     }
 
     fn is_busy(&self) -> bool {
-        self.copying.is_some() || self.changing.is_some()
+        self.copying.is_some() || self.changing.is_some() || !self.noting.is_empty()
     }
 
     fn copy(&mut self, root: PathBuf, order: Order) {
@@ -910,11 +915,14 @@ impl App {
             }
             Act::Change(place, change) => self.change(place, change),
             Act::Care(root, what) => {
-                let proxy = self.proxy.clone();
-                std::thread::spawn(move || {
-                    let seen = care::care(&root, what.clone());
-                    let _ = proxy.send_event(Msg::Care(root, what, seen));
+                let (proxy, does) = (self.proxy.clone(), what.clone());
+                let thread = std::thread::spawn(move || {
+                    let seen = care::care(&root, does.clone());
+                    let _ = proxy.send_event(Msg::Care(root, does, seen));
                 });
+                if matches!(what, Care::Note(..) | Care::NoteOut(_)) {
+                    self.noting.push((what, thread));
+                }
             }
             Act::Explore(root) => {
                 if !self.away && let Err(e) = std::process::Command::new(explorer()).arg(&root).spawn() {
@@ -923,6 +931,12 @@ impl App {
             }
             Act::Report(root) => self.save_report(root),
             Act::Clip(text) => clipboard::put(&text),
+            Act::Close if self.ui.keeps_open() => {
+                self.closing = false;
+                if self.mini.is_some() {
+                    self.act(Act::Mini, events);
+                }
+            }
             Act::Close if self.is_busy() => {
                 // What was copied has to be listed first; that takes a moment.
                 self.closing = true;
@@ -1378,8 +1392,16 @@ impl ApplicationHandler<Msg> for App {
                 self.dirty = Dirty::All;
             }
             Msg::Care(root, what, seen) => {
+                if let Some(i) = self.noting.iter().position(|n| n.0 == what) {
+                    let _ = self.noting.remove(i).1.join(); // telling this was the last it did
+                    // Closing it now, nobody would read why, and what was written would be lost.
+                    self.closing &= seen.is_ok();
+                }
                 self.ui.told(&root, &what, seen);
                 self.dirty = Dirty::All;
+                if self.closing && !self.is_busy() {
+                    self.act(Act::Close, events);
+                }
             }
             Msg::Report(saved) => {
                 self.choosing = false;
@@ -1441,7 +1463,13 @@ impl ApplicationHandler<Msg> for App {
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // A key that is held answers no question, and deletes no more than one.
-                let once = matches!(event.logical_key, WinitKey::Named(NamedKey::Enter)) || matches!(event.logical_key, WinitKey::Named(NamedKey::Delete)) && !self.ui.is_writing();
+                self.in_text = self.ui.is_in_text() && (self.in_text || !event.repeat);
+                let once = match event.logical_key {
+                    WinitKey::Named(NamedKey::Enter) => !self.in_text,
+                    WinitKey::Named(NamedKey::Delete) => !self.ui.is_writing(),
+                    WinitKey::Named(NamedKey::Escape) => true,
+                    _ => false,
+                };
                 if !(event.repeat && once) {
                     self.key(&event.logical_key, events);
                 }
@@ -1471,10 +1499,10 @@ impl ApplicationHandler<Msg> for App {
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 self.dirty = Dirty::All;
                 if state == ElementState::Released {
-                    let page = self.ui.page();
+                    let (page, asks) = (self.ui.page(), self.ui.answering());
                     self.ui.mouse_up(self.mouse, &mut acts);
-                    // The other half of a double click isn't meant for the page that has opened there.
-                    if page != self.ui.page() {
+                    // The other half of a double click isn't meant for the page or the dialog that has opened there.
+                    if page != self.ui.page() || asks != self.ui.answering() {
                         self.asked = (Instant::now(), self.mouse);
                     }
                     if self.unsaved.is_some() {
@@ -1494,12 +1522,12 @@ impl ApplicationHandler<Msg> for App {
                         self.asked.1 = (-99.0, -99.0);
                         return;
                     }
-                    let asks = self.ui.is_asking();
+                    let asks = self.ui.answering();
                     // A third click is a first one again.
                     self.clicked = if double { (at, (-99.0, -99.0)) } else { (Instant::now(), self.mouse) };
                     let (menu, item) = (self.ui.has_menu(), self.ui.is_item(self.mouse) || self.ui.is_on_bar(self.mouse));
                     self.ui.mouse_down(self.mouse, double, &mut acts);
-                    let is_done = item || asks != self.ui.is_asking();
+                    let is_done = item || asks != self.ui.answering();
                     if menu || is_done || picks {
                         self.clicked.1 = (-99.0, -99.0);
                     }
@@ -1604,6 +1632,7 @@ impl ApplicationHandler<Msg> for App {
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.copying = None; // waits for it
         self.changing = None;
+        self.noting.drain(..).for_each(|n| drop(n.1.join()));
         self.save();
         self.player.stop();
     }

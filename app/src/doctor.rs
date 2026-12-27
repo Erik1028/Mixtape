@@ -4,11 +4,13 @@
 use crate::library;
 use mixtape_core::device::{Device, file_at};
 use mixtape_core::edit::TrackEdit;
-use mixtape_core::put::{Writer, plain};
+use mixtape_core::put::{Writer, plain, replaced};
 use mixtape_core::read::{self, Library};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::Metadata;
 use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// A song, as the list tells it from the others, and as it is called here.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -90,9 +92,21 @@ fn same(s: &str) -> String {
     s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// All files where an iPod has its songs: their plain names, and with them the names as they are and their sizes. An
-/// error if one of the folders can't be read: then songs would seem to be missing that are there.
-fn files(root: &Path) -> std::io::Result<HashMap<String, (String, u64)>> {
+/// It came or was changed within the last hour. A copy may be as old as the file it was made of, but it was made now.
+fn is_new(file: &Metadata) -> bool {
+    let near = |time: SystemTime| time.elapsed().unwrap_or_else(|ahead| ahead.duration()) < Duration::from_secs(3600);
+    [file.created(), file.modified()].into_iter().flatten().any(near)
+}
+
+/// iTunes holds this file while it works with the iPod.
+pub fn is_in_use(root: &Path) -> bool {
+    let held = std::fs::File::options().write(true).open(root.join("iPod_Control").join("iTunes").join("iTunesLock"));
+    held.is_err_and(|e| e.raw_os_error() == Some(32))
+}
+
+/// All files where an iPod has its songs: their plain names, and with them the names as they are, their sizes, and
+/// whether they are new. An error if one of the folders can't be read: then songs would seem to be missing that are there.
+fn files(root: &Path) -> std::io::Result<HashMap<String, (String, u64, bool)>> {
     let mut all = HashMap::new();
     let mut folders = vec![(root.join("iPod_Control").join("Music"), ":iPod_Control:Music".to_string())];
     while let Some((folder, name)) = folders.pop() {
@@ -106,7 +120,7 @@ fn files(root: &Path) -> std::io::Result<HashMap<String, (String, u64)>> {
             if is.is_dir() {
                 folders.push((entry.path(), name));
             } else {
-                all.insert(plain(&name), (name, is.len()));
+                all.insert(plain(&name), (name, is.len(), is_new(&is)));
             }
         }
     }
@@ -124,7 +138,7 @@ pub fn examine(device: &Device, library: &Library, names: bool) -> Result<Found,
         let location = t.location.as_deref().unwrap_or_default();
         let key = plain(location);
         let size = match files.get(&key) {
-            Some((_, size)) => Some(*size),
+            Some((_, size, _)) => Some(*size),
             // Somewhere else on the iPod, or nowhere.
             None => match device.file(location).filter(|_| !location.is_empty()).map(std::fs::metadata) {
                 Some(Ok(m)) if m.is_file() => Some(m.len()),
@@ -154,7 +168,9 @@ pub fn examine(device: &Device, library: &Library, names: bool) -> Result<Found,
     found.gaps = gaps(library);
 
     let is_music = |name: &str| name.rsplit_once('.').is_some_and(|(_, e)| MUSIC.contains(&e.to_lowercase().as_str()));
-    let mut strays: Vec<_> = files.into_iter().filter(|(key, (name, _))| !listed.contains(key) && is_music(name)).map(|(_, (location, size))| Stray { location, size, name: String::new() }).collect();
+    // Another program may be copying: it lists its files when all of them are there.
+    let is_stray = |key: &String, (name, _, is_new): &(String, u64, bool)| !listed.contains(key) && is_music(name) && !is_new;
+    let mut strays: Vec<_> = files.into_iter().filter(|(key, file)| is_stray(key, file)).map(|(_, (location, size, _))| Stray { location, size, name: String::new() }).collect();
     strays.sort_by(|a, b| a.location.cmp(&b.location));
     if names {
         name(device, &mut strays);
@@ -267,15 +283,12 @@ pub fn merge(writer: &mut Writer, copies: &[(Named, Vec<Named>)]) -> Result<(), 
         };
         writer.database().edit_track(stays.id, &edit);
     }
-    for list in library.playlists.iter().filter(|p| !p.is_master && !p.is_smart && !p.is_podcast && p.pid != 0) {
-        if !list.tracks.iter().any(|id| instead.contains_key(id)) {
-            continue;
+    for list in library.playlists.iter().filter(|p| !p.is_master && !p.is_podcast && p.pid != 0) {
+        if list.tracks.iter().any(|id| instead.contains_key(id)) {
+            writer.database().set_playlist(list.pid, &replaced(&list.tracks, &instead));
         }
-        let mut there: HashSet<u32> = list.tracks.iter().copied().filter(|id| !instead.contains_key(id)).collect();
-        // Where it is in the list already, it doesn't come a second time.
-        let new: Vec<u32> = list.tracks.iter().filter_map(|id| instead.get(id).map_or(Some(*id), |to| there.insert(*to).then_some(*to))).collect();
-        writer.database().set_playlist(list.pid, &new);
     }
+    writer.replace(&instead);
     Ok(())
 }
 

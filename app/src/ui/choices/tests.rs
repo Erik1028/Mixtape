@@ -182,7 +182,7 @@ fn an_ipod_that_is_only_read() {
     let mut ui = ui_of(ipod);
     assert!((0..12).filter_map(|i| ui.does(i)).eq([Does::Notes, Does::GoBack, Does::Show, Does::Report]));
     does(&mut ui, Does::GoBack);
-    assert!(matches!(&press(&mut ui, &[Key::Enter])[..], [Act::Change(Some(_), Change::Restore { first: false })]));
+    assert!(matches!(&press(&mut ui, &[Key::Enter])[..], [Act::Change(Some(_), Change::Restore { first: false, age: 1_700_000_000 })]));
 }
 
 #[test]
@@ -210,7 +210,14 @@ fn tidying_and_going_back() {
     does(&mut ui, Does::GoBack);
     assert_eq!(all(&ui).rows.iter().map(|r| r.on).collect::<Vec<_>>(), [Some(true), Some(false)]);
     press(&mut ui, &[Key::Down, Key::Down, Key::Space]);
-    assert!(matches!(&press(&mut ui, &[Key::Enter])[..], [Act::Change(Some(_), Change::Restore { first: true })]));
+    assert!(matches!(&press(&mut ui, &[Key::Enter])[..], [Act::Change(Some(_), Change::Restore { first: true, age: 1_600_000_000 })]));
+    // While its list is being written, the last copy becomes another one: it can't be asked, nor answered.
+    does(&mut ui, Does::GoBack);
+    ui.changing = vec![root()];
+    assert!(press(&mut ui, &[Key::Enter]).is_empty() && ui.dialog.is_some() && said(&ui).contains("being written"));
+    press(&mut ui, &[Key::Escape]);
+    assert!(does(&mut ui, Does::GoBack).is_empty() && ui.dialog.is_none());
+    ui.changing = vec![];
     // Nothing of that while songs are copied to it.
     ui.copying = Some(Progress { to: Some("X".into()), root: root(), done: 1, of: 2, title: String::new(), stopping: false });
     assert!(does(&mut ui, Does::GoBack).is_empty() && does(&mut ui, Does::Check).is_empty() && ui.dialog.is_none() && said(&ui).contains("being copied"));
@@ -272,19 +279,77 @@ fn notes_are_read_and_written() {
     assert_eq!(title(&ui), "Notes on the iPod");
 
     // A new one: it needs a name. The mouse goes from one field to the other.
-    let new = at(&ui).other.unwrap();
-    click(&mut ui, new);
+    let new_button = at(&ui).other.unwrap();
+    click(&mut ui, new_button);
     assert!(title(&ui) == "New note" && go(&mut ui).is_empty() && ui.dialog.is_some());
     ui.typed("Név");
     press(&mut ui, &[Key::Tab]);
     ui.typed("a b\tc");
     paint(&mut ui);
     assert!(matches!(&go(&mut ui)[..], [Act::Care(_, Care::Note(None, name, text))] if name == "Név" && text == "a b c"));
-    // Nobody waits for it any more, but that it failed has to be known.
+    // A click beside it is nothing. Nobody waits for it any more, but it failed: here it is again.
+    let new = Care::Note(None, "Név".into(), "a b c".into());
+    let beside = Rect::new(300.0, 700.0, 4.0, 4.0);
+    click(&mut ui, beside);
+    assert!(ui.is_looking());
     press(&mut ui, &[Key::Escape]);
+    assert!(ui.dialog.is_none());
     ui.message = None;
-    ui.told(&root(), &Care::Note(None, "Név".into(), "a b c".into()), Err("full".into()));
-    assert!(ui.dialog.is_none() && said(&ui) == "full");
+    ui.told(&root(), &new, Err("full".into()));
+    assert!(title(&ui) == "New note" && said(&ui) == "full" && ui.dialog.as_ref().unwrap().pad.as_ref().unwrap().field.text() == "a b c");
+    // The iPod goes while it is being written: the text stays.
+    assert_eq!(go(&mut ui).len(), 1);
+    ui.set_ipods(vec![]);
+    ui.told(&root(), &new, Err("gone".into()));
+    assert!(title(&ui) == "New note" && said(&ui) == "gone");
+    // Another iPod has its letter now: it isn't for that one.
+    let mut other = device("X:/");
+    other.facts.whose = "another".into();
+    ui.set_ipods(vec![Arc::new(other)]);
+    assert!(go(&mut ui).is_empty() && title(&ui) == "New note" && said(&ui).contains("another iPod"));
+    ui.set_ipods(vec![Arc::new(device("X:/"))]);
+    // One that was written, though nobody waited for it, doesn't come back.
+    go(&mut ui);
+    press(&mut ui, &[Key::Escape]);
+    ui.told(&root(), &new, Ok(Seen::Notes(notes.clone())));
+    assert!(ui.dialog.is_none() && ui.aside.is_empty() && ui.unwritten.is_empty());
+
+    // Two are written, and something else is asked meanwhile: the one that failed comes when that is over.
+    let write = |ui: &mut Ui, name: &str| {
+        ui.dialog = Some(Dialog { whose: Some(String::new()), ..Dialog::of_note(Some(root()), None, notes.clone()) });
+        ui.typed(name);
+        assert_eq!(go(ui).len(), 1);
+        press(ui, &[Key::Escape]);
+        Care::Note(None, name.into(), "".into())
+    };
+    let (one, two) = (write(&mut ui, "One"), write(&mut ui, "Two"));
+    ui.dialog = Some(Dialog::of_notes(Some(root()), notes.clone()));
+    ui.told(&root(), &one, Err("full".into()));
+    ui.told(&root(), &two, Ok(Seen::Notes(notes.clone())));
+    assert!(title(&ui) == "Notes on the iPod" && ui.aside.is_empty() && !ui.bring_back());
+    ui.set_scale(1.0);
+    press(&mut ui, &[Key::Escape]);
+    assert!(ui.dialog.is_none() && ui.bring_back() && title(&ui) == "New note" && ui.dialog.as_ref().unwrap().lines[0].field.text() == "One");
+    // The window stays open once for what isn't saved, and again if more was written.
+    assert!(ui.keeps_open() && ui.dialog.as_ref().unwrap().warns && !ui.keeps_open());
+    ui.typed("!");
+    assert!(ui.keeps_open() && !ui.keeps_open());
+    let failed = ui.dialog.take().unwrap();
+    assert!(!ui.keeps_open());
+    ui.unwritten.push(Box::new(Dialog { warns: false, ..failed }));
+    assert!(ui.keeps_open() && title(&ui) == "New note" && !ui.keeps_open());
+    ui.dialog = Some(Dialog::of_note(Some(root()), Some(notes[0].clone()), notes.clone()));
+    assert!(!ui.keeps_open());
+    // One that is begun while the iPod is away is for the iPod that was there.
+    ui.dialog = Some(Dialog { whose: Some(String::new()), ..Dialog::of_notes(Some(root()), notes.clone()) });
+    paint(&mut ui);
+    click(&mut ui, new_button);
+    ui.typed("Név");
+    ui.set_ipods(vec![]);
+    assert!(go(&mut ui).is_empty() && said(&ui).contains("isn't there"));
+    ui.set_ipods(vec![Arc::new(device("X:/"))]);
+    assert_eq!(go(&mut ui).len(), 1);
+    ui.dialog = None;
 
     // One goes, but not by a key too many.
     ui.show_ipod(0);
@@ -299,6 +364,54 @@ fn notes_are_read_and_written() {
     ui.told(&root(), &Care::NoteOut(notes[1].clone()), Ok(Seen::Notes(vec![])));
     paint(&mut ui);
     assert!(all(&ui).rows.is_empty() && press(&mut ui, &[Key::Enter]).is_empty() && ui.dialog.is_none());
+}
+
+/// The other half of a double click isn't meant for what the first one has brought up: the window goes by this.
+#[test]
+fn a_click_that_changes_what_is_asked() {
+    let mut ui = ui();
+    // Does it change what is asked?
+    let changes = |ui: &mut Ui, r: Rect| {
+        let was = ui.answering();
+        click(ui, r);
+        was != ui.answering()
+    };
+    let was = ui.answering();
+    does(&mut ui, Does::Check);
+    assert!(was != ui.answering());
+    ui.told(&root(), &Care::Check, Ok(Seen::Found(found())));
+    let ((r, show), go) = (row(&ui, 0), at(&ui).go);
+    assert!(!changes(&mut ui, r) && !changes(&mut ui, r) && changes(&mut ui, show));
+    let back = at(&ui).cancel;
+    // It lies over the button that puts things right.
+    assert!(back.x < go.right() && go.x < back.right() && changes(&mut ui, back));
+    ui.dialog = Some(Dialog::of_note(Some(root()), None, vec![]));
+    ui.typed("a");
+    let cancel = ui.spots(ui.dialog.as_ref().unwrap()).cancel;
+    assert!(changes(&mut ui, cancel) && ui.dialog.as_ref().unwrap().warns);
+    // What is written then is to be warned of again.
+    ui.typed("b");
+    assert!(!ui.dialog.as_ref().unwrap().warns);
+    press(&mut ui, &[Key::Escape]);
+    assert!(ui.dialog.as_ref().unwrap().warns && changes(&mut ui, cancel) && title(&ui) == "Notes on the iPod");
+}
+
+#[test]
+fn a_note_in_a_window_of_another_scale() {
+    let mut ui = ui();
+    let long = "Egy hosszú mondat, amely több sorba fér csak ki, mert a jegyzet ablaka nem olyan széles. ".repeat(3);
+    let last = |ui: &Ui| ui.dialog.as_ref().unwrap().lines[0].field.stops.last().copied().unwrap();
+    ui.dialog = Some(Dialog::of_note(Some(root()), Some(note("Egy", &long)), vec![]));
+    paint(&mut ui);
+    let was = last(&ui);
+    ui.size = (1770.0, 1080.0);
+    ui.set_scale(1.5);
+    paint(&mut ui);
+    assert!(last(&ui) > was * 1.3);
+    // A tab is as wide as it is drawn.
+    let mut text = crate::text::Text::new();
+    let font = ui.font(14.0, Weight::Regular);
+    assert_eq!(text.stops(font, "a\tb"), text.stops(font, "a b"));
 }
 
 #[test]
@@ -324,6 +437,16 @@ fn a_note_and_the_mouse() {
     ui.mouse_up((pad.x + 1.0, pad.y + 10.0), &mut acts);
     ui.typed("X");
     assert!(text(&ui).starts_with("Xsor\nsor"));
+    // A word that was clicked twice stays selected, though the mouse isn't quite still.
+    ui.dialog = Some(Dialog::of_note(Some(root()), Some(note("Egy", "kettő három")), vec![]));
+    paint(&mut ui);
+    let p = (pad.x + 25.0, pad.y + 15.0);
+    ui.mouse_down(p, false, &mut acts);
+    ui.mouse_up(p, &mut acts);
+    ui.mouse_down(p, true, &mut acts);
+    ui.mouse_moved((p.0 + 1.0, p.1), &mut acts);
+    ui.mouse_up((p.0 + 1.0, p.1), &mut acts);
+    assert_eq!(ui.dialog.as_ref().unwrap().pad.as_ref().unwrap().field.selected(), "kettő");
 }
 
 #[test]

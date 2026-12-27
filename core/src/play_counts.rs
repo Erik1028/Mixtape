@@ -44,9 +44,16 @@ pub fn on_the_go(file: &[u8]) -> Option<Vec<u32>> {
     Some(file.get(header..)?.chunks_exact(size).take(count as usize).filter_map(|e| get_u32(e, 0)).collect())
 }
 
+/// The database has them already: the iPod was pulled out right after it was written, before the file went. Every song
+/// that was played says the same second there; one that is played again says a later one.
+fn is_in(entries: &[Entry], db: &Database) -> bool {
+    let mut played = entries.iter().enumerate().filter(|(_, e)| e.plays > 0).peekable();
+    played.peek().is_some() && played.all(|(i, e)| e.last != 0 && db.track_field(i, 0x58) == Some(e.last))
+}
+
 /// Show them on the songs. How many songs that changed: none when the file belongs to another state of the database.
 pub fn show(entries: &[Entry], db: &Database, library: &mut Library) -> usize {
-    if db.track_count() != entries.len() {
+    if db.track_count() != entries.len() || is_in(entries, db) {
         return 0;
     }
     let mut by_id: HashMap<u32, _> = library.tracks.iter_mut().map(|t| (t.id, t)).collect();
@@ -64,12 +71,15 @@ pub fn show(entries: &[Entry], db: &Database, library: &mut Library) -> usize {
     changed
 }
 
-/// Put them into the database, to be saved. True when it did: then the file must go once the database is safely
+/// Put them into the database, to be saved. True when they are in it: then the file must go once the database is safely
 /// written, or the same plays would be added again. All or nothing: a song whose header has no room for its count
 /// would lose it with the file.
 pub fn fold(entries: &[Entry], db: &mut Database) -> Result<bool> {
     if db.track_count() != entries.len() || entries.iter().all(|e| *e == Entry::default()) {
         return Ok(false);
+    }
+    if is_in(entries, db) {
+        return Ok(true);
     }
     let room = |i: usize, e: &Entry| db.track_header_len(i).is_some_and(|h| h >= if e.plays > 0 { 0x54 } else { 0x20 });
     if !entries.iter().enumerate().all(|(i, e)| *e == Entry::default() || room(i, e)) {

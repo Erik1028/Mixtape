@@ -10,6 +10,7 @@ use mixtape_core::put;
 use mixtape_core::read::{Library, Track};
 use std::fmt::Write;
 use std::path::Path;
+use std::sync::Mutex;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Care {
@@ -39,6 +40,9 @@ fn library(device: &Device) -> Result<Library, String> {
 pub fn care(root: &Path, what: Care) -> Result<Seen, String> {
     let device = || Device::find(root, ipod::space(root).map_or(0, |s| s.1)).ok_or("The iPod isn't there any more".to_string());
     let noted = |done: std::io::Result<()>, what: &str| done.map_err(|e| format!("The note can't be {what}: {e}"));
+    // Whoever looks at the notes while one is still being written has to see it.
+    static NOTES: Mutex<()> = Mutex::new(());
+    let _one_by_one = matches!(what, Care::Notes | Care::Note(..) | Care::NoteOut(_)).then(|| NOTES.lock().unwrap_or_else(|e| e.into_inner()));
     match what {
         Care::Check => {
             let device = device()?;

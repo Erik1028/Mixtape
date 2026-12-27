@@ -26,7 +26,8 @@ pub(super) enum What {
     Cure(Found),
     /// And the songs that it is about.
     Tidy(Vec<Fix>, Vec<mixtape_core::read::Track>),
-    Back,
+    /// How old each of the lists is that can come back.
+    Back([Option<i64>; 2]),
     Notes(Vec<Note>),
     /// One of them, or a new one; and all of them, to go back to.
     Note(Option<Note>, Vec<Note>),
@@ -65,6 +66,8 @@ impl Line {
 
 pub(super) struct Dialog {
     pub place: Place,
+    /// Which iPod a note is for: it may be another one by now.
+    pub whose: Option<String>,
     pub what: What,
     pub title: String,
     pub note: String,
@@ -78,7 +81,7 @@ pub(super) struct Dialog {
     /// The text of a note; it comes after the lines.
     pub pad: Option<Box<Pad>>,
     /// 0 to 5, and as it was; None if the songs differ.
-    stars: Option<[Option<u8>; 2]>,
+    pub(super) stars: Option<[Option<u8>; 2]>,
     /// The line that is written to; after them come the stars.
     pub focus: usize,
     pub button: Cow<'static, str>,
@@ -103,7 +106,7 @@ pub(super) struct Spots {
 
 impl Dialog {
     pub fn new(place: Place, what: What, title: impl Into<String>, button: &'static str) -> Dialog {
-        Dialog { place, what, title: title.into(), note: String::new(), warns: false, lines: vec![], rules: None, choices: None, pad: None, stars: None, focus: 0, button: button.into(), only_there: vec![], careful: false }
+        Dialog { place, whose: None, what, title: title.into(), note: String::new(), warns: false, lines: vec![], rules: None, choices: None, pad: None, stars: None, focus: 0, button: button.into(), only_there: vec![], careful: false }
     }
 
     fn for_songs(root: PathBuf, songs: Vec<Arc<Track>>) -> Dialog {
@@ -139,7 +142,7 @@ impl Dialog {
             What::NewList(_) | What::Rename(_) => !self.lines[0].field.text().trim().is_empty(),
             What::Delete(_) | What::DeleteSongs(_) | What::AddFolders(_) | What::Notes(_) | What::NoteOut(..) => true,
             What::Looking(..) => false,
-            What::Cure(_) | What::Tidy(..) | What::Back => self.choices.as_ref().is_some_and(|c| c.is_any()),
+            What::Cure(_) | What::Tidy(..) | What::Back(_) => self.choices.as_ref().is_some_and(|c| c.is_any()),
             What::Note(..) => !self.lines[0].field.text().trim().is_empty(),
             What::Smart => self.rules.as_ref().map(|r| r.now(&self.lines)).is_some_and(|s| !s.name.is_empty() && s.rules.iter().all(|r| r.is_good())),
             // A song without a title couldn't be found on the iPod.
@@ -158,7 +161,7 @@ impl Dialog {
             What::Rename(from) => (from.1 != name).then_some(Change::Rename(from, name)),
             What::Delete(which) => Some(Change::Delete(which)),
             What::DeleteSongs(songs) => Some(Change::DeleteSongs(songs)),
-            What::AddFolders(_) | What::Looking(..) | What::Cure(_) | What::Tidy(..) | What::Back | What::Notes(_) | What::Note(..) | What::NoteOut(..) => None,
+            What::AddFolders(_) | What::Looking(..) | What::Cure(_) | What::Tidy(..) | What::Back(_) | What::Notes(_) | What::Note(..) | What::NoteOut(..) => None,
             What::Smart => self.rules.and_then(|r| r.change(&self.lines)),
             What::Edit(songs) => {
                 let of = |name: &str| self.lines.iter().find(|l| l.name == name).and_then(Line::changed);
@@ -198,6 +201,28 @@ impl Dialog {
         }
     }
 
+    /// The places of its letters are measured anew: they have another size now.
+    pub fn measure(&mut self) {
+        self.lines.iter_mut().for_each(|l| l.field.stops.clear());
+        if let Some(pad) = &mut self.pad {
+            pad.changed();
+        }
+        if let What::Looking(_, _, Some(before)) = &mut self.what {
+            before.measure();
+        }
+    }
+
+    /// A note with something in it that is nowhere else. Said once, `warns` stays until there is more in it.
+    pub(super) fn is_unsaved(&self) -> bool {
+        let What::Note(was, _) = &self.what else { return false };
+        let now = (self.lines[0].field.text(), self.pad.as_ref().map(|p| p.field.text()).unwrap_or_default());
+        now != was.as_ref().map(|n| (n.name.clone(), n.text.clone())).unwrap_or_default()
+    }
+
+    pub(super) fn warn(&mut self) {
+        (self.note, self.warns) = ("What you wrote isn't saved. Once more, and it is gone.".into(), true);
+    }
+
     fn write(&mut self, text: &str) {
         match self.lines.get_mut(self.focus) {
             Some(line) => line.field.write(text),
@@ -214,6 +239,12 @@ impl Dialog {
 }
 
 impl Ui {
+    /// What is asked. If a click changes this, its other half isn't meant for what has come up there instead.
+    pub fn answering(&self) -> impl PartialEq + use<> {
+        let dialog = |d: &Dialog| (std::mem::discriminant(&d.what), d.choices.as_ref().map(|c| c.about().is_some()), d.rules.as_ref().map(|_| d.lines.len()), d.warns);
+        (self.is_asking(), self.dialog.as_ref().map(dialog))
+    }
+
     /// Something goes on that takes a while, and that is seen.
     pub(super) fn is_looking(&self) -> bool {
         self.dialog.as_ref().is_some_and(|d| matches!(d.what, What::Looking(..)))
@@ -313,7 +344,7 @@ impl Ui {
 
     // ---- where things are ----
 
-    fn spots(&self, d: &Dialog) -> Spots {
+    pub(super) fn spots(&self, d: &Dialog) -> Spots {
         if let Some(rules) = &d.rules {
             return self.rule_spots(rules);
         }
@@ -398,7 +429,8 @@ impl Ui {
                 let i = i as usize;
                 if i == d.lines.len() {
                     d.turn_to(i);
-                    self.held = hit;
+                    // A word stays selected, wherever the mouse goes before it is let go.
+                    self.held = if double { Hit::None } else { hit };
                     self.in_pad(p, |pad, at, s| {
                         pad.click(at, shift, s);
                         if double {
@@ -417,7 +449,7 @@ impl Ui {
                     }
                     d.lines[i].field.none();
                 }
-                self.held = hit;
+                self.held = if double { Hit::None } else { hit };
                 self.in_field(i, p, |f, x| if double { f.click_twice(x) } else { f.click(x, shift) });
             }
             Hit::Star(n) => {
@@ -427,7 +459,7 @@ impl Ui {
             Hit::AllOrAny | Hit::RuleSort | Hit::RuleAdd | Hit::RuleField(_) | Hit::RuleIs(_) | Hit::RuleOut(_) => self.click_rules(hit),
             Hit::Choice(_) | Hit::ChoiceMore(_) | Hit::ChoiceOut(_) => self.click_choice(hit),
             // Beside it: nothing that was written is lost that way, or what took long to find.
-            Hit::None if d.lines.is_empty() && !matches!(d.what, What::Cure(_) | What::Tidy(..)) => self.leave_dialog(),
+            Hit::None if d.lines.is_empty() && !matches!(d.what, What::Cure(_) | What::Tidy(..) | What::Looking(Care::Note(..), ..)) => self.leave_dialog(),
             _ => {}
         }
         self.hover = self.hit(p);
@@ -463,12 +495,23 @@ impl Ui {
     }
 
     pub(super) fn write(&mut self, text: &str) {
+        self.goes_on();
         if let Some(d) = &mut self.dialog {
             d.write(text);
         }
     }
 
+    /// Somebody was warned that a note isn't saved, and goes on with it: the next time it is said once more.
+    fn goes_on(&mut self) {
+        if let Some(d) = self.dialog.as_mut().filter(|d| matches!(d.what, What::Note(..))) {
+            (d.note, d.warns) = (choices::NOTE.into(), false);
+        }
+    }
+
     pub(super) fn dialog_key(&mut self, key: Key, acts: &mut Vec<Act>) {
+        if key != Key::Escape {
+            self.goes_on();
+        }
         self.key_of_dialog(key, acts);
         self.see_rule();
     }
@@ -556,13 +599,13 @@ impl Ui {
             _ => {}
         }
         // Going back to another list is for one that is damaged, too.
-        let copied = || d.place.as_ref().and_then(|root| self.is_copied(root)).filter(|_| matches!(d.what, What::Back));
+        let copied = || d.place.as_ref().and_then(|root| self.is_written(root)).filter(|_| matches!(d.what, What::Back(_)));
         if let Some(why) = copied() {
             self.say(why);
             self.dialog = Some(d);
             return;
         }
-        if !matches!(d.what, What::Back) && !self.may_change(&d.place) {
+        if !matches!(d.what, What::Back(_)) && !self.may_change(&d.place) {
             self.dialog = Some(d);
             return;
         }
@@ -576,7 +619,10 @@ impl Ui {
     /// The iPod it is about has gone. What was written into a note stays: it may come back.
     pub(super) fn check_dialog(&mut self) {
         let ipods = &self.ipods;
-        self.dialog.take_if(|d| !matches!(d.what, What::Note(..)) && d.place.as_ref().is_some_and(|p| ipods.iter().all(|(i, _)| i.root != *p)));
+        let gone = |d: &mut Dialog| !matches!(d.what, What::Note(..)) && d.place.as_ref().is_some_and(|p| ipods.iter().all(|(i, _)| i.root != *p));
+        if let Some(Dialog { what: What::Looking(Care::Note(..), _, Some(note)), .. }) = self.dialog.take_if(gone) {
+            self.dialog = Some(*note);
+        }
     }
 
     // ---- the look ----
