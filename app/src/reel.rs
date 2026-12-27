@@ -166,16 +166,16 @@ mod film {
     pub fn stay_awake() {
         static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
         if ASKED.lock().unwrap_or_else(PoisonError::into_inner).replace(Instant::now()).is_none() {
-            std::thread::spawn(|| keep_awake(&ASKED, Duration::from_secs(30)));
+            std::thread::spawn(|| keep_awake(&ASKED, Duration::from_secs(30), "A video plays"));
         }
     }
 
-    fn keep_awake(asked: &Mutex<Option<Instant>>, long: Duration) {
+    fn keep_awake(asked: &Mutex<Option<Instant>>, long: Duration, why: &str) {
         const WHO: &str = "org.freedesktop.ScreenSaver";
         const PLACE: &str = "/org/freedesktop/ScreenSaver";
         let ask = async {
             let line = zbus::Connection::session().await?;
-            let number: u32 = line.call_method(Some(WHO), PLACE, Some(WHO), "Inhibit", &("Mixtape", "A video plays")).await?.body().deserialize()?;
+            let number: u32 = line.call_method(Some(WHO), PLACE, Some(WHO), "Inhibit", &("Mixtape", why)).await?.body().deserialize()?;
             zbus::Result::Ok((line, number))
         };
         let Ok((line, number)) = zbus::block_on(ask) else {
@@ -367,12 +367,18 @@ mod film {
         struct Screen(Arc<Mutex<Vec<String>>>);
         #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
         impl Screen {
-            fn inhibit(&self, who: String, _why: String) -> u32 {
+            // Other tests may ask for it at the same time.
+            fn inhibit(&self, who: String, why: String) -> u32 {
+                if why != "A test" {
+                    return 1;
+                }
                 self.0.lock().unwrap().push(who);
                 7
             }
             fn un_inhibit(&self, number: u32) {
-                self.0.lock().unwrap().push(number.to_string());
+                if number != 1 {
+                    self.0.lock().unwrap().push(number.to_string());
+                }
             }
         }
         let screen = Screen::default();
@@ -400,7 +406,7 @@ mod film {
             }
             *asked.lock().unwrap() = Some(Instant::now());
             s.spawn(|| {
-                keep_awake(&asked, Duration::from_millis(600));
+                keep_awake(&asked, Duration::from_millis(600), "A test");
                 is_over.store(true, std::sync::atomic::Ordering::Relaxed);
             });
             std::thread::sleep(Duration::from_millis(400));

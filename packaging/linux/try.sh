@@ -74,7 +74,7 @@ is "its cover is there" '[ -s "$(playerctl metadata mpris:artUrl | sed s,file://
 "$app" --data-dir "$data" --folder "$music" & second=$!
 wait_for "! kill -0 $second"
 is "a second one goes away" "! kill -0 $second"
-at 124 550 1; sleep 1.5; picture 4-full; xdotool key Escape; sleep 1
+at 695 39 1; sleep 1.5; picture 4-full; xdotool key Escape; sleep 1
 at 1032 39 1; sleep 1; picture 5-mini
 pid=$(pgrep -f 'bin/mixtape --data-dir' | head -1)
 say "     memory: $(awk '/VmRSS/ {print int($2 / 1024)}' "/proc/$pid/status") MB, processor: $(ps -o %cpu= -p "$pid") %"
