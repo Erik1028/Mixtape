@@ -972,7 +972,7 @@ impl Ui {
         self.refill(false);
     }
 
-    fn sorted(&self, mut songs: Vec<Arc<Track>>) -> Vec<Arc<Track>> {
+    pub fn sorted(&self, mut songs: Vec<Arc<Track>>) -> Vec<Arc<Track>> {
         let (column, backwards) = self.sort;
         if column > 3 {
             // The highest first; those that are equal as in the other lists.
@@ -1487,7 +1487,7 @@ impl Ui {
     }
 
     /// Also those that are still being written to an iPod.
-    fn stars_of(&self, t: &Track) -> u8 {
+    pub fn stars_of(&self, t: &Track) -> u8 {
         if t.more.is_some() { self.stars_soon(t).unwrap_or(t.stars) } else { t.stars }
     }
 

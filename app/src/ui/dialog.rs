@@ -275,12 +275,14 @@ impl Ui {
     /// Is there anything in the way of changing it now? Then that is said.
     pub(super) fn may_change(&mut self, place: &Place) -> bool {
         let Some(root) = place else { return true };
-        let ipod = self.ipods.iter().find(|(i, _)| i.root == *root).map(|(i, _)| i);
-        let why = match ipod {
+        self.why_not(root).map(|w| self.say(w)).is_none()
+    }
+
+    pub fn why_not(&self, root: &Path) -> Option<String> {
+        match self.ipods.iter().find(|(i, _)| i.root == *root) {
             None => Some(t("The iPod isn't there any more").into()),
-            Some(ipod) => self.is_copied(root).or(ipod.refuses.clone()),
-        };
-        why.map(|w| self.say(w)).is_none()
+            Some((ipod, _)) => self.is_copied(root).or(ipod.refuses.clone()),
+        }
     }
 
     /// A new playlist, with these songs.

@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "mixtape-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bytemuck",
  "flate2",
@@ -939,14 +939,14 @@ dependencies = [
 
 [[package]]
 name = "mixtape-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "sha1",
 ]
 
 [[package]]
 name = "mixtape-player"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cpal",
  "opus-pure",

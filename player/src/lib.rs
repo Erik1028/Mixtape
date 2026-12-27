@@ -134,6 +134,8 @@ impl Player {
     }
 
     pub fn set_playing(&self, playing: bool) {
+        // So it is from now on for whoever asks, even if a song is being opened still.
+        self.now.lock().unwrap_or_else(|e| e.into_inner()).playing = playing;
         self.send(Command::Playing(playing));
     }
 

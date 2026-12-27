@@ -35,6 +35,8 @@ pub struct Queue {
     repeat: Repeat,
     /// Up to here in the order are songs that were wished for; if not beyond the present one, there are none.
     until: usize,
+    /// All that wait are the rest of one list: a song that is repeated is repeated in spite of them.
+    whole: bool,
     /// So many that were wished for were heard one after the other, the present one the last of them.
     heard: usize,
     /// Songs of the list that can't be played, or were taken out.
@@ -90,13 +92,24 @@ impl Queue {
             return vec![];
         }
         self.list = list;
-        (self.until, self.heard) = (0, 0);
+        (self.until, self.heard, self.whole) = (0, 0, false);
         self.named.clear();
         self.bad.clear();
         self.out.clear();
         self.failed_in_a_row = 0;
         self.arrange(index);
         self.start(at, playing)
+    }
+
+    /// The same for a list that comes from elsewhere: all that follow wait as if they had been wished for, so that they can
+    /// be seen there, moved and dropped.
+    pub fn play_all(&mut self, list: Vec<Arc<Track>>, index: usize) -> Vec<Do> {
+        let mut all = self.play(list, index, 0.0, true);
+        if let Some(next) = all.last_mut() {
+            (self.until, self.whole) = (self.order.len(), true);
+            *next = self.prepare();
+        }
+        all
     }
 
     /// Put the songs in order, this one being the current one.
@@ -135,7 +148,7 @@ impl Queue {
     /// Choose what follows.
     fn prepare(&mut self) -> Do {
         let place = match self.repeat {
-            Repeat::One if !(self.at + 1..self.until).any(|p| !self.bad.contains(&self.order[p])) && !self.order.get(self.at).is_some_and(|i| self.bad.contains(i)) => Some(self.at),
+            Repeat::One if (self.whole || !(self.at + 1..self.until).any(|p| !self.bad.contains(&self.order[p]))) && !self.order.get(self.at).is_some_and(|i| self.bad.contains(i)) => Some(self.at),
             _ => self.good(true, self.repeat != Repeat::Off),
         };
         let song = place.map(|p| (p, self.song(p)));
@@ -661,6 +674,27 @@ mod tests {
         assert_eq!(press(true, 1.0).0, "2");
         assert_eq!(press(true, 1.0).0, "3");
         assert_eq!(press(true, 1.0), ("3".into(), 0));
+    }
+
+    #[test]
+    fn a_whole_list_that_waits() {
+        for shuffle in [false, true] {
+            let mut f = Fake::new(shuffle, Repeat::Off, &[]);
+            let all = f.queue.play_all(list(5), 2);
+            f.does(all);
+            assert_eq!((f.queue.waiting().len(), f.queue.coming(9).len()), (if shuffle { 4 } else { 2 }, 0));
+            // The one that plays again and again does so, and then the others still wait.
+            let all = f.queue.set_repeat(Repeat::One);
+            assert!(matches!(&all[..], [Do::Next(Some(s))] if s.path == f.queue.current().unwrap().path));
+            let all = f.queue.set_repeat(Repeat::Off);
+            assert!(matches!(&all[..], [Do::Next(Some(s))] if s.path == f.queue.waiting()[0].path));
+            f.does(all);
+            let last = f.queue.waiting().last().unwrap().path.clone();
+            let all = f.queue.drop_waiting(Some(0));
+            f.does(all);
+            f.over();
+            assert_eq!(f.queue.current().map(|t| t.path == last), Some(!shuffle));
+        }
     }
 
     #[test]

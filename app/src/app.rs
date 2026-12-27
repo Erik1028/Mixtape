@@ -2,7 +2,7 @@
 
 use crate::draw::Canvas;
 use crate::care::{self, Care, Seen};
-use crate::change::{Change, Changing};
+use crate::change::{Change, Changing, Edit};
 use crate::clipboard;
 use crate::album;
 use crate::copy::{self, Copying, Kind, Order, Outcome, Piece, Told, Wanted};
@@ -11,6 +11,7 @@ use crate::films;
 use crate::phone;
 use crate::photo;
 use crate::reel::Reel;
+use crate::remote::{self, Asked, Does};
 use crate::renew;
 use crate::ipod::{self, Ask, Ipod, News, Sign};
 use crate::library::{self, Found, Scanner, Track};
@@ -67,6 +68,8 @@ enum Msg {
     Art(Album),
     Discord(crate::discord::State),
     Phone(phone::Told),
+    /// The watch in VR wants to know something, or to do something.
+    Asked(Asked),
     /// The video that plays has another picture.
     Picture,
     /// A small one.
@@ -152,6 +155,9 @@ struct App {
     door: Arc<phone::Door>,
     phone_page: bool,
     scanned: bool,
+    /// Counted up with every change of the songs and playlists, and of the words of the song that plays.
+    shelf: u64,
+    found_words: u64,
     /// Something has played since the start: until then there is nothing to show.
     played: bool,
     /// When covers that were given up were looked for again.
@@ -203,6 +209,7 @@ pub fn run(settings: Settings, lists: Lists, smarts: Smarts, plays: Plays, data:
     let mut app = App::new(settings, lists, smarts, plays, data, kept, proxy, player, ask);
     (app.away, app.with_media) = (away, media);
     app.let_phones_in();
+    app.let_remote_in();
     let _ = events.run_app(&mut app);
 }
 
@@ -249,7 +256,7 @@ impl App {
         let loader = Loader::new(move |key, picture| drop(tell.send_event(Msg::Thumb(key, picture))));
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
-            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, smarts, plays, ear: Ear::default(), copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, noting: vec![], window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, discord: None, phone: None, door: Arc::default(), phone_page: false, scanned: false, pipe: std::env::var("MIXTAPE_DISCORD_PIPE").unwrap_or("discord-ipc".into()), played: false, looked: Instant::now(), past: vec![], ebbs: None,
+            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, smarts, plays, ear: Ear::default(), copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, noting: vec![], window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, discord: None, phone: None, door: Arc::default(), phone_page: false, scanned: false, shelf: 1, found_words: 0, pipe: std::env::var("MIXTAPE_DISCORD_PIPE").unwrap_or("discord-ipc".into()), played: false, looked: Instant::now(), past: vec![], ebbs: None,
             mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), in_text: false, choosing: false, has_chosen: false, reel: None, full: false, before_full: None, hides_mouse: false, away: false, with_media: false, media: None, unsaved: None, moved: false, dropped: vec![],
         };
         app.set_volume();
@@ -303,6 +310,125 @@ impl App {
                 self.tell_phone();
             }
         }
+    }
+
+    /// Another program of whoever is signed in may ask what plays, and press the buttons.
+    fn let_remote_in(&self) {
+        let pipe = std::env::var("MIXTAPE_REMOTE").ok().or_else(|| (!self.away).then(|| remote::PIPE.into()));
+        if let Some(pipe) = pipe {
+            let tell = self.proxy.clone();
+            remote::begin(pipe, move |asked| drop(tell.send_event(Msg::Asked(asked))));
+        }
+    }
+
+    /// The iPod whose songs are shown there: the first one that has any. None: those of this computer.
+    fn served(&self) -> Option<&Arc<Ipod>> {
+        self.ipods.iter().find(|i| !i.songs.is_empty())
+    }
+
+    fn answer(&mut self, ask: remote::Ask, events: &ActiveEventLoop) -> remote::Said {
+        use remote::{Ask, Said};
+        let which = self.shelf << 8 | (self.ui.sort.0 as u64) << 1 | self.ui.sort.1 as u64;
+        match ask {
+            Ask::Name => {
+                let here = || (!self.settings.folders.is_empty()).then(|| "Local Music".into());
+                Said::Name(self.served().map(|i| i.name.clone()).or_else(here))
+            }
+            Ask::State => {
+                let (now, p) = (&self.ui.now, self.player.position());
+                Said::State(remote::State {
+                    song: now.track.clone(),
+                    stars: now.track.as_ref().map_or(0, |t| self.ui.stars_of(t)),
+                    playing: now.playing,
+                    at: if p.id == Some(self.queue.id()) { p.at } else { now.at },
+                    seconds: now.seconds,
+                    volume: if now.muted { 0.0 } else { now.volume },
+                    shuffle: now.shuffle,
+                    repeat: now.repeat,
+                    queue: self.queue.waiting(),
+                    songs: which,
+                    words: (self.found_words, (self.shift() * 1000.0).round() as i32),
+                })
+            }
+            Ask::Songs => {
+                let (songs, lists) = match self.served() {
+                    Some(ipod) => (ipod.songs.clone(), ipod.playlists.clone()),
+                    None => (self.library.clone(), self.lists.show(&self.library)),
+                };
+                Said::Songs(remote::Songs { which, songs: self.ui.sorted(songs), lists: lists.into_iter().map(|l| (l.key(), l)).collect() })
+            }
+            Ask::Words => Said::Words(self.ui.now.track.clone().map(|t| (t, self.kept.clone(), (self.shift() * 1000.0).round() as i32))),
+            Ask::Do(what) => Said::Done(self.obey(what, events)),
+        }
+    }
+
+    /// The same as the buttons and menus of the window do.
+    fn obey(&mut self, what: Does, events: &ActiveEventLoop) -> Result<(), String> {
+        let (is_playing, waiting) = (self.ui.now.track.is_some(), self.queue.waiting().len());
+        let there = |i: usize| if i < waiting { Ok(()) } else { Err("no such queue entry".to_string()) };
+        let act = match what {
+            Does::Play(_) if !is_playing => return Err("nothing is loaded - playSongs starts something".into()),
+            Does::Play(want) if want == Some(self.ui.now.playing) => return Ok(()),
+            Does::Play(_) => Act::Toggle,
+            Does::Step(_) | Does::Seek(_) | Does::Rate(_) if !is_playing => return Err("nothing is playing".into()),
+            Does::Step(forward) => Act::Step(forward),
+            Does::Seek(at) => Act::Seek(at.max(0.0)),
+            Does::Volume(volume) => Act::Volume(volume),
+            Does::Shuffle(on) if on == self.ui.now.shuffle => return Ok(()),
+            Does::Shuffle(_) => Act::Shuffle,
+            Does::Repeat(which) => {
+                for _ in 0..2 {
+                    if self.ui.now.repeat != which {
+                        self.act(Act::Repeat, events);
+                    }
+                }
+                return Ok(());
+            }
+            Does::Songs(ids, start) => {
+                let first = ids.get(start).ok_or("start is outside the list")?;
+                let all = self.named(&ids);
+                let song = all[start].clone().ok_or_else(|| format!("no such song: {first}"))?;
+                if !song.path.is_file() {
+                    return Err("the song's file can't be found".into());
+                }
+                let at = all[..start].iter().flatten().count();
+                let all = self.queue.play_all(all.into_iter().flatten().collect(), at);
+                self.wake();
+                self.does(all);
+                self.new_song();
+                self.ui.now.playing = true;
+                self.dirty = Dirty::All;
+                return Ok(());
+            }
+            Does::Add(ids, first) => match self.named(&ids).into_iter().flatten().collect::<Vec<_>>() {
+                songs if songs.is_empty() => return Err("no such songs".into()),
+                songs => Act::Queue(songs, first),
+            },
+            Does::Drop(None) => Act::QueueClear,
+            Does::Drop(Some(i)) => there(i).map(|_| Act::QueueDrop(i))?,
+            Does::Move(from, to) => there(from.max(to)).map(|_| Act::QueueMove(from, to))?,
+            Does::Jump(i) => there(i).map(|_| Act::QueuePlay(i, true))?,
+            Does::Rate(n) => {
+                let Some(song) = self.ui.now.track.clone() else { return Ok(()) };
+                match self.ipod_with(&song).map(|i| i.root.clone()) {
+                    None => Act::Rate(song, n),
+                    Some(_) if song.more.is_none() => return Err("this song can't be rated".into()),
+                    Some(root) => match self.ui.why_not(&root) {
+                        Some(why) => return Err(why),
+                        None => Act::Change(Some(root), Change::Edit(vec![song], Edit { stars: Some(n), ..Edit::default() })),
+                    },
+                }
+            }
+        };
+        self.act(act, events);
+        self.dirty = Dirty::All;
+        Ok(())
+    }
+
+    /// The songs with these names, wherever they are.
+    fn named(&self, ids: &[String]) -> Vec<Option<Arc<Track>>> {
+        let all: HashMap<String, &Arc<Track>> = self.library.iter().chain(self.ipods.iter().flat_map(|i| i.songs.iter().chain(&i.files))).map(|t| (remote::id(t), t)).collect();
+        ids.iter().map(|id| all.get(id).map(|t| Arc::clone(t))).collect()
     }
 
     /// The songs and playlists of this computer are other ones now.
@@ -657,6 +783,7 @@ impl App {
         if done {
             self.ui.look_for_covers();
             self.scanned = true;
+            self.shelf += 1;
             self.tell_phone();
         }
         self.dirty = Dirty::All;
@@ -716,6 +843,7 @@ impl App {
                 self.ui.now.track = Some(track);
             }
         }
+        self.shelf += (now.len() != self.ipods.len() || now.iter().zip(&self.ipods).any(|(a, b)| !Arc::ptr_eq(a, b) && !a.lists_the_same(b))) as u64;
         self.ipods = now.clone();
         self.ui.set_ipods(now);
         self.dirty = Dirty::All;
@@ -745,6 +873,7 @@ impl App {
                 let (Ok(said) | Err(said)) = self.lists.apply(&change);
                 self.ui.say(said);
                 self.ui.set_lists(self.lists.show(&self.library));
+                self.shelf += 1;
                 self.tell_phone();
             }
         }
@@ -899,6 +1028,7 @@ impl App {
             }
         }
         self.ui.set_lists(self.lists.show(&self.library));
+        self.shelf += 1;
         self.tell_phone();
         if outcome.copied > 0 {
             self.scan();
@@ -1626,9 +1756,9 @@ fn is_seen(events: &ActiveEventLoop, x: i32, y: i32, w: u32) -> bool {
 
 fn title(track: Option<&Track>) -> String {
     match track {
-        Some(t) if t.artist.is_empty() => format!("{} - Mixtape (Rust)", t.title),
-        Some(t) => format!("{} · {} - Mixtape (Rust)", t.title, t.artist),
-        None => "Mixtape (Rust)".into(),
+        Some(t) if t.artist.is_empty() => format!("{} - Mixtape", t.title),
+        Some(t) => format!("{} · {} - Mixtape", t.title, t.artist),
+        None => "Mixtape".into(),
     }
 }
 
@@ -1666,6 +1796,12 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
             Msg::Found(found) => self.found(found),
+            Msg::Asked(asked) => {
+                if let Some((ask, back)) = asked.take() {
+                    let said = self.answer(ask, events);
+                    let _ = back.send(said);
+                }
+            }
             Msg::Phone(phone::Told::Trouble(why)) => {
                 self.ui.phone_trouble = why;
                 self.dirty = Dirty::All;
@@ -1684,6 +1820,7 @@ impl ApplicationHandler<Msg> for App {
             Msg::Words(which, answer) => {
                 // Those of the song before may come late.
                 if which == self.words.load(Relaxed) {
+                    self.found_words += 1;
                     self.ui.set_words(answer, self.shift());
                     self.dirty = Dirty::All;
                 }
