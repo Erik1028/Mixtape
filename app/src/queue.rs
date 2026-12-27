@@ -63,6 +63,11 @@ impl Queue {
     }
 
     /// Nothing to play any more.
+    /// By which number the player knows the present song.
+    pub fn id(&self) -> u64 {
+        self.now
+    }
+
     pub fn clear(&mut self) {
         *self = Queue { ids: self.ids, ..Queue::new(self.shuffle, self.repeat, self.random) };
     }

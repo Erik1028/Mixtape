@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 use crate::text::Text;
 
 fn ui(n: usize, size: (f32, f32)) -> Ui {
@@ -282,5 +283,108 @@ fn frames() {
         eprintln!("the first {:?}, a cover {:?}", times[0], start.elapsed() / 10);
         times.sort();
         eprintln!("{w}×{h}: {:?} in the middle, {:?} at most", times[80], times[159]);
+    }
+}
+
+#[test]
+fn a_double_click_plays_what_was_clicked() {
+    let mut ui = ui(60, (1199.0, 593.0));
+    ui.set_motion(true);
+    ui.open_flow();
+    ui.show_flow(10);
+    let p = cover(&ui, 11);
+    let twice = |ui: &mut Ui, p: (f32, f32)| {
+        let mut acts = click(ui, p);
+        wait(ui, 9);
+        ui.mouse_down(p, true, &mut acts);
+        ui.mouse_up(p, &mut acts);
+        wait(ui, 60);
+        acts
+    };
+    // By then another one is under the mouse.
+    assert!(matches!(&twice(&mut ui, p)[..], [Act::Play(songs, 0)] if songs[0].album == "Album 011") && flow(&ui).target == 11);
+    // The one in the middle is played by the first click already.
+    let p = cover(&ui, 11);
+    assert!(matches!(&twice(&mut ui, p)[..], [Act::Play(..)]));
+}
+
+#[test]
+fn names_of_several_words_and_the_search() {
+    let mut ui = open(60);
+    let mut acts = vec![];
+    ui.typed("album");
+    ui.key(Key::Space, &mut acts);
+    ui.typed("017");
+    assert!(acts.is_empty() && flow(&ui).target == 17);
+    // Later it is what it always is: here it plays, as nothing does yet.
+    ui.motion.clock += WORD * 2;
+    ui.key(Key::Space, &mut acts);
+    assert!(matches!(&acts[..], [Act::Play(songs, 0)] if songs[0].album == "Album 017"));
+    // The list is there again before anything is typed.
+    let r = ui.places().search;
+    click(&mut ui, (r.x + 40.0, r.y + r.h / 2.0));
+    assert!(!ui.has_flow() && ui.typing);
+}
+
+#[test]
+fn more_songs_come_meanwhile() {
+    let mut ui = ui(60, (1199.0, 593.0));
+    ui.set_motion(true);
+    ui.open_flow();
+    ui.show_flow(10);
+    ui.key(Key::PageDown, &mut vec![]);
+    wait(&mut ui, 3);
+    let (pos, target) = (flow(&ui).pos, flow(&ui).target);
+    assert!(pos > 10.0 && pos < target as f32);
+    let mut more = ui.here.tracks.clone();
+    more.push(Arc::new(Track::named("x", "Artist 0", "Album 000a")));
+    ui.scanning = Some((61, 100));
+    ui.set_tracks(more.clone());
+    assert_eq!((flow(&ui).pos, flow(&ui).target), (pos + 1.0, target + 1));
+    wait(&mut ui, 60);
+    assert_eq!(flow(&ui).pos, target as f32 + 1.0);
+    // What is held stays in the hand.
+    let p = cover(&ui, target + 1);
+    ui.mouse_moved(p, &mut vec![]);
+    ui.mouse_down(p, false, &mut vec![]);
+    ui.mouse_moved((p.0 - 200.0, p.1), &mut vec![]);
+    let held = flow(&ui).pos;
+    more.push(Arc::new(Track::named("y", "Artist 0", "Album 000b")));
+    ui.set_tracks(more);
+    ui.mouse_moved((p.0 - 201.0, p.1), &mut vec![]);
+    assert!((flow(&ui).pos - held - 1.0).abs() < 0.1 && flow(&ui).grab.is_some());
+}
+
+#[test]
+fn letters_of_another_name_or_size() {
+    let mut ui = open(8);
+    let answer = |ui: &mut Ui| {
+        for _ in 0..3 {
+            paint(ui);
+            ui.missing().into_iter().for_each(|w| ui.set_thumb(w.key, None));
+        }
+        paint(ui);
+        flow(ui).sources.values().map(|s| s.letters).collect::<BTreeSet<_>>()
+    };
+    let small = answer(&mut ui);
+    let names = |ui: &Ui| flow(ui).items.iter().map(|i| ui.flow_name(i).0.to_string()).collect::<Vec<_>>();
+    assert!(small.len() == 1 && !small.contains(&0) && names(&ui)[0] == "Album 000");
+    ui.size = (1600.0, 900.0);
+    let big = answer(&mut ui);
+    assert!(big.len() == 1 && big.first() > small.first(), "{small:?} {big:?}");
+    ui.renew_flow(2);
+    assert!(flow(&ui).sources.is_empty() && names(&ui)[0] == "Artist 0");
+    assert_eq!(answer(&mut ui), big);
+}
+
+#[test]
+fn the_line_about_a_copying_hides_no_names() {
+    for size in [(860.0, 480.0), (1180.0, 720.0)] {
+        let mut ui = ui(8, size);
+        ui.open_flow();
+        let before = ui.flow_spots().title;
+        ui.copying = Some(Progress { to: None, root: "X:/".into(), done: 1, of: 2, title: String::new(), stopping: false });
+        let (at, card) = (ui.flow_spots(), ui.places().card);
+        assert!(at.title.y <= before.y && at.title.bottom() + 22.0 <= card.bottom() - 54.0, "{size:?}");
     }
 }

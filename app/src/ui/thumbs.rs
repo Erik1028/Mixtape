@@ -13,6 +13,8 @@ pub struct Wish {
     pub key: (String, u32),
     pub radius: f32,
     pub song: Arc<Track>,
+    /// Some more of its album: see [`Ui::missing`].
+    pub others: Vec<Arc<Track>>,
 }
 
 struct Thumb {
@@ -82,7 +84,9 @@ impl Thumbs {
 impl Ui {
     /// What was missing in the last painting, the first first.
     pub fn missing(&self) -> Vec<Wish> {
-        self.thumbs.borrow().missing.clone()
+        let mut all = self.thumbs.borrow().missing.clone();
+        all.iter_mut().for_each(|w| w.others = self.album_of(&w.song));
+        all
     }
 
     pub fn set_thumb(&mut self, key: (String, u32), picture: Option<Pixmap>) {
@@ -120,7 +124,7 @@ impl Ui {
                 shows = if self.motion.calm { 1.0 } else { soft((self.motion.clock.saturating_duration_since(thumb.came).as_secs_f32() / COMES.as_secs_f32()).min(1.0)) };
             }
         } else if !t.missing.iter().any(|m| m.key == key) {
-            t.missing.push(Wish { key: key.clone(), radius, song: song.clone() });
+            t.missing.push(Wish { key: key.clone(), radius, song: song.clone(), others: vec![] });
         }
         if shows < 1.0 {
             c.round(r, radius, self.look.panel);
@@ -141,6 +145,17 @@ impl Ui {
     pub fn look_for_covers(&mut self) {
         self.thumbs.borrow_mut().look_again();
         self.flow_cover_came("");
+    }
+
+    /// All are to be read again.
+    pub fn forget_covers(&mut self) {
+        let mut t = self.thumbs.borrow_mut();
+        t.have.clear();
+        t.bytes = 0;
+        drop(t);
+        if let Some(flow) = &mut self.flow {
+            flow.forget_covers();
+        }
     }
 
     /// The cover of an album has come from the internet: what stood for it goes.
@@ -166,7 +181,7 @@ impl Ui {
             return thumb.picture.as_ref().map(look);
         }
         if !t.missing.iter().any(|m| m.key == key) {
-            t.missing.push(Wish { key, radius: 0.0, song: song.clone() });
+            t.missing.push(Wish { key, radius: 0.0, song: song.clone(), others: vec![] });
         }
         None
     }

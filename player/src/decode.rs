@@ -1,6 +1,7 @@
 //! A song's file as stereo samples.
 
 use crate::guard::guarded;
+use crate::mp3;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -146,10 +147,14 @@ impl Source {
 struct Behind {
     file: File,
     start: u64,
+    /// What is read before that, and how far it is read.
+    head: Vec<u8>,
+    at: u64,
 }
 
 impl Behind {
-    fn tag(mut file: File) -> std::io::Result<Behind> {
+    fn tag(path: &Path) -> std::io::Result<Behind> {
+        let mut file = File::open(path)?;
         let long = file.metadata()?.len();
         let mut start = 0;
         // Now and then there are two of them.
@@ -163,26 +168,34 @@ impl Behind {
             }
             start += size;
         }
+        let head = mp3::head(path, &mut file, start);
         file.seek(SeekFrom::Start(start))?;
-        Ok(Behind { file, start })
+        Ok(Behind { file, start, head, at: 0 })
     }
 }
 
 impl Read for Behind {
     fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
-        self.file.read(to)
+        let n = match self.head.get(self.at as usize..).filter(|left| !left.is_empty()) {
+            Some(mut left) => left.read(to)?,
+            None => self.file.read(to)?,
+        };
+        self.at += n as u64;
+        Ok(n)
     }
 }
 
 impl Seek for Behind {
     fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
-        let to = if let SeekFrom::Start(n) = to { SeekFrom::Start(n.saturating_add(self.start)) } else { to };
-        let at = self.file.seek(to)?;
-        if at < self.start {
-            self.file.seek(SeekFrom::Start(self.start))?;
-            return Err(ErrorKind::InvalidInput.into());
-        }
-        Ok(at - self.start)
+        let at = match to {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(n) => self.at.checked_add_signed(n),
+            SeekFrom::End(n) => self.byte_len().and_then(|long| long.checked_add_signed(n)),
+        };
+        let at = at.ok_or(ErrorKind::InvalidInput)?;
+        self.file.seek(SeekFrom::Start(self.start.saturating_add(at.saturating_sub(self.head.len() as u64))))?;
+        self.at = at;
+        Ok(at)
     }
 }
 
@@ -192,12 +205,12 @@ impl MediaSource for Behind {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        self.file.metadata().ok().map(|m| m.len().saturating_sub(self.start))
+        self.file.metadata().ok().map(|m| m.len().saturating_sub(self.start) + self.head.len() as u64)
     }
 }
 
 fn reader(path: &Path) -> Result<Box<dyn FormatReader>, String> {
-    let file = File::open(path).and_then(Behind::tag).map_err(|e| e.to_string())?;
+    let file = Behind::tag(path).map_err(|e| e.to_string())?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(ending) = path.extension().and_then(|e| e.to_str()) {

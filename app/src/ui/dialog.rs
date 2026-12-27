@@ -142,7 +142,9 @@ impl Dialog {
     fn is_ready(&self) -> bool {
         match &self.what {
             What::NewList(_) | What::Rename(_) => !self.lines[0].field.text().trim().is_empty(),
-            What::Delete(_) | What::DeleteSongs(_) | What::AddFolders(_) | What::Notes(_) | What::NoteOut(..) | What::Discord => true,
+            What::Delete(_) | What::DeleteSongs(_) | What::AddFolders(_) | What::Notes(_) | What::NoteOut(..) => true,
+            // Its address has it in it, too; and it can be taken out.
+            What::Discord => Some(self.lines[0].field.text().trim()).is_some_and(|t| t.is_empty() || t.contains(|c: char| c.is_ascii_digit())),
             What::Looking(..) => false,
             What::Cure(_) | What::Tidy(..) | What::Back(_) => self.choices.as_ref().is_some_and(|c| c.is_any()),
             What::Note(..) => !self.lines[0].field.text().trim().is_empty(),
@@ -301,7 +303,7 @@ impl Ui {
     pub(super) fn ask_discord(&mut self) {
         self.prefs = None;
         let note = "Make a free application at discord.com/developers and copy its “Application ID” here. It is no secret.".into();
-        let lines = vec![Line::new("", Some(self.discord.id.clone()), 40)];
+        let lines = vec![Line::new("", Some(self.discord.id.clone()), 200)];
         self.dialog = Some(Dialog { note, lines, ..Dialog::new(None, What::Discord, "Discord application", "Save") });
     }
 

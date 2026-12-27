@@ -79,6 +79,8 @@ fn fit(s: &str) -> Option<String> {
 #[derive(Default)]
 struct Work {
     card: Option<Card>,
+    /// Where the song was when this was said last.
+    at: f64,
     /// It is another one than before, or there is more to say of it.
     changes: u64,
     over: bool,
@@ -112,7 +114,11 @@ impl Discord {
             Card { song: song.clone(), playing, time }
         });
         let mut work = lock(&self.shared);
+        let at = now.map_or(0.0, |n| n.1);
+        let stands = std::mem::replace(&mut work.at, at) == at;
         let same = match (&work.card, &card) {
+            // While it doesn't go on, for whatever reason, there is nothing to tell.
+            (Some(a), Some(b)) if stands && a.playing && b.playing && Arc::ptr_eq(&a.song, &b.song) => true,
             (Some(a), Some(b)) => a.shows_the_same(b),
             (a, b) => a.is_none() && b.is_none(),
         };
@@ -424,6 +430,25 @@ mod tests {
         // Without it, there is nobody at the other end.
         drop(discord);
         assert_eq!(told.recv_timeout(Duration::from_secs(5)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+    }
+
+    #[test]
+    fn a_song_that_stands_still() {
+        let name = format!("mixtape-still-{}", std::process::id());
+        let told = listen(pretend(&name), (1, "{}"));
+        let discord = Discord::new("1", false, name, |_| ());
+        next(&told);
+        let song = Arc::new(Track::named("One", "A", "B"));
+        for _ in 0..13 {
+            discord.show(Some((&song, 10.0, 200.0, true)));
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let start = |v: Value| v["args"]["activity"]["timestamps"]["start"].as_i64().unwrap();
+        let first = start(next(&told));
+        assert!(told.try_recv().is_err());
+        // As soon as it goes on, the times are put right.
+        discord.show(Some((&song, 10.1, 200.0, true)));
+        assert!((2000..4000).contains(&(start(next(&told)) - first)));
     }
 
     #[test]

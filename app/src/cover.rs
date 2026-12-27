@@ -14,9 +14,14 @@ use tiny_skia::Pixmap;
 /// No bigger than this is ever shown.
 const MOST: u32 = 512;
 
-pub fn find(song: &Track) -> Option<RgbaImage> {
+/// `others` are of the same album: what one of them has is right for all, which can't be said of what is on the internet.
+pub fn find(song: &Track, others: &[Arc<Track>]) -> Option<RgbaImage> {
+    own(song).or_else(|| others.iter().find_map(|t| own(t))).or_else(|| crate::art::find(song))
+}
+
+fn own(song: &Track) -> Option<RgbaImage> {
     let good = |find: &dyn Fn() -> Option<RgbaImage>| guarded(find).flatten();
-    good(&|| inside(&song.path)).or_else(|| good(&|| on_ipod(song))).or_else(|| good(&|| beside(&song.path))).or_else(|| crate::art::find(song))
+    good(&|| inside(&song.path)).or_else(|| good(&|| on_ipod(song))).or_else(|| good(&|| beside(&song.path)))
 }
 
 /// iTunes leaves the pictures out of the files and gives the iPod small ones of its own.
@@ -83,7 +88,7 @@ impl Loader {
                     let Some(wish) = now.wanted.pop() else { continue };
                     now.doing.push(wish.key.clone());
                     drop(now);
-                    let made = find(&wish.song).and_then(|c| picture(&c, wish.key.1, wish.radius));
+                    let made = find(&wish.song, &wish.others).and_then(|c| picture(&c, wish.key.1, wish.radius));
                     tell(wish.key.clone(), made);
                     work.lock().unwrap_or_else(|e| e.into_inner()).doing.retain(|k| *k != wish.key);
                 }

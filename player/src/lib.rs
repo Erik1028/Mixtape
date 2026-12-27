@@ -9,6 +9,7 @@ pub mod eq;
 mod feed;
 pub mod guard;
 pub mod level;
+mod mp3;
 pub mod output;
 mod resample;
 pub use feed::EBB;

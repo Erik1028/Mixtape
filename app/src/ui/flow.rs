@@ -41,8 +41,8 @@ struct Source {
     size: u32,
     /// There is none: so letters shall stand there, but there are none yet.
     bare: bool,
-    /// Letters stand there.
-    letters: bool,
+    /// Letters stand there, painted in this size. 0 if there are none.
+    letters: u32,
     came: Option<Instant>,
     before: Option<Cover>,
 }
@@ -50,6 +50,8 @@ struct Source {
 /// While the mouse holds the covers.
 struct Grab {
     from: (f32, f32),
+    /// It is the second half of a double click.
+    double: bool,
     /// Which cover is under it, counted from the first one, with the part of the way to the next.
     holds: f32,
     moved: bool,
@@ -69,6 +71,8 @@ pub struct Flow {
     grab: Option<Grab>,
     wheel: (f32, Option<Instant>),
     word: (String, Option<Instant>),
+    /// The last click brought another cover to the middle.
+    chose: bool,
     sources: HashMap<String, Source>,
     /// How big covers are read, and since when.
     size: (u32, Option<Instant>),
@@ -136,6 +140,11 @@ impl Flow {
         } else {
             self.glide = Some((self.pos, now, (0.23 + 0.09 * far.sqrt()).min(0.56)));
         }
+    }
+
+    /// All are to be read again.
+    pub(super) fn forget_covers(&mut self) {
+        self.sources.clear();
     }
 
     /// Where the glide is now. True if there is one.
@@ -209,7 +218,7 @@ impl Ui {
         self.close_stage();
         self.typing = false;
         let root = self.on.map(|i| self.ipods[i].0.root.clone());
-        let mut flow = Flow { root, items, pos: 0.0, target: 0, glide: None, grab: None, wheel: (0.0, None), word: (String::new(), None), sources: HashMap::new(), size: (0, None), back: Default::default(), all: vec![], closing: false, unfinished: false };
+        let mut flow = Flow { root, items, pos: 0.0, target: 0, glide: None, grab: None, wheel: (0.0, None), word: (String::new(), None), chose: false, sources: HashMap::new(), size: (0, None), back: Default::default(), all: vec![], closing: false, unfinished: false };
         // The song that plays, or what is open under it.
         let open = match (&self.view, self.flow_mode) {
             (View::Album(key), 1) | (View::Artist(key), 2) => Some(key.clone()),
@@ -251,18 +260,34 @@ impl Ui {
             },
             None => None,
         };
-        let at = flow.items.get(flow.middle()).map(|i| i.song.clone());
-        let place = flow.middle();
+        let (is_same, place) = (mode == self.flow_mode, flow.middle());
+        let (at, goal) = (flow.items.get(place).map(|i| i.song.clone()), flow.items.get(flow.target).map(|i| i.key.clone()));
         flow.items = self.flow_items(on, mode);
         self.flow_mode = mode;
         if flow.items.is_empty() {
             return;
         }
+        // Those that had no cover may have one now; while songs are still being read, that would be asked again and again.
+        if self.scanning.is_none() {
+            flow.sources.values_mut().filter(|s| s.letters > 0).for_each(|s| s.size = 0);
+        }
+        // More songs came: what moves goes on, and what is held stays in the hand.
+        if is_same && let Some(i) = flow.items.iter().position(|i| Some(&i.key) == goal.as_ref()) {
+            let by = i as f32 - flow.target as f32;
+            (flow.target, flow.pos) = (i, flow.pos + by);
+            flow.glide.iter_mut().for_each(|g| g.0 += by);
+            if let Some(grab) = &mut flow.grab {
+                grab.holds += by;
+                grab.trail.iter_mut().for_each(|t| t.1 += by);
+            }
+            self.flow = Some(flow);
+            return;
+        }
+        // The same picture may stand for an artist now, with other letters.
+        flow.sources.retain(|_, s| s.letters == 0 && !s.bare);
         let key = at.map(|t| Ui::flow_key_of(mode, &t));
         flow.target = flow.items.iter().position(|i| Some(&i.key) == key.as_ref()).unwrap_or(place.min(flow.items.len() - 1));
         (flow.pos, flow.glide, flow.grab) = (flow.target as f32, None, None);
-        // Those that had no cover may have one now.
-        flow.sources.values_mut().filter(|s| s.letters).for_each(|s| s.size = 0);
         self.flow = Some(flow);
     }
 
@@ -284,7 +309,8 @@ impl Ui {
             modes,
             playing: Rect::new(all.x + s(16.0), all.y + s(14.0), s(126.0), s(30.0)),
             close: Rect::new(all.right() - s(44.0), all.y + s(14.0), s(30.0), s(30.0)),
-            title: Rect::new(all.x + s(24.0), (y + middle * 0.92 + s(10.0)).min(all.bottom() - s(60.0)).floor(), all.w - s(48.0), s(26.0)),
+            // Above the line about a copying, if there is one.
+            title: Rect::new(all.x + s(24.0), (y + middle * 0.92 + s(10.0)).min(all.bottom() - s(if self.copying.is_some() { 112.0 } else { 60.0 })).floor(), all.w - s(48.0), s(26.0)),
         }
     }
 
@@ -310,7 +336,7 @@ impl Ui {
         (flow.pos.floor().max(0.0) as usize).saturating_sub(at.many)..(flow.pos.ceil().max(0.0) as usize + at.many + 1).min(flow.items.len())
     }
 
-    pub(super) fn click_flow(&mut self, hit: Hit, p: (f32, f32), acts: &mut Vec<Act>) {
+    pub(super) fn click_flow(&mut self, hit: Hit, p: (f32, f32), double: bool, acts: &mut Vec<Act>) {
         let playing = self.flow.as_ref().and_then(|f| self.flow_playing(f));
         let (now, calm) = (self.motion.now(), self.motion.calm);
         let Some(flow) = &mut self.flow else { return };
@@ -327,7 +353,7 @@ impl Ui {
                 }
             }
             Hit::Flow => {
-                flow.grab = Some(Grab { from: p, holds: 0.0, moved: false, trail: vec![] });
+                flow.grab = Some(Grab { from: p, double, holds: 0.0, moved: false, trail: vec![] });
                 self.held = Hit::Flow;
             }
             _ => {}
@@ -369,6 +395,14 @@ impl Ui {
             let to = flow.pos + (0.2 * speed).clamp(-6.0, 6.0);
             return flow.go(to.round() as isize, now, calm);
         }
+        // The first click of the two has moved the covers: the one that it chose is meant, not the one that is here now.
+        if grab.double {
+            if std::mem::take(&mut flow.chose) {
+                self.play_flow(acts);
+            }
+            return;
+        }
+        flow.chose = under.is_some_and(|i| i != flow.target);
         match under {
             Some(i) if i == flow.target && (flow.pos - i as f32).abs() < 0.3 => self.play_flow(acts),
             Some(i) => flow.go(i as isize, now, calm),
@@ -434,6 +468,9 @@ impl Ui {
             Key::Home => flow.go(0, now, calm),
             Key::End => flow.go(isize::MAX, now, calm),
             Key::Enter => self.play_flow(acts),
+            // It belongs to a name of several words.
+            Key::Space if !flow.word.0.is_empty() && flow.word.1.is_some_and(|t| now.saturating_duration_since(t) < WORD) => self.type_flow(" "),
+            Key::Space if self.now.track.is_none() => self.play_flow(acts),
             Key::Space => self.play_or_pause(acts),
             Key::Escape | Key::Backspace => self.close_flow(),
             Key::Find => {
@@ -476,9 +513,10 @@ impl Ui {
         let Some(source) = self.flow.as_mut().and_then(|f| f.sources.get_mut(key)) else { return };
         let was_ours = source.size > 0;
         source.size = size;
-        source.bare |= picture.is_none() && !was_ours && !source.letters;
+        // Letters are painted anew in another size.
+        source.bare |= picture.is_none() && if source.letters > 0 { source.letters != size } else { !was_ours };
         if let Some(picture) = picture {
-            (source.bare, source.letters) = (false, false);
+            (source.bare, source.letters) = (false, 0);
             let before = std::mem::replace(&mut source.cover, Cover::new(&picture, ground));
             if !calm && !was_ours {
                 (source.before, source.came) = (Some(before), Some(now));
@@ -488,7 +526,7 @@ impl Ui {
 
     pub(super) fn flow_cover_came(&mut self, album: &str) {
         let sources = self.flow.iter_mut().flat_map(|f| f.sources.iter_mut());
-        sources.filter(|(name, s)| s.letters && name.ends_with(album)).for_each(|(_, s)| s.size = 0);
+        sources.filter(|(name, s)| s.letters > 0 && name.ends_with(album)).for_each(|(_, s)| s.size = 0);
     }
 
     /// As with all that moves: whether it has to be painted, and when to look again.
@@ -554,11 +592,11 @@ impl Ui {
         for i in &near {
             let item = &flow.items[*i];
             if !flow.sources.contains_key(&item.picture) && let Some(cover) = self.flow_stand_in(item) {
-                flow.sources.insert(item.picture.clone(), Source { cover, size: 0, bare: false, letters: false, came: None, before: None });
+                flow.sources.insert(item.picture.clone(), Source { cover, size: 0, bare: false, letters: 0, came: None, before: None });
             }
             let has = flow.sources.get(&item.picture).map_or(0, |s| s.size);
             if has == 0 || has != most && flow.size.1.is_none() {
-                self.thumbs.borrow_mut().wish(Wish { key: (format!("{OURS}{}", item.picture), most), radius: 0.0, song: item.song.clone() });
+                self.thumbs.borrow_mut().wish(Wish { key: (format!("{OURS}{}", item.picture), most), radius: 0.0, song: item.song.clone(), others: vec![] });
             }
         }
         // The letters of two at once, if they can come one after the other.
@@ -572,7 +610,7 @@ impl Ui {
                 break;
             }
             left -= 1;
-            (source.bare, source.letters) = (false, true);
+            (source.bare, source.letters) = (false, most);
             if let Some(cover) = self.flow_letters(c, item, most) {
                 let before = std::mem::replace(&mut source.cover, cover);
                 if !self.motion.calm {
@@ -717,7 +755,7 @@ impl Ui {
     pub(super) fn recolor_flow(&mut self) {
         if let Some(flow) = &mut self.flow {
             flow.back = Default::default();
-            flow.sources.retain(|_, s| s.size > 0 && !s.letters);
+            flow.sources.retain(|_, s| s.size > 0 && s.letters == 0);
         }
     }
 }

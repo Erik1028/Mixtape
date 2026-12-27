@@ -42,6 +42,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowButtons, WindowId, WindowLevel};
 
+/// So long covers that couldn't be got are left alone.
+const LOOKS_AGAIN: Duration = Duration::from_secs(120);
+
 /// From the other threads.
 enum Msg {
     Player(Event),
@@ -132,6 +135,8 @@ struct App {
     pipe: String,
     /// Something has played since the start: until then there is nothing to show.
     played: bool,
+    /// When covers that were given up were looked for again.
+    looked: Instant,
     /// Where the words of songs are kept, and the how manyth time some are looked for.
     kept: Kept,
     words: Arc<AtomicU64>,
@@ -211,7 +216,7 @@ impl App {
         let loader = Loader::new(move |key, picture| drop(tell.send_event(Msg::Thumb(key, picture))));
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
-            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, smarts, plays, ear: Ear::default(), copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, noting: vec![], window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, discord: None, pipe: std::env::var("MIXTAPE_DISCORD_PIPE").unwrap_or("discord-ipc".into()), played: false, past: vec![], ebbs: None,
+            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, smarts, plays, ear: Ear::default(), copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, noting: vec![], window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, discord: None, pipe: std::env::var("MIXTAPE_DISCORD_PIPE").unwrap_or("discord-ipc".into()), played: false, looked: Instant::now(), past: vec![], ebbs: None,
             mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), in_text: false, choosing: false, away: false, with_media: false, media: None, unsaved: None, moved: false, dropped: vec![],
         };
         app.set_volume();
@@ -247,7 +252,7 @@ impl App {
         let (proxy, others) = (self.proxy.clone(), self.ui.album_of(&track));
         std::thread::spawn(move || {
             // In the lists it has that of its album as well.
-            let cover = cover::find(&track).or_else(|| others.iter().find_map(|t| cover::find(t)));
+            let cover = cover::find(&track, &others);
             let _ = proxy.send_event(Msg::Cover(track.path.clone(), cover));
         });
     }
@@ -385,6 +390,9 @@ impl App {
         let before = (now.playing, now.at, now.seconds);
         if p.id.is_some() {
             now.playing = p.playing;
+        }
+        // While a song is being opened, the player still tells of the one before.
+        if p.id == Some(self.queue.id()) {
             now.at = p.at;
             now.seconds = p.seconds.unwrap_or(now.seconds);
         }
@@ -506,6 +514,9 @@ impl App {
                     std::thread::spawn(move || library::save(&file, &tracks));
                 }
             }
+        }
+        if done {
+            self.ui.look_for_covers();
         }
         self.dirty = Dirty::All;
     }
@@ -840,13 +851,16 @@ impl App {
             Act::Internet => {
                 self.settings.covers = Some(self.ui.finds_covers);
                 self.keep();
-                art::allow(self.ui.finds_covers);
+                if art::allow(self.ui.finds_covers) {
+                    // Those from the internet come or go.
+                    self.ui.forget_covers();
+                    if let Some(track) = self.ui.now.track.clone() {
+                        self.find_cover(track);
+                    }
+                }
                 if self.settings.discord.as_ref() != Some(&self.ui.discord) {
                     self.settings.discord = Some(self.ui.discord.clone());
                     self.join_discord();
-                }
-                if self.ui.finds_covers {
-                    self.ui.look_for_covers();
                 }
                 self.dirty = Dirty::All;
             }
@@ -1197,6 +1211,11 @@ impl App {
     }
 
     fn paint(&mut self, what: Dirty) {
+        // Covers that were given up may be found after a while: those that are in sight now are looked for once more.
+        if what == Dirty::All && self.looked.elapsed() > LOOKS_AGAIN && art::gave_up() {
+            self.looked = Instant::now();
+            self.ui.look_for_covers();
+        }
         let Some((window, surface)) = self.mini.as_mut().or(self.window.as_mut()) else { return };
         let size = window.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
@@ -1768,7 +1787,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
     if page != "empty" && let Some(track) = songs.get(3) {
         ui.now.track = Some(track.clone());
         (ui.now.playing, ui.now.seconds, ui.now.at) = (true, track.seconds, track.seconds * 0.4);
-        ui.set_cover(cover::find(track));
+        ui.set_cover(cover::find(track, &[]));
     }
     let mut acts = vec![];
     let ipods_shown = !ipods.is_empty();
@@ -1778,7 +1797,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
         if let Some(track) = ipod.songs.iter().chain(&ipod.files).find(|t| !t.gone) {
             ui.now.track = Some(track.clone());
             ui.now.seconds = track.seconds;
-            ui.set_cover(cover::find(track));
+            ui.set_cover(cover::find(track, &[]));
         }
         ui.set_ipods(ipods);
         ui.show_ipod(0);
@@ -1970,7 +1989,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
         if i == 1 {
             // The small pictures, as they come to the real window a moment later.
             for wish in ui.missing() {
-                let made = cover::find(&wish.song).and_then(|c| crate::draw::picture(&c, wish.key.1, wish.radius));
+                let made = cover::find(&wish.song, &wish.others).and_then(|c| crate::draw::picture(&c, wish.key.1, wish.radius));
                 ui.set_thumb(wish.key, made);
             }
         }

@@ -673,7 +673,9 @@ impl Ui {
 
     pub fn set_tracks(&mut self, tracks: Vec<Arc<Track>>) {
         self.here = Shelf::new(tracks);
-        self.thumbs.borrow_mut().look_again();
+        if self.scanning.is_none() {
+            self.thumbs.borrow_mut().look_again();
+        }
         if self.on.is_none() {
             self.refill(true);
         }
@@ -1466,7 +1468,7 @@ impl Ui {
             Hit::Art if self.mini => acts.push(Act::Mini),
             Hit::Lyrics | Hit::Art => self.open_stage(acts),
             Hit::Flows | Hit::OpenFlow => self.open_flow(),
-            Hit::Flow | Hit::FlowMode(_) | Hit::FlowPlaying | Hit::FlowClose => self.click_flow(hit, p, acts),
+            Hit::Flow | Hit::FlowMode(_) | Hit::FlowPlaying | Hit::FlowClose => self.click_flow(hit, p, double, acts),
             Hit::ToArtist | Hit::ToAlbum => {
                 self.flyout = None;
                 self.go_to_playing(hit == Hit::ToAlbum);
@@ -1556,6 +1558,7 @@ impl Ui {
             Hit::Repeat => acts.push(Act::Repeat),
             Hit::Mute => acts.push(Act::Mute),
             Hit::ClearSearch => {
+                self.close_flow();
                 self.query.clear();
                 self.refill(false);
             }
@@ -1599,7 +1602,9 @@ impl Ui {
             }
             // These wait until the button is let go, still there.
             Hit::Minimize | Hit::Maximize | Hit::Close => self.held = hit,
-            Hit::Search | Hit::None => {}
+            // What is typed there is looked for in the list, which has to be seen then.
+            Hit::Search => self.close_flow(),
+            Hit::None => {}
         }
     }
 
