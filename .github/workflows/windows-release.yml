@@ -2,7 +2,7 @@ name: Windows build
 
 # Builds Mixtape.exe on GitHub's computers, so that anybody can see what a release was made from.
 #
-# A release is made by hand from what this built, after it was tried: start this workflow (or push to main), download
+# A release is made by hand from what this built, after it was tried: push it to a branch "try-…" (or start this workflow), download
 # "Mixtape-windows", then `gh release create vX.Y.Z Mixtape.exe THIRD-PARTY.txt`. Nothing here changes a release, so what
 # people download is the very file that was tried.
 #
@@ -12,7 +12,7 @@ name: Windows build
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, "try-*"]
     paths:
       - "app/**"
       - "core/**"
