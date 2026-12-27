@@ -2,7 +2,7 @@
 
 A music player for Windows and Linux that also looks after **click-wheel iPods**: copy music, videos and photos onto them, copy songs back, make playlists, pick covers. It reads and writes the iPod's own database directly. No iTunes, no Apple Devices app.
 
-**[Download Mixtape.exe](https://github.com/Erik1028/Mixtape/releases/latest)** (11 MB, nothing to install) · [Website](https://erik1028.github.io/Mixtape/)
+**[Download](https://github.com/Erik1028/Mixtape/releases/latest)**: `Mixtape.exe` for Windows (11 MB) or the AppImage for Linux (9 MB, [a trial](#first-start)); nothing to install · [Website](https://erik1028.github.io/Mixtape/)
 
 ![The songs of an iPod in Mixtape: covers, artists, albums, stars and counts of plays](site/img/songs.webp)
 
@@ -14,12 +14,14 @@ A music player for Windows and Linux that also looks after **click-wheel iPods**
 
 ## New since 1.0
 
-Mixtape 1.0 is written anew in Rust. It is one file of 11 MB instead of 187 and needs no .NET. The first time it starts it takes over your music folders, playlists, settings and counts of plays from the earlier Mixtape and leaves that one's files as they are.
+**1.1** also runs on Linux: the same program, not a simpler one of its own as before. The Linux version is a trial: nobody has used it with a real iPod yet ([more](#first-start)).
 
-**What 1.0 doesn't do yet.** For these, [0.24.1](https://github.com/Erik1028/Mixtape/releases/tag/v0.24.1) stays there to download:
+**1.0** is written anew in Rust. It is one file of 11 MB instead of 187 and needs no .NET. The first time it starts it takes over your music folders, playlists, settings and counts of plays from the earlier Mixtape and leaves that one's files as they are.
+
+**What it doesn't do yet.** For these, [0.24.1](https://github.com/Erik1028/Mixtape/releases/tag/v0.24.1) stays there to download:
 
 - **iPods with Rockbox or Encore OS** can be browsed, played and copied from, but nothing is written to them.
-- **iPod classic, nano 3G and 4G** can be written to only if their FireWire ID is on them, and often it isn't. Then open the iPod in 0.24.1 once and press *Read device ID* on its page. That puts the ID on the iPod, and 1.0 finds it there.
+- **iPod classic, nano 3G and 4G** can be written to only if their FireWire ID is on them, and often it isn't. Then open the iPod in 0.24.1 once and press *Read device ID* on its page. That puts the ID on the iPod, and Mixtape finds it there from then on.
 - **iPods whose model Mixtape can't tell, the 1G–3G and the shuffle**: nothing is written to them. An iPod mini or 4G that was only used with Windows can be one of those, if no model number is on it. 0.24.1 writes to them if their list isn't signed.
 - **Smaller things**: photos that are there twice aren't looked for, a playlist can't be saved as a picture, and the calendars, photos and videos for Encore OS are missing.
 
@@ -62,7 +64,7 @@ An iPod that was never used with iTunes has no song list yet, and Mixtape doesn'
 
 - Before a change the iPod's list is kept (`iTunesDB.bak`), and once the one from before the very first change (`iTunesDB.original`). The new list is read back and checked; if anything is off, the old one goes back. *Go back…* on the iPod's page brings either of them back later.
 - On iPods that want their list signed, Mixtape first makes the signature the iPod has now. If that isn't the same, it writes nothing.
-- **How much it was tried:** 1.0's code for the database and the pictures gives the same bytes as the earlier version's in thousands of random edits. On real hardware it has copied music to one iPod mini so far. Videos, photos, covers and the signed iPods were tried on folders made to look like iPods only.
+- **How much it was tried:** the code for the database and the pictures gives the same bytes as the earlier version's in thousands of random edits. On real hardware it has copied music to one iPod mini so far. Videos, photos, covers and the signed iPods were tried on folders made to look like iPods only.
 - So: **make a copy of your iPod's contents first**, and begin with one song.
 
 ## First start
@@ -71,7 +73,9 @@ Windows shows a blue box, "Windows protected your PC", because Mixtape isn't sig
 
 To convert FLAC and videos for an iPod it needs FFmpeg: `winget install Gyan.FFmpeg`, and Mixtape finds it by itself.
 
-**On Linux** (64-bit, from 2022 or later: Steam Deck in desktop mode, Ubuntu 22.04, Debian 12, Fedora 36, Mint 21) make the AppImage executable and start it:
+**On Linux it is a trial.** It was tried on GitHub's computers only, with made-up music and a drive made to look like an iPod: it copied songs there and ejected it, and the files were whole. Nobody has used it with a real iPod yet. So save what is on yours first, begin with one song, and please [tell how it went](https://github.com/Erik1028/Mixtape/issues), also if all is well.
+
+It should run on 64-bit systems from 2022 or later: the Steam Deck in desktop mode, Ubuntu 22.04, Debian 12, Fedora 36, Mint 21. Make the AppImage executable and start it:
 
 ```sh
 chmod +x Mixtape-x86_64.AppImage
@@ -81,7 +85,6 @@ chmod +x Mixtape-x86_64.AppImage
 - FFmpeg comes from your distribution (`sudo apt install ffmpeg`, on many it is there already). On Linux it also plays WMA and shows the picture of videos.
 - An iPod is mounted and ejected through udisks, as the file manager does it. One that was formatted by a Mac can usually only be read.
 - iPhone photos (HEIC) can't be put on an iPod there, and OrbitOverlay's watch doesn't reach Mixtape.
-- It was tried on GitHub's computers with made-up music and a drive made to look like an iPod, not yet with a real iPod.
 
 ## Build it
 

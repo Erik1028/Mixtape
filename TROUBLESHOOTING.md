@@ -15,11 +15,11 @@ Mixtape isn't signed, so Windows doesn't know who made it. *More info → Run an
 ### "Its songs can't be changed here"
 Mixtape writes only when it is sure that the iPod will understand the result. Click the iPod at the left, then the tab **iPod**: the reason is under *Care*.
 
-- **It wants its list signed, and that can't be done for it yet** (classic, nano 3G / 4G): its FireWire ID isn't on it. Open the iPod in [Mixtape 0.24.1](https://github.com/Erik1028/Mixtape/releases/tag/v0.24.1) once and press **Read device ID** on its page: that asks the iPod for the ID and puts it there. Then start 1.0 again.
+- **It wants its list signed, and that can't be done for it yet** (classic, nano 3G / 4G): its FireWire ID isn't on it. Open the iPod in [Mixtape 0.24.1](https://github.com/Erik1028/Mixtape/releases/tag/v0.24.1) once and press **Read device ID** on its page: that asks the iPod for the ID and puts it there. Then start the new one again.
 - **Its song list can't be signed** (nano 5G and later): Mixtape can't make that signature. The nano 5G and 6G keep their songs in another file, too, which Mixtape doesn't read yet: they can look empty or damaged.
-- **It runs Rockbox or Encore OS**: 1.0 doesn't write to those yet, 0.24.1 does.
+- **It runs Rockbox or Encore OS**: Mixtape hasn't written to those since 1.0; 0.24.1 does.
 - **It isn't known which iPod this is**: no model number is on it, which is common if it was only used with Windows. 0.24.1 writes to such an iPod if its list isn't signed. Please send its report (see below), too.
-- **It is a 1G–3G or a shuffle**: nobody has tried 1.0 on one, so it doesn't write to them.
+- **It is a 1G–3G or a shuffle**: nobody has tried the new Mixtape on one, so it doesn't write to them.
 - **It has no song list yet**: it has to be set up in iTunes first.
 
 ### The iPod shows no songs, or something is wrong after a change
@@ -41,7 +41,7 @@ Make it executable first (`chmod +x`, or in the file's properties). If nothing h
 Then the reason is in `crash.txt`, in the folder `%APPDATA%\Mixtape-rust`, on Linux `~/.config/Mixtape-rust`. Please open an issue and put its text there; it may name folders of yours, so look through it first.
 
 ### Where Mixtape keeps its things
-Settings, playlists, stars and counts of plays are in `%APPDATA%\Mixtape-rust`, on Linux in `~/.config/Mixtape-rust`. The earlier version's are beside it, in `Mixtape`; 1.0 only reads them and never writes there. Delete `Mixtape-rust` and Mixtape starts as the first time: it takes over what is in `%APPDATA%\Mixtape` again, if that is still there.
+Settings, playlists, stars and counts of plays are in `%APPDATA%\Mixtape-rust`, on Linux in `~/.config/Mixtape-rust`. The earlier version's are beside it, in `Mixtape`; Mixtape 1 only reads them and never writes there. Delete `Mixtape-rust` and Mixtape starts as the first time: it takes over what is in `%APPDATA%\Mixtape` again, if that is still there.
 
 ## Still stuck?
 Open an issue at **<https://github.com/Erik1028/Mixtape/issues>**. If it is about an iPod: **Report, Save…** on the tab *iPod* makes a text file that says which iPod it is and why it can be written to or not. It has the iPod's **serial number** and FireWire ID in it: take those out before you put it on the internet, if you don't want them there. No songs are named in it.
