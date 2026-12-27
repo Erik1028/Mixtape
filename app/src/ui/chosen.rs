@@ -222,9 +222,9 @@ impl Ui {
                 let i: f32 = i * s;
                 c.round(Rect::new(all.x - i, all.y + s, all.w + 2.0 * i, all.h + i), all.h / 2.0 + i, rgb(0, 0, 0).alpha(0.09));
             }
-            c.round(all, all.h / 2.0, rgb(47, 55, 77));
-            c.outline(all, all.h / 2.0, rgb(82, 91, 116));
-            c.text(font, &label, Rect::new(all.x + 18.0 * s, all.y, all.w, all.h), TEXT, Align::Left);
+            c.round(all, all.h / 2.0, self.look.bar);
+            c.outline(all, all.h / 2.0, self.look.thumb);
+            c.text(font, &label, Rect::new(all.x + 18.0 * s, all.y, all.w, all.h), self.look.text, Align::Left);
             c.fill(Rect::new(line.round(), all.y + 12.0 * s, s.max(1.0).round(), all.h - 24.0 * s), WHITE.alpha(0.12));
             for (which, r) in &spots[1..] {
                 self.paint_bar_button(c, font, *which, buttons.iter().find(|b| b.0 == *which).map_or("", |b| b.1), *r);
@@ -238,13 +238,13 @@ impl Ui {
         let (warm, r) = (self.warm(hit), self.pushed(r, hit));
         if which == NONE {
             c.circle(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0, WHITE.alpha(0.16 * warm));
-            c.icon(Icon::Close, r, 11.0 * s, mix(SUBTLE, TEXT, warm));
+            c.icon(Icon::Close, r, 11.0 * s, mix(self.look.subtle, self.look.text, warm));
             return;
         }
         let (back, line, front) = match which {
-            TO_LIST => (ACCENT.alpha(0.30 + 0.14 * warm), ACCENT.alpha(0.5 + 0.2 * warm), rgb(160, 202, 255)),
-            OUT => (WHITE.alpha(0.08 + 0.06 * warm), BAD.alpha(0.3 + 0.2 * warm), BAD),
-            _ => (WHITE.alpha(0.08 + 0.07 * warm), WHITE.alpha(0.12 + 0.08 * warm), TEXT),
+            TO_LIST => (self.look.accent.alpha(0.30 + 0.14 * warm), self.look.accent.alpha(0.5 + 0.2 * warm), self.look.glow),
+            OUT => (WHITE.alpha(0.08 + 0.06 * warm), self.look.bad.alpha(0.3 + 0.2 * warm), self.look.bad),
+            _ => (WHITE.alpha(0.08 + 0.07 * warm), WHITE.alpha(0.12 + 0.08 * warm), self.look.text),
         };
         c.round(r, 8.0 * s, back);
         c.outline(r, 8.0 * s, line);

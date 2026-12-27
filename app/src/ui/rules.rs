@@ -320,20 +320,20 @@ impl Ui {
         let (s, small, now) = (self.scale, self.font(13.5, Weight::Regular), rules.now(&d.lines));
         let left = at.lines[0].0;
         let beside = |r: Rect, name: &str, c: &mut Canvas| {
-            c.text(small, name, Rect::new(left.x, r.y, left.w, r.h), SUBTLE, Align::Left);
+            c.text(small, name, Rect::new(left.x, r.y, left.w, r.h), self.look.subtle, Align::Left);
         };
         beside(more.all_or_any, "Must meet", c);
         self.drop_button(c, more.all_or_any, if now.match_all { ALL } else { ANY }, Hit::AllOrAny);
         self.button(c, more.add, Some(Icon::Plus), "Add rule", Hit::RuleAdd, false, now.rules.len() >= MOST);
         if now.rules.is_empty() {
-            c.text(small, "No rules: all songs", more.list, FAINT, Align::Left);
+            c.text(small, "No rules: all songs", more.list, self.look.faint, Align::Left);
         }
         for (i, (rule, row)) in now.rules.iter().zip(&more.rows).enumerate().filter(|(_, (_, r))| r[0].w > 0.0) {
             self.drop_button(c, row[0], rule.field.name(), Hit::RuleField(i as u8));
             self.drop_button(c, row[1], rule.word(), Hit::RuleIs(i as u8));
             let value = at.lines[i + 1].1;
             if !rule.is_good() {
-                c.outline(value.inset(-1.5 * s, -1.5 * s), 8.0 * s, WARN);
+                c.outline(value.inset(-1.5 * s, -1.5 * s), 8.0 * s, self.look.warn);
             }
             let unit = match rule.field {
                 Field::Rating => "stars",
@@ -341,35 +341,35 @@ impl Ui {
                 Field::DateAdded | Field::LastPlayed => "days",
                 _ => "",
             };
-            c.text(small, unit, Rect::new(value.right() + 8.0 * s, value.y, 68.0 * s, value.h), SUBTLE, Align::Left);
+            c.text(small, unit, Rect::new(value.right() + 8.0 * s, value.y, 68.0 * s, value.h), self.look.subtle, Align::Left);
             self.icon_button(c, row[2], Icon::Close, Hit::RuleOut(i as u8), false);
         }
         let (all, seen) = (now.rules.len() as f32, self.fit() as f32);
         if all > seen {
             let bar = Rect::new(more.list.right() + 6.0 * s, more.list.y + more.list.h * rules.first as f32 / all, 4.0 * s, more.list.h * seen / all);
-            c.round(bar, 2.0 * s, rgb(74, 84, 116));
+            c.round(bar, 2.0 * s, self.look.thumb);
         }
         beside(more.sort, "In order of", c);
         self.drop_button(c, more.sort, now.sort.name(), Hit::RuleSort);
-        c.text(small, "At most", more.most, SUBTLE, Align::Left);
+        c.text(small, "At most", more.most, self.look.subtle, Align::Left);
         let limit = at.lines[at.lines.len() - 1].1;
-        c.text(small, "songs", Rect::new(limit.right() + 8.0 * s, limit.y, 60.0 * s, limit.h), SUBTLE, Align::Left);
+        c.text(small, "songs", Rect::new(limit.right() + 8.0 * s, limit.y, 60.0 * s, limit.h), self.look.subtle, Align::Left);
         let most = now.limit as usize;
         let said = match n {
             0 => "No song goes by these rules now".to_string(),
             n if most > 0 && n > most => format!("{most} of {}", count(n, "song")),
             n => count(n, "song"),
         };
-        c.text(self.font(13.5, Weight::Semibold), &said, Rect::new(left.x, at.go.y, at.cancel.x - left.x - 10.0 * s, at.go.h), if n == 0 { WARN } else { BRIGHT }, Align::Left);
+        c.text(self.font(13.5, Weight::Semibold), &said, Rect::new(left.x, at.go.y, at.cancel.x - left.x - 10.0 * s, at.go.h), if n == 0 { self.look.warn } else { self.look.bright }, Align::Left);
     }
 
     /// One of several can be chosen in the menu under it.
     fn drop_button(&self, c: &mut Canvas, r: Rect, text: &str, hit: Hit) {
         let s = self.scale;
-        c.round(r, 7.0 * s, mix(rgb(38, 46, 74), BORDER, self.warm(hit)));
-        c.outline(r, 7.0 * s, rgb(58, 68, 98));
-        c.text(self.font(13.5, Weight::Regular), text, Rect::new(r.x + 10.0 * s, r.y, r.w - 32.0 * s, r.h), TEXT, Align::Left);
-        c.icon(Icon::Unfold, Rect::new(r.right() - 24.0 * s, r.y, 16.0 * s, r.h), 10.0 * s, SUBTLE);
+        c.round(r, 7.0 * s, mix(self.look.border, self.look.border, self.warm(hit)));
+        c.outline(r, 7.0 * s, self.look.edge);
+        c.text(self.font(13.5, Weight::Regular), text, Rect::new(r.x + 10.0 * s, r.y, r.w - 32.0 * s, r.h), self.look.text, Align::Left);
+        c.icon(Icon::Unfold, Rect::new(r.right() - 24.0 * s, r.y, 16.0 * s, r.h), 10.0 * s, self.look.subtle);
     }
 }
 

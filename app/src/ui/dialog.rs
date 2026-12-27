@@ -631,7 +631,7 @@ impl Ui {
         let Some(mut d) = self.dialog.take() else { return };
         let (s, at) = (self.scale, self.spots(&d));
         let k = self.motion.at(Thing::Dialog, 1.0);
-        c.fill(c.whole(), rgb(5, 8, 16).alpha(0.55 * k));
+        c.fill(c.whole(), self.look.veil.alpha(0.55 * k));
         if let What::Looking(_, since, before) = &mut d.what && since.elapsed() < SOON {
             if let Some(before) = before {
                 let at = self.spots(before);
@@ -646,12 +646,12 @@ impl Ui {
 
     fn paint_spots(&self, c: &mut Canvas, d: &mut Dialog, at: &Spots) {
         let s = self.scale;
-        c.round(at.all, 12.0 * s, PANEL);
-        c.outline(at.all, 12.0 * s, rgb(70, 82, 120));
+        c.round(at.all, 12.0 * s, self.look.panel);
+        c.outline(at.all, 12.0 * s, self.look.thumb);
         let line = |y: f32| Rect::new(at.all.x + 20.0 * s, at.all.y + y * s, at.all.w - 40.0 * s, 24.0 * s);
         let (title, note) = d.choices.as_ref().and_then(|c| c.about()).unwrap_or((&d.title, &d.note));
-        c.text(self.font(17.0, Weight::Semibold), title, line(15.0), TEXT, Align::Left);
-        c.text(self.font(14.0, Weight::Regular), note, line(42.0), if d.warns { WARN } else { SUBTLE }, Align::Left);
+        c.text(self.font(17.0, Weight::Semibold), title, line(15.0), self.look.text, Align::Left);
+        c.text(self.font(14.0, Weight::Regular), note, line(42.0), if d.warns { self.look.warn } else { self.look.subtle }, Align::Left);
         let ready = d.is_ready();
         self.paint_rules(c, d, at);
         if let (Some(all), Some(at)) = (&d.choices, &at.choices) {
@@ -661,33 +661,33 @@ impl Ui {
             self.paint_pad(c, pad, r, d.focus == d.lines.len());
             let size = notes::size(&pad.field.text());
             let kb = if size == 0 { 0.0 } else { (size as f64 / 1024.0).max(0.1) };
-            let (said, color) = if size > notes::MOST { (format!("{kb:.1} KB: the iPod shows only the first 4"), WARN) } else { (format!("{kb:.1} of 4 KB"), FAINT) };
+            let (said, color) = if size > notes::MOST { (format!("{kb:.1} KB: the iPod shows only the first 4"), self.look.warn) } else { (format!("{kb:.1} of 4 KB"), self.look.faint) };
             c.text(self.font(13.0, Weight::Regular), &said, Rect::new(r.x, at.cancel.y, at.cancel.x - r.x - 12.0 * s, at.cancel.h), color, Align::Left);
         }
         if let What::Looking(_, since, _) = &d.what {
             // It goes from side to side: how long it will take isn't known.
             let r = Rect::new(at.all.x + 20.0 * s, at.all.y + 58.0 * s, at.all.w - 40.0 * s, 4.0 * s);
-            c.round(r, 2.0 * s, BORDER);
+            c.round(r, 2.0 * s, self.look.border);
             let to = 0.5 - 0.5 * (since.elapsed().as_secs_f32() * 2.2).cos();
-            c.round(Rect::new(r.x + to * r.w * 0.7, r.y, r.w * 0.3, r.h), 2.0 * s, ACCENT);
+            c.round(Rect::new(r.x + to * r.w * 0.7, r.y, r.w * 0.3, r.h), 2.0 * s, self.look.accent);
         }
         for (i, (l, (name, r))) in d.lines.iter_mut().zip(&at.lines).enumerate().filter(|(_, (_, (_, r)))| r.w > 0.0) {
-            c.text(self.font(13.5, Weight::Regular), l.name, *name, SUBTLE, Align::Left);
+            c.text(self.font(13.5, Weight::Regular), l.name, *name, self.look.subtle, Align::Left);
             self.paint_field(c, l, *r, d.focus == i);
         }
         if let (Some(all), Some([now, _])) = (at.stars, d.stars) {
             let name = Rect::new(at.all.x + 20.0 * s, all[0].y, all[0].x - at.all.x - 20.0 * s, all[0].h);
-            c.text(self.font(13.5, Weight::Regular), "Stars", name, SUBTLE, Align::Left);
+            c.text(self.font(13.5, Weight::Regular), "Stars", name, self.look.subtle, Align::Left);
             let over = if let Hit::Star(n) = self.hover { n } else { 0 };
             for (i, r) in all.iter().enumerate() {
-                let color = if now.is_some_and(|n| i < n as usize) { BRIGHT } else if i < over as usize { rgb(96, 110, 150) } else { rgb(58, 67, 96) };
+                let color = if now.is_some_and(|n| i < n as usize) { self.look.bright } else if i < over as usize { self.look.empty } else { self.look.edge };
                 c.icon(Icon::Star, Rect::new(r.x, r.y, 20.0 * s, r.h), 18.0 * s, color);
             }
             if d.focus == d.lines.len() {
-                c.outline(Rect::new(all[0].x - 5.0 * s, all[0].y, all[4].x + 25.0 * s - all[0].x, all[0].h), 7.0 * s, ACCENT);
+                c.outline(Rect::new(all[0].x - 5.0 * s, all[0].y, all[4].x + 25.0 * s - all[0].x, all[0].h), 7.0 * s, self.look.accent);
             }
             if now.is_none() {
-                c.text(self.font(13.0, Weight::Regular), "different ones", Rect::new(all[4].right() + 6.0 * s, all[0].y, 120.0 * s, all[0].h), FAINT, Align::Left);
+                c.text(self.font(13.0, Weight::Regular), "different ones", Rect::new(all[4].right() + 6.0 * s, all[0].y, 120.0 * s, all[0].h), self.look.faint, Align::Left);
             }
         }
         let (cancel, go, other) = d.buttons();
@@ -704,8 +704,8 @@ impl Ui {
 
     fn paint_field(&self, c: &mut Canvas, line: &mut Line, r: Rect, on: bool) {
         let s = self.scale;
-        c.round(r, 7.0 * s, CARD);
-        c.outline(r, 7.0 * s, if on { ACCENT } else { rgb(58, 68, 98) });
+        c.round(r, 7.0 * s, self.look.card);
+        c.outline(r, 7.0 * s, if on { self.look.accent } else { self.look.edge });
         let (inner, font, field) = (self.inner(r), self.font(14.0, Weight::Regular), &mut line.field);
         let text = field.text();
         if field.stops.is_empty() {
@@ -713,17 +713,17 @@ impl Ui {
         }
         field.bring_up(inner.w);
         if text.is_empty() && line.was.is_none() {
-            c.text(font, if line.short { "–" } else { "different ones" }, inner, FAINT, Align::Left);
+            c.text(font, if line.short { "–" } else { "different ones" }, inner, self.look.faint, Align::Left);
         }
         let place = |i: usize| inner.x + field.stops[i] - field.away;
         let all = std::mem::replace(&mut c.clip, inner.inset(-2.0 * s, 0.0));
         let ((a, b), caret) = (field.selection(), field.caret());
         if on && a < b {
-            c.fill(Rect::new(place(a), r.y + 5.0 * s, place(b) - place(a), r.h - 10.0 * s), ACCENT.alpha(0.5));
+            c.fill(Rect::new(place(a), r.y + 5.0 * s, place(b) - place(a), r.h - 10.0 * s), self.look.accent.alpha(0.5));
         }
-        c.text(font, &text, Rect::new(inner.x - field.away, r.y, field.stops[text.chars().count()] + 4.0, r.h), TEXT, Align::Left);
+        c.text(font, &text, Rect::new(inner.x - field.away, r.y, field.stops[text.chars().count()] + 4.0, r.h), self.look.text, Align::Left);
         if on {
-            c.fill(Rect::new(place(caret).round(), r.y + 6.0 * s, s.round().max(1.0), r.h - 12.0 * s), BRIGHT);
+            c.fill(Rect::new(place(caret).round(), r.y + 6.0 * s, s.round().max(1.0), r.h - 12.0 * s), self.look.bright);
         }
         c.clip = all;
     }

@@ -188,7 +188,7 @@ fn what_moves() {
     // Every cover that is seen is wanted once; then they are there.
     let wishes = ui.missing();
     assert!(wishes.len() >= 24 && wishes.iter().all(|w| w.key.1 == 160 && w.radius == 0.0));
-    wishes.into_iter().for_each(|w| ui.set_thumb(w.key, tile(160, 0.0, ACCENT, WHITE, 0.0)));
+    wishes.into_iter().for_each(|w| ui.set_thumb(w.key, tile(160, 0.0, rgb(42, 130, 246), WHITE, 0.0)));
     step(&mut ui, 300);
     paint(&mut ui);
     assert!(ui.missing().is_empty());
@@ -215,7 +215,7 @@ fn what_moves() {
 #[test]
 fn names_on_tiles() {
     assert_eq!(["Paper Boats", "1984", "1984 (Remastered)", "the verges and more", "“Ősz”", "Őszi", "???", "", "R 2"].map(letters), ["PB", "19", "19", "TV", "Ő", "Ő", "", "", "R2"]);
-    assert!((0..120).all(|i| { let (a, b) = colors(i); a != b && a.2 > 40 }) && hsv(0.0, 1.0, 1.0) == rgb(255, 0, 0) && hsv(120.0, 1.0, 1.0) == rgb(0, 255, 0) && hsv(210.0, 0.0, 1.0) == WHITE);
+    assert!((0..120).all(|i| { let (a, b) = colors(rgb(42, 130, 246), i); a != b && a.2 > 40 }) && hsv(0.0, 1.0, 1.0) == rgb(255, 0, 0) && hsv(120.0, 1.0, 1.0) == rgb(0, 255, 0) && hsv(210.0, 0.0, 1.0) == WHITE);
 }
 
 #[test]
@@ -284,7 +284,7 @@ fn keys_and_the_way_back() {
     }
     // Back before the cover has arrived: it doesn't fly again. What is lifted is what is under the mouse.
     let wishes = { let (mut pixels, mut text) = (vec![0u8; 1180 * 720 * 4], crate::text::Text::new()); ui.paint(&mut Canvas::new(&mut pixels, 1180, 720, &mut text).unwrap()); ui.missing() };
-    wishes.into_iter().for_each(|w| ui.set_thumb(w.key, tile(160, 0.0, ACCENT, WHITE, 0.0)));
+    wishes.into_iter().for_each(|w| ui.set_thumb(w.key, tile(160, 0.0, rgb(42, 130, 246), WHITE, 0.0)));
     let p = card(&ui, 1);
     click(&mut ui, p);
     ui.step(ui.motion.clock + MS * 40);

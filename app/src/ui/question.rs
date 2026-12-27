@@ -434,20 +434,20 @@ impl Ui {
         let Some(q) = &self.question else { return };
         let (s, a) = (self.scale, self.asked(q));
         let k = self.motion.at(Thing::Dialog, 1.0);
-        c.fill(c.whole(), rgb(5, 8, 16).alpha(0.55 * k));
+        c.fill(c.whole(), self.look.veil.alpha(0.55 * k));
         c.veiled(a.all, k, 10.0 * (1.0 - k) * s, |c| self.paint_asked(c, q, &a));
     }
 
     fn paint_asked(&self, c: &mut Canvas, q: &Question, a: &Asked) {
         let s = self.scale;
-        c.round(a.all, 12.0 * s, PANEL);
-        c.outline(a.all, 12.0 * s, rgb(70, 82, 120));
+        c.round(a.all, 12.0 * s, self.look.panel);
+        c.outline(a.all, 12.0 * s, self.look.thumb);
         let line = |n: f32| Rect::new(a.all.x + 20.0 * s, a.all.y + n * s, a.all.w - 40.0 * s, 22.0 * s);
         let which = if self.ipods.len() > 1 { format!("  ({})", q.ipod.root.display()) } else { String::new() };
         let title = if q.home.is_some() { format!("Copy to this computer from “{}”{which}", q.ipod.name) } else { format!("Copy to “{}”{which}", q.ipod.name) };
-        c.text(self.font(17.0, Weight::Semibold), &title, line(16.0), TEXT, Align::Left);
+        c.text(self.font(17.0, Weight::Semibold), &title, line(16.0), self.look.text, Align::Left);
         for (i, (text, warns)) in q.lines.iter().enumerate() {
-            let color = if *warns { WARN } else if i == 0 { TEXT } else { SUBTLE };
+            let color = if *warns { self.look.warn } else if i == 0 { self.look.text } else { self.look.subtle };
             c.text(self.font(14.0, Weight::Regular), text, line(50.0 + 24.0 * i as f32), color, Align::Left);
         }
         self.button(c, a.cancel, None, "Cancel", Hit::Cancel, false, false);

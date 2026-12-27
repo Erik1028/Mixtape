@@ -632,7 +632,8 @@ pub mod tests {
         let next = || if let News::All(all) = news() { all.into_iter().filter(|i| i.root.starts_with(std::env::temp_dir())).collect::<Vec<_>>() } else { panic!("not a word") };
         let first = next();
         assert_eq!((first[0].name.as_str(), first[0].songs.len(), first[0].trouble.is_some()), ("iPod mini (2nd gen)", 0, true));
-        let with_files = next();
+        // One more is told of if another drive comes just now.
+        let with_files = std::iter::repeat_with(next).take(5).find(|all| !all[0].files.is_empty()).unwrap();
         assert_eq!(with_files[0].files.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Séta"]);
 
         // While many are being read, the first ones are shown; but never fewer than there were.

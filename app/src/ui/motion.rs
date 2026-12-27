@@ -492,7 +492,7 @@ impl Ui {
         let all = std::mem::replace(&mut c.clip, room);
         c.put(picture, l.card.x + away, *y);
         c.clip = all;
-        c.corners(l.card, 10.0 * self.scale, TOP, BOTTOM);
+        c.corners(l.card, 10.0 * self.scale, self.look.top, self.look.bottom);
     }
 }
 

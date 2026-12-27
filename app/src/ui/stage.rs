@@ -52,6 +52,11 @@ pub struct Stage {
 }
 
 impl Stage {
+    /// The window has other colors.
+    pub(super) fn forget_back(&mut self) {
+        (self.back, self.old) = (None, None);
+    }
+
     fn new() -> Stage {
         Stage { words: Words::Looking, closing: false, shift: 0.0, others: vec![], sung: None, before: None, since: None, rows: vec![], laid: (0.0, 0), scroll: 0.0, free: None, fresh: true, back: None, old: None }
     }
@@ -383,7 +388,7 @@ impl Ui {
         }
         let old = stage.back.take();
         stage.old = old.filter(|o| o.0.0 != made.0 && self.motion.moves(Thing::Cover)).map(|o| o.1);
-        let Some(mut back) = wash(self.cover.as_ref(), w, h, at.cover.is_some()) else { return };
+        let Some(mut back) = wash(self.look.card, self.cover.as_ref(), w, h, at.cover.is_some()) else { return };
         if let (Some(r), Some(mut on)) = (at.cover, Canvas::new(back.data_mut(), w, h, c.text)) {
             let r = Rect::new(r.x - at.all.x, r.y - at.all.y, r.w, r.h);
             match self.cover.as_ref().and_then(|cover| picture(cover, r.w as u32, 12.0 * s)) {
@@ -392,8 +397,8 @@ impl Ui {
                     on.image(&big, r.x, r.y, 1.0);
                 }
                 None => {
-                    on.round(r, 12.0 * s, PANEL.alpha(0.8));
-                    on.icon(Icon::Note, r, r.w * 0.36, FAINT);
+                    on.round(r, 12.0 * s, self.look.panel.alpha(0.8));
+                    on.icon(Icon::Note, r, r.w * 0.36, self.look.faint);
                 }
             }
         }
@@ -415,7 +420,7 @@ impl Ui {
             let second = [song.artist.as_str(), song.album.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  ·  ");
             c.text(self.font(14.0, Weight::Regular), &second, Rect::new(r.x, r.bottom() + 43.0 * s + rise, r.w, 22.0 * s), WHITE.alpha(0.65 * k), Align::Left);
         }
-        c.corners(at.all, 10.0 * s, TOP, BOTTOM);
+        c.corners(at.all, 10.0 * s, self.look.top, self.look.bottom);
         self.paint_words(c, stage, at, font);
         // The buttons at the top.
         let button = |c: &mut Canvas, hit: Hit, r: Rect, icon: Icon, size: f32| {
@@ -517,9 +522,10 @@ pub(super) fn wrap(c: &mut Canvas, font: Font, text: &str, wide: f32) -> Vec<Str
 }
 
 /// The colors of a cover, washed out over the whole of it: strongest where the cover is, if it is there.
-fn wash(cover: Option<&RgbaImage>, w: u32, h: u32, at_left: bool) -> Option<Pixmap> {
+fn wash(ground: Color, cover: Option<&RgbaImage>, w: u32, h: u32, at_left: bool) -> Option<Pixmap> {
     const N: usize = 10;
-    let mut spots = [[[CARD.0 as f32, CARD.1 as f32, CARD.2 as f32]; N]; N];
+    let back = [ground.0, ground.1, ground.2].map(f32::from);
+    let mut spots = [[back; N]; N];
     if let Some(cover) = cover {
         let small = image::imageops::resize(cover, N as u32, N as u32, image::imageops::FilterType::Triangle);
         let small = image::imageops::blur(&small, 1.1);
@@ -538,7 +544,6 @@ fn wash(cover: Option<&RgbaImage>, w: u32, h: u32, at_left: bool) -> Option<Pixm
     };
     let strong = |x: u32| if at_left { 0.62 - 0.52 * ((x as f32 / w as f32 - 0.25) / 0.5).clamp(0.0, 1.0) } else { 0.3 };
     let across: Vec<_> = (0..w).map(|x| (place(x, w), strong(x))).collect();
-    let back = [CARD.0, CARD.1, CARD.2].map(f32::from);
     for (y, row) in out.data_mut().chunks_exact_mut(w as usize * 4).enumerate() {
         let (up, down, ky) = place(y as u32, h);
         for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {

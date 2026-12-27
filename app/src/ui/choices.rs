@@ -534,45 +534,45 @@ impl Ui {
         let s = self.scale;
         let (bold, plain) = (self.font(14.0, Weight::Semibold), self.font(13.0, Weight::Regular));
         if at.rows.is_empty() {
-            c.text(self.font(14.0, Weight::Regular), all.none, at.list, TEXT, Align::Left);
+            c.text(self.font(14.0, Weight::Regular), all.none, at.list, self.look.text, Align::Left);
             return;
         }
         if all.open.is_some() || matches!(all.kind, Kind::Tidy | Kind::Notes) {
-            c.round(at.list.inset(-6.0 * s, -4.0 * s), 9.0 * s, CARD);
+            c.round(at.list.inset(-6.0 * s, -4.0 * s), 9.0 * s, self.look.card);
         }
         let n = all.size().0;
         if n > at.rows.len() {
             let long = at.list.h * at.rows.len() as f32 / n as f32;
-            c.round(Rect::new(at.list.right() + 9.0 * s, at.list.y + at.list.h * at.rows[0].0 as f32 / n as f32, 4.0 * s, long), 2.0 * s, rgb(74, 84, 116));
+            c.round(Rect::new(at.list.right() + 9.0 * s, at.list.y + at.list.h * at.rows[0].0 as f32 / n as f32, 4.0 * s, long), 2.0 * s, self.look.thumb);
         }
         for (i, r) in &at.rows {
             if let Some(open) = all.open {
                 let (name, right) = &all.rows[open].more[*i];
                 let wide = c.text.width(plain, right) as f32;
                 let wide = wide.min(r.w * 0.45);
-                c.text(plain, right, Rect::new(r.right() - wide - 4.0 * s, r.y, wide + 1.0, r.h), SUBTLE, Align::Left);
-                c.text(plain, name, Rect::new(r.x + 4.0 * s, r.y, r.w - wide - 24.0 * s, r.h), TEXT, Align::Left);
+                c.text(plain, right, Rect::new(r.right() - wide - 4.0 * s, r.y, wide + 1.0, r.h), self.look.subtle, Align::Left);
+                c.text(plain, name, Rect::new(r.x + 4.0 * s, r.y, r.w - wide - 24.0 * s, r.h), self.look.text, Align::Left);
                 continue;
             }
             let (row, hit) = (&all.rows[*i], Hit::Choice(*i as u16));
             let warm = self.warm(hit);
             if warm > 0.0 && (row.on.is_some() || all.kind == Kind::Notes) {
-                c.round(r.inset(-4.0 * s, 1.0 * s), 7.0 * s, HOVER.alpha(warm));
+                c.round(r.inset(-4.0 * s, 1.0 * s), 7.0 * s, self.look.hover.alpha(warm));
             }
             if all.at == Some(*i) {
-                c.outline(r.inset(-4.0 * s, 1.0 * s), 7.0 * s, ACCENT);
+                c.outline(r.inset(-4.0 * s, 1.0 * s), 7.0 * s, self.look.accent);
             }
             match all.kind {
                 Kind::Cure => {
                     if *i > at.rows[0].0 {
-                        c.fill(Rect::new(r.x, r.y, r.w, 1.0), BORDER);
+                        c.fill(Rect::new(r.x, r.y, r.w, 1.0), self.look.border);
                     }
                     let button = self.more_button(all, *i, *r).unwrap_or_default();
                     self.words(c, row, Rect::new(r.x, r.y, button.x - 16.0 * s - r.x, r.h), bold, plain);
                     self.button(c, button, None, "Show", Hit::ChoiceMore(*i as u16), false, false);
                     if let Some(on) = row.on {
                         let w = Rect::new(r.right() - 42.0 * s, (r.y + (r.h - 23.0 * s) / 2.0).round(), 42.0 * s, 23.0 * s);
-                        c.round(w, w.h / 2.0, if on { mix(ACCENT, BRIGHT, warm) } else { mix(rgb(58, 67, 96), rgb(74, 84, 116), warm) });
+                        c.round(w, w.h / 2.0, if on { mix(self.look.accent, self.look.bright, warm) } else { mix(self.look.edge, self.look.thumb, warm) });
                         c.circle(if on { w.right() - w.h / 2.0 } else { w.x + w.h / 2.0 }, w.y + w.h / 2.0, w.h / 2.0 - 3.0 * s, WHITE);
                     }
                 }
@@ -584,19 +584,19 @@ impl Ui {
                 Kind::Notes => {
                     let cross = self.more_button(all, *i, *r).unwrap_or_default();
                     let wide = (c.text.width(bold, &row.name) as f32 + 2.0).min(r.w * 0.5);
-                    c.text(bold, &row.name, Rect::new(r.x + 6.0 * s, r.y, wide, r.h), TEXT, Align::Left);
+                    c.text(bold, &row.name, Rect::new(r.x + 6.0 * s, r.y, wide, r.h), self.look.text, Align::Left);
                     let right = if row.right.is_empty() { 0.0 } else { c.text.width(plain, &row.right) as f32 + 12.0 * s };
                     let x = r.x + 6.0 * s + wide + 14.0 * s;
-                    c.text(plain, &row.note, Rect::new(x, r.y, cross.x - 8.0 * s - right - x, r.h), FAINT, Align::Left);
-                    c.text(plain, &row.right, Rect::new(cross.x - right, r.y, right, r.h), WARN, Align::Left);
+                    c.text(plain, &row.note, Rect::new(x, r.y, cross.x - 8.0 * s - right - x, r.h), self.look.faint, Align::Left);
+                    c.text(plain, &row.right, Rect::new(cross.x - right, r.y, right, r.h), self.look.warn, Align::Left);
                     let lit = self.warm(Hit::ChoiceOut(*i as u16));
-                    c.round(cross, 6.0 * s, BORDER.alpha(lit));
-                    c.icon(Icon::Close, cross, 11.0 * s, mix(FAINT, TEXT, lit));
+                    c.round(cross, 6.0 * s, self.look.border.alpha(lit));
+                    c.icon(Icon::Close, cross, 11.0 * s, mix(self.look.faint, self.look.text, lit));
                 }
                 Kind::Back => {
                     let (x, y, on) = (r.x + 12.0 * s, r.y + r.h / 2.0, row.on == Some(true));
-                    c.circle(x, y, 9.0 * s, if on { ACCENT } else { rgb(74, 84, 116) });
-                    c.circle(x, y, if on { 4.0 * s } else { 7.5 * s }, if on { WHITE } else { PANEL });
+                    c.circle(x, y, 9.0 * s, if on { self.look.accent } else { self.look.thumb });
+                    c.circle(x, y, if on { 4.0 * s } else { 7.5 * s }, if on { self.look.on_accent } else { self.look.panel });
                     self.words(c, row, Rect::new(r.x + 34.0 * s, r.y, r.w - 40.0 * s, r.h), bold, plain);
                 }
             }
@@ -612,9 +612,9 @@ impl Ui {
             lines.push(rest);
         }
         let top = r.y + (r.h - 20.0 * s - lines.len() as f32 * 17.0 * s) / 2.0;
-        c.text(bold, &row.name, Rect::new(r.x, top, r.w, 20.0 * s), TEXT, Align::Left);
+        c.text(bold, &row.name, Rect::new(r.x, top, r.w, 20.0 * s), self.look.text, Align::Left);
         for (i, line) in lines.iter().enumerate() {
-            c.text(plain, line, Rect::new(r.x, top + 20.0 * s + i as f32 * 17.0 * s, r.w, 17.0 * s), SUBTLE, Align::Left);
+            c.text(plain, line, Rect::new(r.x, top + 20.0 * s + i as f32 * 17.0 * s, r.w, 17.0 * s), self.look.subtle, Align::Left);
         }
     }
 
@@ -622,23 +622,23 @@ impl Ui {
     fn paint_fix(&self, c: &mut Canvas, row: &Choice, r: Rect, plain: Font, bold: Font, on: bool) {
         let s = self.scale;
         let songs = c.text.width(plain, &row.right) as f32 + 4.0 * s;
-        c.text(plain, &row.right, Rect::new(r.right() - songs, r.y, songs, r.h), FAINT, Align::Left);
+        c.text(plain, &row.right, Rect::new(r.right() - songs, r.y, songs, r.h), self.look.faint, Align::Left);
         let left = r.x + 32.0 * s;
         let room = r.right() - songs - 16.0 * s - left;
         let from = (c.text.width(plain, &row.name) as f32 + 2.0).min((room - 30.0 * s) / 2.0);
-        c.text(plain, &row.name, Rect::new(left, r.y, from, r.h), if on { SUBTLE } else { FAINT }, Align::Left);
-        c.text(plain, "→", Rect::new(left + from + 8.0 * s, r.y, 16.0 * s, r.h), FAINT, Align::Left);
+        c.text(plain, &row.name, Rect::new(left, r.y, from, r.h), if on { self.look.subtle } else { self.look.faint }, Align::Left);
+        c.text(plain, "→", Rect::new(left + from + 8.0 * s, r.y, 16.0 * s, r.h), self.look.faint, Align::Left);
         let x = left + from + 30.0 * s;
-        c.text(bold, &row.note, Rect::new(x, r.y, left + room - x, r.h), if on { TEXT } else { FAINT }, Align::Left);
+        c.text(bold, &row.note, Rect::new(x, r.y, left + room - x, r.h), if on { self.look.text } else { self.look.faint }, Align::Left);
     }
 
     fn tick(&self, c: &mut Canvas, r: Rect, on: bool) {
         let s = self.scale;
         if on {
-            c.round(r, 5.0 * s, ACCENT);
-            c.icon(Icon::Tick, r, 12.0 * s, WHITE);
+            c.round(r, 5.0 * s, self.look.accent);
+            c.icon(Icon::Tick, r, 12.0 * s, self.look.on_accent);
         } else {
-            c.outline(r, 5.0 * s, rgb(96, 108, 144));
+            c.outline(r, 5.0 * s, self.look.empty);
         }
     }
 }

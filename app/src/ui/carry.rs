@@ -294,13 +294,13 @@ impl Ui {
         match goal {
             Some(Goal::Order(to)) => {
                 let y = (l.list.y + to as f32 * self.row_height() - self.scroll).clamp(l.list.y, l.list.bottom());
-                c.round(Rect::new(l.list.x + 2.0 * s, y - 1.0 * s, l.list.w - 6.0 * s, (2.5 * s).round()), s, BRIGHT);
-                c.circle(l.list.x + 4.0 * s, y, 4.0 * s, BRIGHT);
+                c.round(Rect::new(l.list.x + 2.0 * s, y - 1.0 * s, l.list.w - 6.0 * s, (2.5 * s).round()), s, self.look.bright);
+                c.circle(l.list.x + 4.0 * s, y, 4.0 * s, self.look.bright);
             }
             Some(Goal::Queue(place)) => self.paint_queue_goal(c, place),
             Some(Goal::Lists(r) | Goal::Ipod(_, r)) => {
-                c.round(r, 7.0 * s, ACCENT.alpha(0.30));
-                c.outline(r, 7.0 * s, BRIGHT);
+                c.round(r, 7.0 * s, self.look.accent.alpha(0.30));
+                c.outline(r, 7.0 * s, self.look.bright);
             }
             None => {}
         }
@@ -311,9 +311,9 @@ impl Ui {
         let r = Rect::new(x.round(), y.round(), wide.round(), (30.0 * s).round());
         c.veiled(r.inset(-13.0 * s, -13.0 * s), if goal.is_some() { 1.0 } else { 0.6 }, 0.0, |c| {
             self.paint_shadow(c, r, 8.0);
-            c.round(r, 8.0 * s, if goal.is_some() { mix(PANEL, ACCENT, 0.55) } else { PANEL });
-            c.outline(r, 8.0 * s, if goal.is_some() { BRIGHT } else { BORDER });
-            c.text(font, &text, r.inset(12.0 * s, 0.0), if goal.is_some() { WHITE } else { SUBTLE }, Align::Left);
+            c.round(r, 8.0 * s, if goal.is_some() { mix(self.look.panel, self.look.accent, 0.55) } else { self.look.panel });
+            c.outline(r, 8.0 * s, if goal.is_some() { self.look.bright } else { self.look.border });
+            c.text(font, &text, r.inset(12.0 * s, 0.0), if goal.is_some() { WHITE } else { self.look.subtle }, Align::Left);
         });
     }
 

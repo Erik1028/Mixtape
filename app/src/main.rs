@@ -16,6 +16,7 @@ mod left;
 mod letters;
 mod library;
 mod lists;
+mod look;
 mod lyrics;
 mod media;
 mod notes;

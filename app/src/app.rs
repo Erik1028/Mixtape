@@ -175,6 +175,7 @@ fn ui(settings: &Settings, library: &[Arc<Track>], lists: &Lists, size: (f32, f3
     ui.sound = settings.sound.clone().unwrap_or_default();
     ui.side = settings.side;
     ui.online = settings.online.unwrap_or(true);
+    ui.set_look(settings.background.as_deref().unwrap_or("Midnight"), settings.accent.as_deref().unwrap_or("Blue"));
     ui.set_tracks(library.to_vec());
     ui.set_lists(lists.show(library));
     ui
@@ -816,6 +817,7 @@ impl App {
             Act::Mini => self.change_window(events),
             Act::Look => {
                 (self.settings.compact, self.settings.cards, self.settings.left) = (Some(!self.ui.tall), self.ui.cards, self.ui.left);
+                [self.settings.background, self.settings.accent] = self.ui.colors.clone().map(Some);
                 self.keep();
             }
             Act::Converter => self.choose_converter(),
@@ -1691,6 +1693,8 @@ fn said(o: &Outcome, to: Option<&str>) -> String {
 
 /// The window as a picture, with whatever the settings, the library and the iPods hold.
 pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, size: (f32, f32), scale: f32, page: &str) {
+    // "home@Mocha,Orange": with other colors.
+    let (page, colors) = page.split_once('@').unwrap_or((page, ""));
     let (tell, found) = std::sync::mpsc::channel();
     Scanner::default().start(settings.folders.clone(), library::load(&data.join("library.json")), move |f| drop(tell.send(f)));
     let mut library = found.iter().find_map(|f| if let Found::All(t) = f { Some(t) } else { None }).unwrap_or_default();
@@ -1698,6 +1702,9 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
     let smarts = Smarts::load(data, Path::new(""));
     let mut ui = ui(settings, &library, &Lists::load(data, Path::new("")), size, scale);
     ui.smarts = smarts.all;
+    if let Some((background, accent)) = colors.split_once(',') {
+        ui.set_look(background, accent);
+    }
     let songs = ui.all_songs();
     if page != "empty" && let Some(track) = songs.get(3) {
         ui.now.track = Some(track.clone());
@@ -1817,7 +1824,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
             (ui.waiting, ui.coming) = (songs.iter().skip(8).take(4).cloned().collect(), songs.iter().skip(4).take(20).cloned().collect());
             if page == "side" { ui.side = true } else { ui.flyout = Some(Flyout::Queue) }
         }
-        "settings" | "settings1" | "settings2" | "settings3" => {
+        "settings" | "settings1" | "settings2" | "settings3" | "settings4" => {
             ui.data = data.into();
             ui.prefs = Some(page.as_bytes().get(8).map_or(0, |n| n - b'0'));
         }

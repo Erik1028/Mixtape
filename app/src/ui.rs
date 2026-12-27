@@ -7,6 +7,7 @@ use crate::copy::{self, Order};
 use crate::draw::{Align, Canvas, Color, Icon, Rect, mix, picture, rgb};
 use crate::ipod::{Ipod, List};
 use crate::library::{Track, fold};
+use crate::look::Look;
 use crate::queue::Repeat;
 use crate::settings::Sound;
 use crate::smart::Smart;
@@ -28,6 +29,7 @@ mod field;
 mod files;
 mod flyout;
 mod grid;
+mod looks;
 mod menu;
 pub mod mini;
 mod motion;
@@ -54,24 +56,7 @@ use strip::{Strip, transport};
 use thumbs::Thumbs;
 pub use thumbs::Wish;
 
-// Mixtape's Midnight, with the blue accent.
-const TOP: Color = rgb(9, 14, 28);
-const BOTTOM: Color = rgb(13, 28, 54);
-const RAIL: Color = rgb(13, 16, 32);
 const WHITE: Color = rgb(255, 255, 255);
-const CARD: Color = rgb(19, 24, 43);
-const DECK: Color = rgb(23, 29, 50);
-const PANEL: Color = rgb(32, 40, 64);
-const HOVER: Color = rgb(28, 35, 58);
-const LINE: Color = rgb(30, 37, 60);
-const BORDER: Color = rgb(38, 47, 76);
-const ACCENT: Color = rgb(42, 130, 246);
-const BRIGHT: Color = rgb(96, 165, 250);
-const TEXT: Color = rgb(242, 242, 243);
-const SUBTLE: Color = rgb(168, 172, 176);
-const FAINT: Color = rgb(138, 143, 152);
-const WARN: Color = rgb(240, 160, 90);
-const BAD: Color = rgb(244, 122, 122);
 
 const ROW: f32 = 28.0;
 /// From one star to the next.
@@ -285,6 +270,10 @@ pub enum Hit {
     /// The settings: where there is nothing, their pages, and what is on these besides what is elsewhere, too.
     Prefs,
     PrefsPage(u8),
+    /// Backgrounds, accents, and all colors side by side.
+    Ground(u8),
+    Accent(u8),
+    Hues,
     PrefsClose,
     Covers,
     Converter,
@@ -496,6 +485,9 @@ pub struct Ui {
     pub stage: Option<Stage>,
     /// They may be looked for on the internet.
     pub online: bool,
+    /// The names of the background and the accent, and what follows from them.
+    pub colors: [String; 2],
+    look: Look,
     motion: Motion,
     leaving: Option<Page>,
     /// How strong the tones are, and how far the bars have swayed.
@@ -642,11 +634,11 @@ fn bytes(n: u64) -> String {
 
 impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
-        let logo = strip::in_our_color(image::load_from_memory(include_bytes!("../assets/icon.png")).expect("the icon").to_rgba8());
+        let look = Look::new("Midnight", "Blue");
         Ui {
-            scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            colors: ["Midnight".into(), "Blue".into()], look, scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
             query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), carry: None, files_over: false, waits: vec![], taken: false, rests: None, top: None, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, over_star: None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
-            cover: None, pictures: None, old_pictures: None, covers: 0, logo, logo_picture: None, scanning: None, folders: vec![], message: None,
+            cover: None, pictures: None, old_pictures: None, covers: 0, logo: strip::logo(look.accent), logo_picture: None, scanning: None, folders: vec![], message: None,
         }
     }
 
@@ -802,6 +794,7 @@ impl Ui {
         self.covers += 1;
         self.old_pictures = self.pictures.take().filter(|_| !self.motion.calm);
         self.cover = cover;
+        self.look = self.look.tinted(self.cover.as_ref());
     }
 
     pub fn say(&mut self, message: String) {
@@ -1346,6 +1339,7 @@ impl Ui {
                 let line = self.wand().seconds;
                 self.set_fade(1.0 + (p.0 - line.x) / line.w * 11.0, acts);
             }
+            Hit::Hues => self.drag_hue(p.0, acts),
             Hit::Field(i) => self.drag_field(i as usize, p),
             _ => return false,
         }
@@ -1387,6 +1381,11 @@ impl Ui {
             return;
         }
         if self.prefs.is_some() {
+            if hit == Hit::Hues {
+                self.held = hit;
+                self.dragged(p, acts);
+                return;
+            }
             if !Ui::is_on_strip(hit) {
                 self.click_prefs(hit, acts);
                 self.hover = self.hit(p);
@@ -1428,7 +1427,7 @@ impl Ui {
             }
             Hit::Settings => self.open_prefs(),
             Hit::Mini => acts.push(Act::Mini),
-            Hit::Prefs | Hit::PrefsPage(_) | Hit::PrefsClose | Hit::Covers | Hit::Converter | Hit::Data => {}
+            Hit::Prefs | Hit::PrefsPage(_) | Hit::Ground(_) | Hit::Accent(_) | Hit::Hues | Hit::PrefsClose | Hit::Covers | Hit::Converter | Hit::Data => {}
             Hit::Panel => {}
             Hit::Stage | Hit::StageClose | Hit::StageMore | Hit::Word(_) | Hit::Shift(_) | Hit::WordsOn => self.click_stage(hit, acts),
             Hit::QueueTab(_) | Hit::QueueClear | Hit::QueueDrop(_) | Hit::Waits(_) | Hit::Comes(_) | Hit::Heard(_) => self.click_queue(hit, double, p, acts),
@@ -1885,7 +1884,7 @@ impl Ui {
         }
         self.picture_page(c);
         let l = self.places();
-        c.shade(c.whole(), TOP, BOTTOM);
+        c.shade(c.whole(), self.look.top, self.look.bottom);
         if self.stage.is_none() || self.motion.moves(Thing::Stage) {
             self.paint_list(c, &l);
             self.paint_head(c, &l);
@@ -1924,8 +1923,8 @@ impl Ui {
     fn paint_copying(&self, c: &mut Canvas, l: &Places) {
         let (Some(r), Some(p)) = (l.copying, &self.copying) else { return };
         let s = self.scale;
-        c.round(r, 9.0 * s, PANEL);
-        c.outline(r, 9.0 * s, BORDER);
+        c.round(r, 9.0 * s, self.look.panel);
+        c.outline(r, 9.0 * s, self.look.border);
         let room = Rect::new(r.x + 14.0 * s, r.y + 6.0 * s, l.stop.x - r.x - 28.0 * s, 20.0 * s);
         let what = match () {
             () if p.stopping => "Stopping…".to_string(),
@@ -1935,14 +1934,14 @@ impl Ui {
                 format!("Copying to {to}, {} of {}{}{}", (p.done + 1).min(p.of), p.of, if p.title.is_empty() { "" } else { "  ·  " }, p.title)
             }
         };
-        c.text(self.font(13.5, Weight::Regular), &what, room, TEXT, Align::Left);
-        self.slider(c, Rect::new(room.x, r.y + 27.0 * s, room.w, 10.0 * s), p.done as f32 / p.of.max(1) as f32, 0.0);
+        c.text(self.font(13.5, Weight::Regular), &what, room, self.look.text, Align::Left);
+        self.slider(c, Rect::new(room.x, r.y + 27.0 * s, room.w, 10.0 * s), p.done as f32 / p.of.max(1) as f32, 0.0, self.look.accent);
         self.button(c, l.stop, None, "Stop", Hit::StopCopying, false, p.stopping);
     }
 
     fn paint_list(&self, c: &mut Canvas, l: &Places) {
         let s = self.scale;
-        c.round(l.card, 10.0 * s, CARD);
+        c.round(l.card, 10.0 * s, self.look.card);
         let all = c.clip;
         c.clip = l.list;
         if self.is_page() {
@@ -1959,7 +1958,7 @@ impl Ui {
         self.paint_bar(c, l);
         if let Some(handle) = self.handle(l.list) {
             let on = self.held == Hit::Scrollbar || self.hover == Hit::Scrollbar;
-            c.round(handle, 3.5 * s, if on { FAINT } else { rgb(58, 66, 92) });
+            c.round(handle, 3.5 * s, if on { self.look.faint } else { self.look.edge });
         }
     }
 
@@ -1983,12 +1982,12 @@ impl Ui {
                 _ => continue,
             };
             if self.is_chosen(i) {
-                c.round(row, 5.0 * s, ACCENT.alpha(0.22));
-                c.round(Rect::new(row.x, row.y + 2.0 * s, 4.0 * s, h - 4.0 * s), 2.0 * s, BRIGHT);
+                c.round(row, 5.0 * s, self.look.accent.alpha(0.22));
+                c.round(Rect::new(row.x, row.y + 2.0 * s, 4.0 * s, h - 4.0 * s), 2.0 * s, self.look.bright);
             } else if self.hover == Hit::Row(i) {
-                c.round(row, 5.0 * s, HOVER);
+                c.round(row, 5.0 * s, self.look.hover);
             } else {
-                c.fill(Rect::new(row.x, row.bottom() - 1.0, row.w, 1.0), LINE.alpha(0.6));
+                c.fill(Rect::new(row.x, row.bottom() - 1.0, row.w, 1.0), self.look.line.alpha(0.6));
             }
             let plays = if self.now.playing { Icon::Speaker } else { Icon::Pause };
             let art = match &self.rows {
@@ -2002,14 +2001,14 @@ impl Ui {
                     self.paint_thumb(c, song, r, 5.0);
                 }
                 if current {
-                    c.round(r, 5.0 * s, rgb(5, 8, 16).alpha(0.62));
-                    c.icon(plays, r, 17.0 * s, BRIGHT);
+                    c.round(r, 5.0 * s, self.look.veil.alpha(0.62));
+                    c.icon(plays, r, 17.0 * s, self.look.bright);
                 }
             } else if current && row.y >= l.list.y - h / 2.0 {
-                c.icon(plays, Rect::new(row.x + 8.0 * s, row.y, 20.0 * s, h), 13.0 * s, BRIGHT);
+                c.icon(plays, Rect::new(row.x + 8.0 * s, row.y, 20.0 * s, h), 13.0 * s, self.look.bright);
             }
             let gone = matches!(&self.rows, Rows::Songs(songs) if songs[i].gone);
-            let (strong, weak) = if gone { (FAINT.alpha(0.75), FAINT.alpha(0.6)) } else { (if current { BRIGHT } else { TEXT }, SUBTLE) };
+            let (strong, weak) = if gone { (self.look.faint.alpha(0.75), self.look.faint.alpha(0.6)) } else { (if current { self.look.bright } else { self.look.text }, self.look.subtle) };
             c.text(bold, one, cell(0), strong, Align::Left);
             c.text(plain, two, cell(1), weak, Align::Left);
             c.text(plain, &three, cell(2), weak, Align::Left);
@@ -2031,7 +2030,7 @@ impl Ui {
             return;
         }
         for k in 0..5 {
-            let color = if over > k { rgb(130, 185, 255) } else if n > k { BRIGHT.alpha(if over > 0 { 0.6 } else { 1.0 }) } else { rgb(56, 65, 94) };
+            let color = if over > k { self.look.glow } else if n > k { self.look.bright.alpha(if over > 0 { 0.6 } else { 1.0 }) } else { self.look.edge };
             c.icon(Icon::Star, Rect::new(first.x + k as f32 * first.w, first.y, first.w, first.h), 12.5 * self.scale, color);
         }
     }
@@ -2066,15 +2065,15 @@ impl Ui {
                 ("Where is your music?".into(), "Choose its folder with the button at the bottom left.".into())
             };
             let middle = l.list.y + l.list.h * 0.4;
-            c.text(self.font(18.0, Weight::Semibold), &big, Rect::new(l.list.x, middle, l.list.w, 26.0 * s), TEXT, Align::Centre);
-            c.text(self.font(14.0, Weight::Regular), &small, Rect::new(l.list.x, middle + 28.0 * s, l.list.w, 22.0 * s), SUBTLE, Align::Centre);
+            c.text(self.font(18.0, Weight::Semibold), &big, Rect::new(l.list.x, middle, l.list.w, 26.0 * s), self.look.text, Align::Centre);
+            c.text(self.font(14.0, Weight::Regular), &small, Rect::new(l.list.x, middle + 28.0 * s, l.list.w, 22.0 * s), self.look.subtle, Align::Centre);
         }
     }
 
     /// Over the top of the list: the rows go under it.
     fn paint_head(&self, c: &mut Canvas, l: &Places) {
         let s = self.scale;
-        c.fill(Rect::new(l.card.x, l.card.y + 10.0 * s, l.card.w, l.captions.bottom() - l.card.y - 10.0 * s), CARD);
+        c.fill(Rect::new(l.card.x, l.card.y + 10.0 * s, l.card.w, l.captions.bottom() - l.card.y - 10.0 * s), self.look.card);
         let inside = self.is_inside();
         let first = |keep: &dyn Fn(&Track) -> bool| self.shelf().tracks.iter().find(|t| keep(t)).cloned().unwrap_or_default();
         let device = self.ipod().filter(|_| !inside);
@@ -2095,19 +2094,19 @@ impl Ui {
         };
         if let Some(r) = l.back {
             let warm = self.warm(Hit::Back);
-            c.round(self.pushed(r, Hit::Back), 7.0 * s, mix(PANEL, BORDER, warm).alpha(0.55 + 0.45 * warm));
-            c.icon(Icon::Back, r, 15.0 * s, TEXT);
+            c.round(self.pushed(r, Hit::Back), 7.0 * s, mix(self.look.panel, self.look.border, warm).alpha(0.55 + 0.45 * warm));
+            c.icon(Icon::Back, r, 15.0 * s, self.look.text);
         }
         if !self.paint_faces(c, l.art, 5.0 * s) {
-            c.round(l.art, 6.0 * s, PANEL);
-            c.icon(icon, l.art, 20.0 * s, BRIGHT);
+            c.round(l.art, 6.0 * s, self.look.panel);
+            c.icon(icon, l.art, 20.0 * s, self.look.bright);
         }
         let x = l.art.right() + 14.0 * s;
         let buttons = if matches!(self.rows, Rows::Songs(_)) { l.play_all.x } else { l.new_list.or(l.look).map_or(l.captions.right(), |r| r.x) };
         let room = l.rules.or(l.to_here).or(l.third.map(|t| t.1)).map_or(buttons, |r| r.x.min(buttons)) - 16.0 * s - x;
         let k = self.motion.at(Thing::Head, 1.0);
         let rise = 7.0 * (1.0 - k) * s;
-        c.text(self.font(20.0, Weight::Semibold), &title, Rect::new(x, l.card.y + 6.0 * s + rise, room, 28.0 * s), TEXT.alpha(k), Align::Left);
+        c.text(self.font(20.0, Weight::Semibold), &title, Rect::new(x, l.card.y + 6.0 * s + rise, room, 28.0 * s), self.look.text.alpha(k), Align::Left);
         let (n, seconds) = match &self.rows {
             Rows::Songs(songs) => (count(songs.len(), "song"), songs.iter().map(|t| t.seconds).sum::<f64>()),
             Rows::Groups(g) => (count(g.iter().filter(|g| !g.key.is_empty()).count(), match self.view { View::Albums => "album", View::Playlists => "playlist", _ => "artist" }), 0.0),
@@ -2127,7 +2126,7 @@ impl Ui {
         } else {
             device.map_or(n + &reading.unwrap_or(long) + &self.smart_here().map(|s| format!("  ·  {}", s.said())).unwrap_or_default(), |d| about(d))
         };
-        c.text(self.font(13.0, Weight::Regular), &second, Rect::new(x, l.card.y + 33.0 * s + rise, room, 20.0 * s), SUBTLE.alpha(k), Align::Left);
+        c.text(self.font(13.0, Weight::Regular), &second, Rect::new(x, l.card.y + 33.0 * s + rise, room, 20.0 * s), self.look.subtle.alpha(k), Align::Left);
         if let Rows::Songs(songs) = &self.rows {
             let off = songs.iter().all(|t| t.gone);
             self.button(c, l.play_all, Some(Icon::Play), "Play", Hit::PlayAll, !off, off);
@@ -2158,11 +2157,11 @@ impl Ui {
             None => {}
         }
         self.paint_tabs(c, l);
-        c.fill(Rect::new(l.card.x, l.captions.y - 1.0, l.card.w, 1.0), LINE);
+        c.fill(Rect::new(l.card.x, l.captions.y - 1.0, l.card.w, 1.0), self.look.line);
         if self.is_grid() || self.is_page() {
             return self.paint_fade(c, l);
         }
-        c.fill(Rect::new(l.captions.x, l.captions.bottom() - 1.0, l.captions.w, 1.0), BORDER);
+        c.fill(Rect::new(l.captions.x, l.captions.bottom() - 1.0, l.captions.w, 1.0), self.look.border);
         let captions = match (&self.rows, &self.view) {
             (Rows::Songs(_), _) => ["SONG", "ARTIST", "ALBUM", "TIME", "STARS", "PLAYS"],
             (_, View::Albums) => ["ALBUM", "ARTIST", "SONGS", "TIME", "", ""],
@@ -2176,7 +2175,7 @@ impl Ui {
             }
             let r = l.columns[i];
             let r = Rect::new(r.x, r.y, r.w - 10.0 * s, r.h);
-            let color = mix(FAINT, TEXT, self.warm(Hit::Column(i as u8)));
+            let color = mix(self.look.faint, self.look.text, self.warm(Hit::Column(i as u8)));
             c.text(self.font(12.0, Weight::Regular), &caption, r, color, if i == 3 || i == 5 { Align::Right } else { Align::Left });
         }
     }
@@ -2188,29 +2187,29 @@ impl Ui {
         let font = self.font(13.0, Weight::Regular);
         let tabs = self.tabs();
         if let Some(r) = tabs.iter().position(|t| *t == now).and_then(|i| l.tabs.get(i)) {
-            c.round(Rect::new(self.motion.at(Thing::Tab, r.x), r.y, r.w, r.h), 7.0 * s, ACCENT.alpha(0.28));
+            c.round(Rect::new(self.motion.at(Thing::Tab, r.x), r.y, r.w, r.h), 7.0 * s, self.look.accent.alpha(0.28));
         }
         for (i, (view, r)) in tabs.iter().zip(&l.tabs).enumerate() {
             let (name, _, n, _) = self.tab_text(view);
             let (on, warm) = (*view == now, self.warm(Hit::Tab(i as u8)));
             if !on && warm > 0.0 {
-                c.round(*r, 7.0 * s, HOVER.alpha(warm));
+                c.round(*r, 7.0 * s, self.look.hover.alpha(warm));
             }
             let inner = r.inset(10.0 * s, 0.0);
-            let wide = c.text(font, name, inner, if on { TEXT } else { SUBTLE }, Align::Left);
+            let wide = c.text(font, name, inner, if on { self.look.text } else { self.look.subtle }, Align::Left);
             let rest = Rect::new(inner.x + wide + 6.0 * s, r.y, inner.w - wide - 6.0 * s, r.h);
             if let Some(n) = n.filter(|_| l.with_numbers) {
-                c.text(font, &n.to_string(), rest, if on { BRIGHT } else { FAINT }, Align::Left);
+                c.text(font, &n.to_string(), rest, if on { self.look.bright } else { self.look.faint }, Align::Left);
             }
         }
         let gauge = Rect::new(l.captions.right() - 130.0 * s, l.play_all.bottom() + 28.0 * s, 130.0 * s, (6.0 * s).round());
         if let Some((free, all)) = ipod.space.filter(|(_, all)| *all > 0)
             && l.tabs.last().is_none_or(|t| t.right() + 16.0 * s < gauge.x)
         {
-            c.round(gauge, gauge.h / 2.0, rgb(50, 58, 86));
+            c.round(gauge, gauge.h / 2.0, self.look.field);
             let full = 1.0 - (free as f64 / all as f64).min(1.0) as f32;
             let part = full * self.motion.at(Thing::Gauge, 1.0);
-            c.round(Rect::new(gauge.x, gauge.y, (gauge.w * part).max(gauge.h), gauge.h), gauge.h / 2.0, if full > 0.95 { rgb(230, 120, 60) } else { ACCENT });
+            c.round(Rect::new(gauge.x, gauge.y, (gauge.w * part).max(gauge.h), gauge.h), gauge.h / 2.0, if full > 0.95 { rgb(230, 120, 60) } else { self.look.accent });
         }
     }
 
@@ -2219,9 +2218,9 @@ impl Ui {
         let s = self.scale;
         let warm = self.warm(hit);
         let (back, line, front) = match (strong, off) {
-            (_, true) => (PANEL.alpha(0.4), LINE, FAINT),
-            (true, _) => (ACCENT.alpha(0.28 + 0.14 * warm), ACCENT.alpha(0.6), rgb(150, 196, 255)),
-            _ => (mix(PANEL, BORDER, warm), rgb(52, 62, 94), TEXT),
+            (_, true) => (self.look.panel.alpha(0.4), self.look.line, self.look.faint),
+            (true, _) => (self.look.accent.alpha(0.28 + 0.14 * warm), self.look.accent.alpha(0.6), self.look.glow),
+            _ => (mix(self.look.panel, self.look.border, warm), self.look.edge, self.look.text),
         };
         let r = if off { r } else { self.pushed(r, hit) };
         c.round(r, 7.0 * s, back);
@@ -2244,9 +2243,9 @@ impl Ui {
 
     fn icon_button(&self, c: &mut Canvas, r: Rect, icon: Icon, hit: Hit, off: bool) {
         let (s, r) = (self.scale, self.pushed(r, hit));
-        c.round(r, 7.0 * s, mix(PANEL, BORDER, self.warm(hit)));
-        c.outline(r, 7.0 * s, rgb(52, 62, 94));
-        c.icon(icon, r, 15.0 * s, if off { FAINT } else { TEXT });
+        c.round(r, 7.0 * s, mix(self.look.panel, self.look.border, self.warm(hit)));
+        c.outline(r, 7.0 * s, self.look.edge);
+        c.icon(icon, r, 15.0 * s, if off { self.look.faint } else { self.look.text });
     }
 
     /// Where in the rail what is shown is.
@@ -2259,14 +2258,14 @@ impl Ui {
 
     fn paint_rail(&mut self, c: &mut Canvas, l: &Places) {
         let s = self.scale;
-        c.round(l.rail, 10.0 * s, RAIL);
-        c.round(l.search, 8.0 * s, CARD);
-        c.outline(l.search, 8.0 * s, if self.typing { ACCENT } else { BORDER });
-        c.icon(Icon::Search, Rect::new(l.search.x, l.search.y, l.search.h, l.search.h), 14.0 * s, SUBTLE);
+        c.round(l.rail, 10.0 * s, self.look.rail);
+        c.round(l.search, 8.0 * s, self.look.card);
+        c.outline(l.search, 8.0 * s, if self.typing { self.look.accent } else { self.look.border });
+        c.icon(Icon::Search, Rect::new(l.search.x, l.search.y, l.search.h, l.search.h), 14.0 * s, self.look.subtle);
         let field = Rect::new(l.search.x + l.search.h, l.search.y, l.search.w - 2.0 * l.search.h + 6.0 * s, l.search.h);
         let font = self.font(14.0, Weight::Regular);
         if self.query.is_empty() && !self.typing {
-            c.text(font, "Search", field, FAINT, Align::Left);
+            c.text(font, "Search", field, self.look.faint, Align::Left);
         } else {
             // The end is what is being typed: cut the beginning.
             let mut shown = self.query.as_str();
@@ -2276,23 +2275,23 @@ impl Ui {
                 shown = rest.as_str();
             }
             let wide = if shown.is_empty() { 0.0 } else { c.text.width(font, shown) as f32 };
-            c.text(font, shown, field, TEXT, Align::Left);
+            c.text(font, shown, field, self.look.text, Align::Left);
             if self.typing {
-                c.fill(Rect::new((field.x + wide + 1.0 * s).round(), field.y + 9.0 * s, s.max(1.0).round(), field.h - 18.0 * s), BRIGHT);
+                c.fill(Rect::new((field.x + wide + 1.0 * s).round(), field.y + 9.0 * s, s.max(1.0).round(), field.h - 18.0 * s), self.look.bright);
             }
         }
         if !self.query.is_empty() {
             let r = Rect::new(l.search.right() - l.search.h, l.search.y, l.search.h, l.search.h);
-            c.icon(Icon::Clear, r, 14.0 * s, mix(SUBTLE, TEXT, self.warm(Hit::ClearSearch)));
+            c.icon(Icon::Clear, r, 14.0 * s, mix(self.look.subtle, self.look.text, self.warm(Hit::ClearSearch)));
         }
         // A little nearer where there is less room.
         let gap = l.nav[1].y - l.nav[0].bottom();
         let above = |r: &Rect| Rect::new(r.x + 8.0 * s, r.y - 20.0 * s - (gap - 26.0 * s) * 0.4, 120.0 * s, 20.0 * s);
-        c.text(self.font(12.0, Weight::Regular), "LIBRARY", above(&l.nav[1]), FAINT, Align::Left);
+        c.text(self.font(12.0, Weight::Regular), "LIBRARY", above(&l.nav[1]), self.look.faint, Align::Left);
         let chosen = self.chosen_nav();
         if let Some(r) = l.ipods.first() {
             let caption = if self.ipods.len() == 1 { "IPOD" } else { "IPODS" };
-            c.text(self.font(12.0, Weight::Regular), caption, above(r), FAINT, Align::Left);
+            c.text(self.font(12.0, Weight::Regular), caption, above(r), self.look.faint, Align::Left);
         }
         let [songs, albums, artists] = self.here.counts;
         let nav = [(Icon::Home, "Home", None), (Icon::Note, "All songs", Some(songs)), (Icon::Disc, "Albums", Some(albums)), (Icon::Person, "Artists", Some(artists)), (Icon::List, "Playlists", Some(self.lists.len())), (Icon::Bars, "Listening", None)].into_iter().zip(l.nav).enumerate();
@@ -2307,20 +2306,20 @@ impl Ui {
         if let Some(r) = at {
             // It slides to what is chosen.
             let r = Rect::new(r.x, self.motion.at(Thing::Rail, r.y), r.w, r.h);
-            c.round(r, 7.0 * s, ACCENT.alpha(0.22));
-            c.round(Rect::new(r.x, r.y + 6.0 * s, 3.0 * s, r.h - 12.0 * s), 1.5 * s, BRIGHT);
+            c.round(r, 7.0 * s, self.look.accent.alpha(0.22));
+            c.round(Rect::new(r.x, r.y + 6.0 * s, 3.0 * s, r.h - 12.0 * s), 1.5 * s, self.look.bright);
         }
         for (hit, r, icon, name, songs) in nav.chain(ipods) {
             let warm = self.warm(hit);
             if chosen != hit && warm > 0.0 {
-                c.round(r, 7.0 * s, HOVER.alpha(warm));
+                c.round(r, 7.0 * s, self.look.hover.alpha(warm));
             }
             let tile = Rect::new(r.x + 9.0 * s, (r.y + (r.h - 19.0 * s) / 2.0).round(), 19.0 * s, 19.0 * s);
-            c.round(tile, 5.0 * s, ACCENT);
-            c.icon(icon, tile, 12.0 * s, rgb(255, 255, 255));
-            c.text(font, name, Rect::new(r.x + 40.0 * s, r.y, r.w - 90.0 * s, r.h), TEXT, Align::Left);
+            c.round(tile, 5.0 * s, self.look.accent);
+            c.icon(icon, tile, 12.0 * s, self.look.on_accent);
+            c.text(font, name, Rect::new(r.x + 40.0 * s, r.y, r.w - 90.0 * s, r.h), self.look.text, Align::Left);
             if let Some(n) = songs {
-                c.text(self.font(12.5, Weight::Regular), &n.to_string(), Rect::new(r.right() - 60.0 * s, r.y, 50.0 * s, r.h), FAINT, Align::Right);
+                c.text(self.font(12.5, Weight::Regular), &n.to_string(), Rect::new(r.right() - 60.0 * s, r.y, 50.0 * s, r.h), self.look.faint, Align::Right);
             }
         }
         self.make_pictures();
@@ -2353,9 +2352,9 @@ impl Ui {
         let r = Rect::new((l.card.x + (l.card.w - wide) / 2.0).round(), l.card.bottom() - (if l.copying.is_some() { 106.0 } else { 54.0 } + if self.has_bar() { chosen::ROOM } else { 0.0 }) * s, wide, 36.0 * s);
         let k = self.message_shows(*since);
         c.veiled(r, k, 10.0 * (1.0 - self.motion.at(Thing::Message, 1.0)) * s, |c| {
-            c.round(r, 9.0 * s, PANEL);
-            c.outline(r, 9.0 * s, rgb(70, 82, 120));
-            c.text(font, message, r.inset(15.0 * s, 0.0), TEXT, Align::Centre);
+            c.round(r, 9.0 * s, self.look.panel);
+            c.outline(r, 9.0 * s, self.look.thumb);
+            c.text(font, message, r.inset(15.0 * s, 0.0), self.look.text, Align::Centre);
         });
     }
 

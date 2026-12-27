@@ -196,7 +196,7 @@ impl Ui {
 
     pub(super) fn paint_side(&self, c: &mut Canvas, l: &Places) {
         let Some(r) = l.side else { return };
-        c.round(r, 10.0 * self.scale, CARD);
+        c.round(r, 10.0 * self.scale, self.look.card);
         self.paint_queue(c, r);
     }
 
@@ -205,19 +205,19 @@ impl Ui {
         for (i, (name, r)) in ["Up next", "History"].iter().zip(self.queue_tabs(all)).enumerate() {
             let (is, warm) = (self.past == (i == 1), self.warm(Hit::QueueTab(i as u8)));
             if is || warm > 0.0 {
-                c.round(r, 7.0 * s, if is { ACCENT.alpha(0.28) } else { HOVER.alpha(warm) });
+                c.round(r, 7.0 * s, if is { self.look.accent.alpha(0.28) } else { self.look.hover.alpha(warm) });
             }
-            c.text(self.font(13.5, if is { Weight::Semibold } else { Weight::Regular }), name, r, if is { TEXT } else { mix(SUBTLE, TEXT, warm) }, Align::Centre);
+            c.text(self.font(13.5, if is { Weight::Semibold } else { Weight::Regular }), name, r, if is { self.look.text } else { mix(self.look.subtle, self.look.text, warm) }, Align::Centre);
         }
         if !self.past && !self.waiting.is_empty() {
-            c.text(self.font(13.0, Weight::Regular), "Clear", self.queue_clear(all), mix(SUBTLE, TEXT, self.warm(Hit::QueueClear)), Align::Centre);
+            c.text(self.font(13.0, Weight::Regular), "Clear", self.queue_clear(all), mix(self.look.subtle, self.look.text, self.warm(Hit::QueueClear)), Align::Centre);
         }
         let list = self.queue_list(all);
         c.inside(list, PLAYS * s, |c| self.paint_entries(c, all, list));
         let most = self.most_queue_scroll();
         if most > 0.0 {
             let long = (list.h * list.h / (list.h + most)).max(30.0 * s);
-            c.round(Rect::new(all.right() - 6.0 * s, list.y + (list.h - long) * self.queue_scroll.0 / most, 3.0 * s, long), 1.5 * s, rgb(74, 84, 116));
+            c.round(Rect::new(all.right() - 6.0 * s, list.y + (list.h - long) * self.queue_scroll.0 / most, 3.0 * s, long), 1.5 * s, self.look.thumb);
         }
     }
 
@@ -236,34 +236,34 @@ impl Ui {
                 let wide = r.right() - room * s - x;
                 let y = r.y + r.h / 2.0;
                 c.text(self.font(13.5, Weight::Semibold), &t.title, Rect::new(x, y - 19.0 * s, wide, 19.0 * s), color, Align::Left);
-                c.text(small, &t.artist, Rect::new(x, y, wide, 17.0 * s), SUBTLE, Align::Left);
+                c.text(small, &t.artist, Rect::new(x, y, wide, 17.0 * s), self.look.subtle, Align::Left);
             };
             match entry {
                 Entry::Caption(text) => {
-                    c.text(tiny, text, Rect::new(r.x + 9.0 * s, r.y + 6.0 * s, r.w, r.h - 6.0 * s), FAINT, Align::Left);
+                    c.text(tiny, text, Rect::new(r.x + 9.0 * s, r.y + 6.0 * s, r.w, r.h - 6.0 * s), self.look.faint, Align::Left);
                 }
                 Entry::Plays(t) => {
-                    c.round(r.inset(0.0, 1.0 * s), 7.0 * s, ACCENT.alpha(0.16));
-                    song(c, t, r, 40.0, BRIGHT, 10.0);
+                    c.round(r.inset(0.0, 1.0 * s), 7.0 * s, self.look.accent.alpha(0.16));
+                    song(c, t, r, 40.0, self.look.bright, 10.0);
                 }
                 Entry::Song(hit, t) => {
                     let taken = drag.is_some_and(|d| hit == Hit::Waits(d.from as u16));
                     let over = self.hover == hit || matches!((hit, self.hover), (Hit::Waits(a), Hit::QueueDrop(b)) if a == b);
                     if over && drag.is_none() || taken {
-                        c.round(r.inset(0.0, 1.0 * s), 7.0 * s, HOVER);
+                        c.round(r.inset(0.0, 1.0 * s), 7.0 * s, self.look.hover);
                     }
                     let can_go = matches!(hit, Hit::Waits(_)) && over && drag.is_none();
                     let faint = !matches!(hit, Hit::Waits(_)) && !over;
-                    song(c, t, r, 34.0, if taken { FAINT } else if faint { mix(TEXT, SUBTLE, 0.5) } else { TEXT }, if can_go { 38.0 } else { 58.0 });
+                    song(c, t, r, 34.0, if taken { self.look.faint } else if faint { mix(self.look.text, self.look.subtle, 0.5) } else { self.look.text }, if can_go { 38.0 } else { 58.0 });
                     if can_go {
-                        c.icon(Icon::Clear, self.queue_cross(r), 14.0 * s, if matches!(self.hover, Hit::QueueDrop(_)) { TEXT } else { FAINT });
+                        c.icon(Icon::Clear, self.queue_cross(r), 14.0 * s, if matches!(self.hover, Hit::QueueDrop(_)) { self.look.text } else { self.look.faint });
                     } else {
-                        c.text(small, &clock(t.seconds), Rect::new(r.right() - 54.0 * s, r.y, 46.0 * s, r.h), FAINT, Align::Right);
+                        c.text(small, &clock(t.seconds), Rect::new(r.right() - 54.0 * s, r.y, 46.0 * s, r.h), self.look.faint, Align::Right);
                     }
                 }
                 Entry::Nothing(big, note) => {
-                    c.text(plain, big, Rect::new(r.x, r.y + 20.0 * s, r.w, 22.0 * s), SUBTLE, Align::Centre);
-                    c.text(small, note, Rect::new(r.x, r.y + 42.0 * s, r.w, 20.0 * s), FAINT, Align::Centre);
+                    c.text(plain, big, Rect::new(r.x, r.y + 20.0 * s, r.w, 22.0 * s), self.look.subtle, Align::Centre);
+                    c.text(small, note, Rect::new(r.x, r.y + 42.0 * s, r.w, 20.0 * s), self.look.faint, Align::Centre);
                 }
             }
         }
@@ -278,7 +278,7 @@ impl Ui {
         let rows: Vec<Rect> = self.queue_rows(all).iter().filter(|(e, _)| matches!(e, Entry::Song(Hit::Waits(_), _))).map(|e| e.1).collect();
         let y = rows.get(to).map(|r| r.y).or(rows.last().map(|r| r.bottom()));
         if let Some(y) = y {
-            c.round(Rect::new(list.x + 6.0 * s, y.clamp(list.y, list.bottom()) - s, list.w - 12.0 * s, 2.0 * s), s, BRIGHT);
+            c.round(Rect::new(list.x + 6.0 * s, y.clamp(list.y, list.bottom()) - s, list.w - 12.0 * s, 2.0 * s), s, self.look.bright);
         }
         y.is_some()
     }
@@ -286,7 +286,7 @@ impl Ui {
     /// Songs from the list are held over it.
     pub(super) fn paint_queue_goal(&self, c: &mut Canvas, to: usize) {
         if let Some(all) = self.queue_room() && !self.paint_between(c, all, to) {
-            c.outline(all.inset(2.0 * self.scale, 2.0 * self.scale), 9.0 * self.scale, BRIGHT);
+            c.outline(all.inset(2.0 * self.scale, 2.0 * self.scale), 9.0 * self.scale, self.look.bright);
         }
     }
 }

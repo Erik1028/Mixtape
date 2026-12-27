@@ -116,8 +116,8 @@ impl Ui {
             t.missing.push(Wish { key: key.clone(), radius, song: song.clone() });
         }
         if shows < 1.0 {
-            c.round(r, radius, PANEL);
-            c.icon(Icon::Note, r, r.w * 0.45, FAINT.alpha(0.8));
+            c.round(r, radius, self.look.panel);
+            c.icon(Icon::Note, r, r.w * 0.45, self.look.faint.alpha(0.8));
         }
         if let Some(picture) = t.have.get(&key).and_then(|t| t.picture.as_ref()) {
             c.image_inside(picture, r.x, r.y, shows);

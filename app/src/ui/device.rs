@@ -53,7 +53,7 @@ impl Ui {
         let folder: u64 = ipod.files.iter().map(|t| t.size()).sum();
         let [music, videos, photos] = facts.used;
         let known = music + folder + videos + photos;
-        let room = [("Music", music + folder, ACCENT), ("Videos", videos, rgb(236, 130, 190)), ("Photos", photos, rgb(240, 190, 90)), ("Other", all.saturating_sub(free + known), rgb(110, 122, 160))];
+        let room = [("Music", music + folder, self.look.accent), ("Videos", videos, rgb(236, 130, 190)), ("Photos", photos, rgb(240, 190, 90)), ("Other", all.saturating_sub(free + known), rgb(110, 122, 160))];
 
         let said = |s: &Option<String>| s.clone().filter(|s| !s.is_empty());
         let songs = count(ipod.songs.len(), "song") + &if ipod.videos > 0 { format!(", {}", count(ipod.videos, "video")) } else { String::new() };
@@ -147,8 +147,8 @@ impl Ui {
         let (name, small_font) = (self.font(14.5, Weight::Semibold), self.font(13.0, Weight::Regular));
         match spot {
             Spot::Card(i) => {
-                c.round(r, 10.0 * s, PANEL);
-                c.text(self.font(12.0, Weight::Regular), ["STORAGE", "THIS IPOD", "CARE"][i], Rect::new(r.x + 16.0 * s, r.y + 10.0 * s, r.w - 32.0 * s, 24.0 * s), FAINT, Align::Left);
+                c.round(r, 10.0 * s, self.look.panel);
+                c.text(self.font(12.0, Weight::Regular), ["STORAGE", "THIS IPOD", "CARE"][i], Rect::new(r.x + 16.0 * s, r.y + 10.0 * s, r.w - 32.0 * s, 24.0 * s), self.look.faint, Align::Left);
                 if i == 0 {
                     self.paint_ring(c, page, r);
                 }
@@ -156,13 +156,13 @@ impl Ui {
             Spot::Fact(i) => {
                 let (what, value) = &page.facts[i];
                 let wide = (112.0 * s).round();
-                c.text(small_font, what, Rect::new(r.x, r.y, wide, r.h), SUBTLE, Align::Left);
-                c.text(self.font(13.0, Weight::Semibold), value, Rect::new(r.x + wide, r.y, r.w - wide, r.h), TEXT, Align::Left);
+                c.text(small_font, what, Rect::new(r.x, r.y, wide, r.h), self.look.subtle, Align::Left);
+                c.text(self.font(13.0, Weight::Semibold), value, Rect::new(r.x + wide, r.y, r.w - wide, r.h), self.look.text, Align::Left);
             }
             Spot::Row(i) => {
                 let row = &page.rows[i];
                 if i > 0 {
-                    c.fill(Rect::new(r.x, r.y, r.w, 1.0), mix(PANEL, BORDER, 0.9));
+                    c.fill(Rect::new(r.x, r.y, r.w, 1.0), mix(self.look.panel, self.look.border, 0.9));
                 }
                 let wide = r.w - if row.does.is_some() { 124.0 * s } else { 0.0 };
                 let mut lines = stage::wrap(c, small_font, &row.note, wide);
@@ -171,9 +171,9 @@ impl Ui {
                     lines.push(rest);
                 }
                 let top = r.y + (r.h - 20.0 * s - lines.len() as f32 * 17.0 * s) / 2.0;
-                c.text(name, row.name, Rect::new(r.x, top, wide, 20.0 * s), TEXT, Align::Left);
+                c.text(name, row.name, Rect::new(r.x, top, wide, 20.0 * s), self.look.text, Align::Left);
                 for (i, line) in lines.iter().enumerate() {
-                    c.text(small_font, line, Rect::new(r.x, top + 20.0 * s + i as f32 * 17.0 * s, wide, 17.0 * s), if row.warns { WARN } else { SUBTLE }, Align::Left);
+                    c.text(small_font, line, Rect::new(r.x, top + 20.0 * s + i as f32 * 17.0 * s, wide, 17.0 * s), if row.warns { self.look.warn } else { self.look.subtle }, Align::Left);
                 }
             }
             Spot::Do(i) => {
@@ -192,7 +192,7 @@ impl Ui {
         let text = 172.0 * s;
         let x = card.x + ((card.w - 2.0 * r - 26.0 * s - text) / 2.0).max(16.0 * s) + r;
         let y = card.y + 34.0 * s + (card.h - 34.0 * s - 12.0 * s) / 2.0;
-        let free = rgb(58, 68, 100);
+        let free = self.look.edge;
         c.arc((x, y), r, thick, 0.0, 1.0, free);
         let mut at = 0.0;
         for (_, n, color) in page.room.iter().filter(|p| p.1 > 0 && page.all > 0) {
@@ -202,18 +202,18 @@ impl Ui {
         }
         let middle = |y: f32, h: f32| Rect::new(x - r + thick, y, 2.0 * (r - thick), h);
         if page.all > 0 {
-            c.text(self.font(17.0, Weight::Semibold), &small(page.free), middle(y - 21.0 * s, 24.0 * s), TEXT, Align::Centre);
-            c.text(self.font(12.0, Weight::Regular), "free", middle(y + 2.0 * s, 17.0 * s), SUBTLE, Align::Centre);
+            c.text(self.font(17.0, Weight::Semibold), &small(page.free), middle(y - 21.0 * s, 24.0 * s), self.look.text, Align::Centre);
+            c.text(self.font(12.0, Weight::Regular), "free", middle(y + 2.0 * s, 17.0 * s), self.look.subtle, Align::Centre);
         }
-        let lines: Vec<_> = page.room.iter().filter(|p| p.1 > 0).map(|p| (p.0, p.1, p.2)).chain([("Free", page.free, free), ("In all", page.all, PANEL)]).collect();
+        let lines: Vec<_> = page.room.iter().filter(|p| p.1 > 0).map(|p| (p.0, p.1, p.2)).chain([("Free", page.free, free), ("In all", page.all, self.look.panel)]).collect();
         let high = 23.0 * s;
         let left = x + r + 26.0 * s;
         let wide = text.min(card.right() - 16.0 * s - left);
         for (i, (what, n, color)) in lines.iter().enumerate() {
             let line = Rect::new(left, y + (i as f32 - lines.len() as f32 / 2.0) * high, wide, high);
             c.circle(line.x + 5.0 * s, line.y + line.h / 2.0, 4.5 * s, *color);
-            c.text(self.font(13.0, Weight::Regular), what, Rect::new(line.x + 18.0 * s, line.y, line.w, line.h), SUBTLE, Align::Left);
-            c.text(self.font(13.0, Weight::Semibold), &small(*n), line, TEXT, Align::Right);
+            c.text(self.font(13.0, Weight::Regular), what, Rect::new(line.x + 18.0 * s, line.y, line.w, line.h), self.look.subtle, Align::Left);
+            c.text(self.font(13.0, Weight::Semibold), &small(*n), line, self.look.text, Align::Right);
         }
     }
 }

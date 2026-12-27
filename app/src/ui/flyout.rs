@@ -128,7 +128,7 @@ impl Ui {
         let on = self.switches().contains(&(hit, true));
         let (k, warm) = (self.motion.at(Thing::Switch(hit), on as u8 as f32), self.warm(hit));
         let color = |on: Color, lit: Color| mix(on, lit, warm);
-        c.round(r, r.h / 2.0, mix(color(rgb(58, 67, 96), rgb(74, 84, 116)), color(ACCENT, BRIGHT), k.clamp(0.0, 1.0)));
+        c.round(r, r.h / 2.0, mix(color(self.look.edge, self.look.thumb), color(self.look.accent, self.look.bright), k.clamp(0.0, 1.0)));
         c.circle(r.x + r.h / 2.0 + (r.w - r.h) * k, r.y + r.h / 2.0, r.h / 2.0 - 3.0 * self.scale, rgb(255, 255, 255));
     }
 
@@ -137,14 +137,14 @@ impl Ui {
         let s = self.scale;
         let (Some(first), Some(last)) = (all.first(), all.last()) else { return };
         let row = Rect::new(first.x, first.y, last.right() - first.x, first.h);
-        c.round(row, 7.0 * s, CARD);
-        c.outline(row, 7.0 * s, BORDER);
+        c.round(row, 7.0 * s, self.look.card);
+        c.outline(row, 7.0 * s, self.look.border);
         for (i, (name, r)) in names.iter().zip(all).enumerate() {
             let (is, warm) = (chosen == Some(i), self.warm(hit(i as u8)));
             if is || warm > 0.0 {
-                c.round(r.inset(2.0 * s, 2.0 * s), 5.5 * s, if is { ACCENT.alpha(0.55) } else { HOVER.alpha(warm) });
+                c.round(r.inset(2.0 * s, 2.0 * s), 5.5 * s, if is { self.look.accent.alpha(0.55) } else { self.look.hover.alpha(warm) });
             }
-            c.text(self.font(13.0, Weight::Regular), name, *r, if is { TEXT } else { SUBTLE }, Align::Centre);
+            c.text(self.font(13.0, Weight::Regular), name, *r, if is { self.look.text } else { self.look.subtle }, Align::Centre);
         }
     }
 
@@ -154,8 +154,8 @@ impl Ui {
         let k = self.motion.at(Thing::Flyout, 1.0);
         c.veiled(all.inset(-13.0 * s, -13.0 * s), k, 8.0 * (1.0 - k) * s, |c| {
             self.paint_shadow(c, all, 10.0);
-            c.round(all, 10.0 * s, rgb(24, 30, 52));
-            c.outline(all, 10.0 * s, rgb(52, 62, 94));
+            c.round(all, 10.0 * s, self.look.menu);
+            c.outline(all, 10.0 * s, self.look.edge);
             match flyout {
                 Flyout::Sound => self.paint_equalizer(c),
                 Flyout::Wand => self.paint_wand(c),
@@ -169,12 +169,12 @@ impl Ui {
         let (big, small) = (self.font(16.0, Weight::Semibold), self.font(12.0, Weight::Regular));
         let left = l.presets[0].x;
         let row = Rect::new(left, l.presets[0].y, l.presets[5].right() - left, l.presets[0].h);
-        c.text(big, "Equalizer", Rect::new(left, l.eq.y - 4.0 * s, 200.0 * s, l.eq.h + 8.0 * s), TEXT, Align::Left);
+        c.text(big, "Equalizer", Rect::new(left, l.eq.y - 4.0 * s, 200.0 * s, l.eq.h + 8.0 * s), self.look.text, Align::Left);
         self.switch(c, l.eq, Hit::EqOn);
         let chosen = PRESETS.iter().position(|(_, bands)| sound.eq && bands.iter().zip(&sound.bands).all(|(a, b)| (a - b).abs() < 0.3));
         self.choice(c, &l.presets, &PRESETS.map(|p| p.0), chosen, Hit::Preset);
         let middle = ((l.top + l.bottom) / 2.0).round();
-        c.fill(Rect::new(left, middle, row.w, 1.0), rgb(58, 68, 98));
+        c.fill(Rect::new(left, middle, row.w, 1.0), self.look.edge);
         for (i, r) in l.bands.iter().enumerate() {
             let x = (r.x + r.w / 2.0).round();
             let db = sound.bands[i];
@@ -182,13 +182,13 @@ impl Ui {
             let hit = Hit::Band(i as u8);
             let on = self.held == hit || self.held == Hit::None && self.hover == hit;
             let w = (3.0 * s).round();
-            c.round(Rect::new(x - (w / 2.0).floor(), l.top, w, l.bottom - l.top), w / 2.0, rgb(50, 58, 86));
-            let color = if sound.eq { ACCENT } else { FAINT };
+            c.round(Rect::new(x - (w / 2.0).floor(), l.top, w, l.bottom - l.top), w / 2.0, self.look.field);
+            let color = if sound.eq { self.look.accent } else { self.look.faint };
             c.round(Rect::new(x - (w / 2.0).floor(), y.min(middle), w, (y - middle).abs().max(1.0)), w / 2.0, color);
-            c.circle(x + 0.5, y, (6.0 + self.warm(hit)) * s, if sound.eq { rgb(255, 255, 255) } else { SUBTLE });
+            c.circle(x + 0.5, y, (6.0 + self.warm(hit)) * s, if sound.eq { rgb(255, 255, 255) } else { self.look.subtle });
             let name = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"][i];
             let label = if on { format!("{db:+}").replace("+0", "0") } else { name.into() };
-            c.text(small, &label, Rect::new(r.x, l.bottom + 9.0 * s, r.w, 18.0 * s), if on { TEXT } else { SUBTLE }, Align::Centre);
+            c.text(small, &label, Rect::new(r.x, l.bottom + 9.0 * s, r.w, 18.0 * s), if on { self.look.text } else { self.look.subtle }, Align::Centre);
         }
     }
 
@@ -197,25 +197,25 @@ impl Ui {
         let (plain, small) = (self.font(14.0, Weight::Regular), self.font(12.5, Weight::Regular));
         let left = l.sleep[0].x;
         let beside = |r: Rect, w: f32| Rect::new(left, r.y - 4.0 * s, w * s, r.h + 8.0 * s);
-        c.text(self.font(16.0, Weight::Semibold), "Sound", Rect::new(left, l.fade.y - 38.0 * s, 200.0 * s, 26.0 * s), TEXT, Align::Left);
-        c.text(plain, "Crossfade", beside(l.fade, 90.0), TEXT, Align::Left);
-        self.slider(c, l.seconds, (sound.fade_seconds - 1.0) / 11.0, 5.0 + self.warm(Hit::FadeSeconds));
+        c.text(self.font(16.0, Weight::Semibold), "Sound", Rect::new(left, l.fade.y - 38.0 * s, 200.0 * s, 26.0 * s), self.look.text, Align::Left);
+        c.text(plain, "Crossfade", beside(l.fade, 90.0), self.look.text, Align::Left);
+        self.slider(c, l.seconds, (sound.fade_seconds - 1.0) / 11.0, 5.0 + self.warm(Hit::FadeSeconds), self.look.accent);
         let seconds = Rect::new(l.seconds.right() + 12.0 * s, l.seconds.y, 36.0 * s, l.seconds.h);
-        c.text(self.font(13.0, Weight::Regular), &format!("{} s", sound.fade_seconds), seconds, SUBTLE, Align::Left);
+        c.text(self.font(13.0, Weight::Regular), &format!("{} s", sound.fade_seconds), seconds, self.look.subtle, Align::Left);
         self.switch(c, l.fade, Hit::FadeOn);
-        c.text(plain, "Play all songs equally loud", beside(l.even, 280.0), TEXT, Align::Left);
+        c.text(plain, "Play all songs equally loud", beside(l.even, 280.0), self.look.text, Align::Left);
         self.switch(c, l.even, Hit::EvenOn);
-        c.text(plain, "The same in both ears (mono)", beside(l.mono, 280.0), TEXT, Align::Left);
+        c.text(plain, "The same in both ears (mono)", beside(l.mono, 280.0), self.look.text, Align::Left);
         self.switch(c, l.mono, Hit::MonoOn);
-        c.fill(Rect::new(left, l.mono.bottom() + 13.0 * s, l.mono.right() - left, 1.0), LINE);
+        c.fill(Rect::new(left, l.mono.bottom() + 13.0 * s, l.mono.right() - left, 1.0), self.look.line);
         let title = Rect::new(left, l.sleep[0].y - 28.0 * s, 160.0 * s, 22.0 * s);
-        c.text(plain, "Sleep timer", title, TEXT, Align::Left);
+        c.text(plain, "Sleep timer", title, self.look.text, Align::Left);
         let chosen = self.sleeps.map_or(0, |(minutes, _)| SLEEPS.iter().position(|m| *m == minutes).unwrap_or(0));
         self.choice(c, &l.sleep, &["Off", "15 min", "30 min", "60 min", "90 min"], Some(chosen), Hit::Sleep);
         if let Some((_, until)) = self.sleeps {
             let left = until.saturating_duration_since(self.motion.clock).as_secs();
             let text = if left > 90 { format!("Pauses in {} minutes", left.div_ceil(60)) } else { format!("Pauses in {left} seconds") };
-            c.text(small, &text, Rect::new(title.x, l.sleep[0].bottom() + 6.0 * s, 300.0 * s, 20.0 * s), SUBTLE, Align::Left);
+            c.text(small, &text, Rect::new(title.x, l.sleep[0].bottom() + 6.0 * s, 300.0 * s, 20.0 * s), self.look.subtle, Align::Left);
         }
     }
 }

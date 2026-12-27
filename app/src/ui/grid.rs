@@ -55,7 +55,7 @@ fn color_of(name: &str) -> u32 {
 }
 
 /// Hue in degrees.
-fn hsv(hue: f32, strong: f32, light: f32) -> Color {
+pub(super) fn hsv(hue: f32, strong: f32, light: f32) -> Color {
     let part = |n: f32| {
         let k = (n + hue.rem_euclid(360.0) / 60.0) % 6.0;
         ((light - light * strong * k.min(4.0 - k).clamp(0.0, 1.0)) * 255.0).round() as u8
@@ -64,8 +64,8 @@ fn hsv(hue: f32, strong: f32, light: f32) -> Color {
 }
 
 /// The two colors of such a tile, from the upper left to the lower right.
-pub(super) fn colors(which: u32) -> (Color, Color) {
-    let hue = strip::hue(ACCENT.0, ACCENT.1, ACCENT.2) - 60.0 + which as f32;
+pub(super) fn colors(accent: Color, which: u32) -> (Color, Color) {
+    let hue = strip::hue(accent.0, accent.1, accent.2) - 60.0 + which as f32;
     (hsv(hue, 0.40, 0.44), hsv(hue + 18.0, 0.46, 0.30))
 }
 
@@ -196,7 +196,7 @@ impl Ui {
         let s = self.scale;
         let (r, lift) = (self.cover_of(card), self.warm(hit));
         if marked {
-            c.round(card.inset(-6.0 * s, -6.0 * s), 10.0 * s, ACCENT.alpha(0.30));
+            c.round(card.inset(-6.0 * s, -6.0 * s), 10.0 * s, self.look.accent.alpha(0.30));
         }
         let by = (5.0 * lift * s).round();
         let r = r.inset(-by, -by);
@@ -213,8 +213,8 @@ impl Ui {
             self.paint_letters(c, if g.key.is_empty() { "" } else { &g.name }, r, card.w);
         });
         let y = card.y + card.w;
-        c.text(self.font(13.0, Weight::Semibold), &g.name, Rect::new(card.x, y + 6.0 * s, card.w, 18.0 * s), TEXT, Align::Left);
-        c.text(self.font(12.0, Weight::Regular), second, Rect::new(card.x, y + 24.0 * s, card.w, 16.0 * s), SUBTLE, Align::Left);
+        c.text(self.font(13.0, Weight::Semibold), &g.name, Rect::new(card.x, y + 6.0 * s, card.w, 18.0 * s), self.look.text, Align::Left);
+        c.text(self.font(12.0, Weight::Regular), second, Rect::new(card.x, y + 24.0 * s, card.w, 16.0 * s), self.look.subtle, Align::Left);
     }
 
     /// The cards go softly under the head.
@@ -222,7 +222,7 @@ impl Ui {
         let (high, k) = ((28.0 * self.scale).round(), (self.scroll / (24.0 * self.scale)).min(1.0));
         if k > 0.0 {
             for i in 0..high as usize {
-                c.fill(Rect::new(l.card.x, l.list.y + i as f32, l.card.w, 1.0), CARD.alpha(0.92 * k * (1.0 - i as f32 / high)));
+                c.fill(Rect::new(l.card.x, l.list.y + i as f32, l.card.w, 1.0), self.look.card.alpha(0.92 * k * (1.0 - i as f32 / high)));
             }
         }
     }
@@ -295,7 +295,7 @@ impl Ui {
 
     /// A tile in one of the colors, for what has no cover.
     fn paint_tile(&self, c: &mut Canvas, which: u32, r: Rect, radius: f32, light: f32) {
-        let (from, to) = colors(which);
+        let (from, to) = colors(self.look.accent, which);
         if light > 0.0 {
             if let Some(tile) = tile(r.w as u32, radius, from, to, light) {
                 c.image_inside(&tile, r.x, r.y, 1.0);
@@ -314,7 +314,7 @@ impl Ui {
         let part = size / 2;
         let mut all = Pixmap::new(size, size)?;
         for (i, Face(song, key, _)) in faces.iter().enumerate() {
-            let (from, to) = colors(color_of(key));
+            let (from, to) = colors(self.look.accent, color_of(key));
             let there = song.and_then(|t| self.with_cover(t, |p| fitted(p, size - part, 0.0, 0.0))).flatten();
             let one = there.or_else(|| tile(size - part, 0.0, from, to, 0.0))?;
             let (x, y) = ((i % 2) as u32 * part, (i / 2) as u32 * part);

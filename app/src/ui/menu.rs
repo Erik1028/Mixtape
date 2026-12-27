@@ -701,30 +701,30 @@ impl Ui {
     fn paint_items(&self, c: &mut Canvas, menu: &Menu, all: Rect, items: &[Rect]) {
         let s = self.scale;
         self.paint_shadow(c, all, 9.0);
-        c.round(all, 9.0 * s, rgb(24, 30, 52));
-        c.outline(all, 9.0 * s, rgb(52, 62, 94));
+        c.round(all, 9.0 * s, self.look.menu);
+        c.outline(all, 9.0 * s, self.look.edge);
         if items.iter().any(|r| r.w == 0.0) {
             // Where in all of them this is.
             let (n, seen) = (items.len() as f32, items.iter().filter(|r| r.w > 0.0).count() as f32);
             let line = all.inset(0.0, 9.0 * s);
-            c.round(Rect::new(all.right() - 5.0 * s, line.y + line.h * menu.first as f32 / n, 3.0 * s, line.h * seen / n), 1.5 * s, rgb(74, 84, 116));
+            c.round(Rect::new(all.right() - 5.0 * s, line.y + line.h * menu.first as f32 / n, 3.0 * s, line.h * seen / n), 1.5 * s, self.look.thumb);
         }
         for (i, (item, r)) in menu.items.iter().zip(items.iter().copied()).enumerate().filter(|(_, (_, r))| r.w > 0.0) {
             if item.line && i > menu.first {
-                c.fill(Rect::new(r.x + 6.0 * s, (r.y - GAP * s / 2.0).round(), r.w - 12.0 * s, s.round().max(1.0)), rgb(52, 62, 94));
+                c.fill(Rect::new(r.x + 6.0 * s, (r.y - GAP * s / 2.0).round(), r.w - 12.0 * s, s.round().max(1.0)), self.look.edge);
             }
             let lit = self.hover == Hit::Menu(i as u16);
             if lit {
-                c.round(r, 6.0 * s, ACCENT.alpha(0.34));
+                c.round(r, 6.0 * s, self.look.accent.alpha(0.34));
             }
-            let color = if !item.on { FAINT.alpha(0.7) } else { TEXT };
+            let color = if !item.on { self.look.faint.alpha(0.7) } else { self.look.text };
             c.text(self.font(14.0, Weight::Regular), &item.text, Rect::new(r.x + 12.0 * s, r.y, r.w - 24.0 * s, r.h), color, Align::Left);
             if item.now {
                 let r = Rect::new(r.right() - 16.0 * s, r.y + (r.h - 6.0 * s) / 2.0, 6.0 * s, 6.0 * s);
-                c.round(r, r.h / 2.0, BRIGHT);
+                c.round(r, r.h / 2.0, self.look.bright);
             }
             if item.pick == Pick::AddTo {
-                c.icon(Icon::More, Rect::new(r.right() - 26.0 * s, r.y, 20.0 * s, r.h), 11.0 * s, if item.on { SUBTLE } else { color });
+                c.icon(Icon::More, Rect::new(r.right() - 26.0 * s, r.y, 20.0 * s, r.h), 11.0 * s, if item.on { self.look.subtle } else { color });
             }
         }
     }

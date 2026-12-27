@@ -153,8 +153,8 @@ impl Pad {
 impl Ui {
     pub(super) fn paint_pad(&self, c: &mut Canvas, pad: &mut Pad, r: Rect, on: bool) {
         let s = self.scale;
-        c.round(r, 7.0 * s, CARD);
-        c.outline(r, 7.0 * s, if on { ACCENT } else { rgb(58, 68, 98) });
+        c.round(r, 7.0 * s, self.look.card);
+        c.outline(r, 7.0 * s, if on { self.look.accent } else { self.look.edge });
         let (inner, font, high) = (pad_room(r, s), self.font(14.0, Weight::Regular), LINE_HIGH * s);
         if pad.lines.is_empty() {
             let text = &mut *c.text;
@@ -180,19 +180,19 @@ impl Ui {
             if on && a < b && a <= to && b > *from {
                 let (x, end) = (stops[a.max(*from) - from], stops[b.min(to) - from]);
                 // The end of a line that is selected, too, is seen as a little more.
-                c.fill(Rect::new(inner.x + x, y, end - x + if b > to { 5.0 * s } else { 0.0 }, high), ACCENT.alpha(0.5));
+                c.fill(Rect::new(inner.x + x, y, end - x + if b > to { 5.0 * s } else { 0.0 }, high), self.look.accent.alpha(0.5));
             }
             let text: String = letters[*from..to].iter().collect();
-            c.text(font, &text, Rect::new(inner.x, y, stops[stops.len() - 1] + 4.0, high), TEXT, Align::Left);
+            c.text(font, &text, Rect::new(inner.x, y, stops[stops.len() - 1] + 4.0, high), self.look.text, Align::Left);
             if on && i == line {
-                c.fill(Rect::new((inner.x + stops[caret - from]).round(), y + 2.0 * s, s.round().max(1.0), high - 4.0 * s), BRIGHT);
+                c.fill(Rect::new((inner.x + stops[caret - from]).round(), y + 2.0 * s, s.round().max(1.0), high - 4.0 * s), self.look.bright);
             }
         }
         c.clip = all;
         let most = pad.most(s);
         if most > 0.0 {
             let long = (r.h * inner.h / (inner.h + most)).max(24.0 * s);
-            c.round(Rect::new(r.right() - 7.0 * s, r.y + 4.0 * s + (r.h - 8.0 * s - long) * pad.away / most, 4.0 * s, long), 2.0 * s, rgb(74, 84, 116));
+            c.round(Rect::new(r.right() - 7.0 * s, r.y + 4.0 * s + (r.h - 8.0 * s - long) * pad.away / most, 4.0 * s, long), 2.0 * s, self.look.thumb);
         }
     }
 }

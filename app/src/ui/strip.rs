@@ -5,11 +5,12 @@ use super::*;
 /// The bars over the picture of a song that plays: how fast each sways, and from where.
 const SWAY: [(f32, f32); 4] = [(1.0, 0.0), (1.35, 1.7), (0.85, 3.3), (1.15, 5.0)];
 
-/// The green around the cassette becomes the color that everything has here; the cassette stays as it is.
-pub(super) fn in_our_color(mut logo: RgbaImage) -> RgbaImage {
+/// The logo. The green around its cassette becomes the accent; the cassette stays as it is.
+pub(super) fn logo(accent: Color) -> RgbaImage {
     /// The green, in degrees.
     const GREEN: f32 = 141.0;
-    let ours = hue(ACCENT.0, ACCENT.1, ACCENT.2);
+    let mut logo = image::load_from_memory(include_bytes!("../../assets/icon.png")).expect("the icon").to_rgba8();
+    let ours = hue(accent.0, accent.1, accent.2);
     for p in logo.pixels_mut() {
         let [r, g, b, _] = p.0;
         let (most, least) = (r.max(g).max(b) as f32, r.min(g).min(b) as f32);
@@ -197,9 +198,9 @@ impl Ui {
         let r = Rect::new(x.round(), (button.bottom() + 7.0 * s).round(), wide.round(), (27.0 * s).round());
         let k = self.motion.at(Thing::Tip, 1.0);
         c.veiled(r, k, 0.0, |c| {
-            c.round(r, 6.0 * s, rgb(44, 53, 82));
-            c.outline(r, 6.0 * s, rgb(70, 82, 120));
-            c.text(font, text, r, TEXT, Align::Centre);
+            c.round(r, 6.0 * s, self.look.field);
+            c.outline(r, 6.0 * s, self.look.thumb);
+            c.text(font, text, r, self.look.text, Align::Centre);
         });
     }
 
@@ -208,11 +209,11 @@ impl Ui {
         let (s, warm, pressed) = (self.scale, self.warm(hit), self.pressed(hit));
         let chip = r.inset(pressed * s, pressed * s);
         if open {
-            c.round(chip, 8.0 * s, ACCENT.alpha(0.18 + 0.08 * warm));
+            c.round(chip, 8.0 * s, self.look.accent.alpha(0.18 + 0.08 * warm));
         } else if warm > 0.0 {
-            c.round(chip, 8.0 * s, HOVER.alpha(warm));
+            c.round(chip, 8.0 * s, self.look.hover.alpha(warm));
         }
-        let color = if open { BRIGHT } else if color == SUBTLE { mix(SUBTLE, TEXT, warm) } else { color };
+        let color = if open { self.look.bright } else if color == self.look.subtle { mix(self.look.subtle, self.look.text, warm) } else { color };
         c.icon(icon, r, size * (1.0 - 0.1 * pressed) * s, color);
     }
 
@@ -220,7 +221,7 @@ impl Ui {
     pub fn paint_strip(&mut self, c: &mut Canvas) {
         let l = self.strip();
         let s = self.scale;
-        c.shade(l.all, TOP, BOTTOM);
+        c.shade(l.all, self.look.top, self.look.bottom);
         if self.logo_picture.is_none() {
             self.logo_picture = picture(&self.logo, (20.0 * s).round() as u32, 0.0);
         }
@@ -228,7 +229,7 @@ impl Ui {
             c.image(logo, l.logo.x, (l.all.h - logo.height() as f32) / 2.0, 1.0);
         }
         if l.word {
-            c.text(self.font(20.0, Weight::Semibold), "Mixtape", Rect::new(l.logo.x + 28.0 * s, 0.0, l.logo.w - 28.0 * s, l.all.h), TEXT, Align::Left);
+            c.text(self.font(20.0, Weight::Semibold), "Mixtape", Rect::new(l.logo.x + 28.0 * s, 0.0, l.logo.w - 28.0 * s, l.all.h), self.look.text, Align::Left);
         }
         for (hit, r) in l.buttons {
             let (icon, on) = match hit {
@@ -241,30 +242,30 @@ impl Ui {
                 Hit::Next => (Icon::Next, None),
                 _ => (if self.now.repeat == Repeat::One { Icon::RepeatOne } else { Icon::Repeat }, Some(self.now.repeat != Repeat::Off)),
             };
-            self.tool(c, hit, r, (icon, 15.0, on.map_or(SUBTLE, |on| if on { BRIGHT } else { FAINT }), false));
+            self.tool(c, hit, r, (icon, 15.0, on.map_or(self.look.subtle, |on| if on { self.look.bright } else { self.look.faint }), false));
         }
         self.paint_deck(c, &l);
         let quiet = self.now.muted || self.now.volume == 0.0;
         for (hit, r) in l.tools {
-            let lit = |on: bool| if on { BRIGHT } else { SUBTLE };
+            let lit = |on: bool| if on { self.look.bright } else { self.look.subtle };
             let look = match hit {
-                Hit::Lyrics => (Icon::Lyrics, 17.0, SUBTLE, self.has_stage()),
+                Hit::Lyrics => (Icon::Lyrics, 17.0, self.look.subtle, self.has_stage()),
                 Hit::Queue => (Icon::Queue, 16.0, lit(!self.waiting.is_empty()), self.flyout == Some(Flyout::Queue) || self.has_side()),
                 Hit::Wand => (Icon::Wand, 16.0, lit(self.sound.fade || self.sound.even || self.sound.mono || self.sleeps.is_some()), self.flyout == Some(Flyout::Wand)),
                 Hit::Sound => (Icon::Sound, 16.0, lit(self.sound.eq), self.flyout == Some(Flyout::Sound)),
-                Hit::Mute => (if quiet { Icon::Muted } else { Icon::Speaker }, 17.0, if quiet { FAINT } else { SUBTLE }, false),
-                Hit::Settings => (Icon::Gear, 16.0, SUBTLE, self.prefs.is_some()),
-                _ => (Icon::Mini, 16.0, SUBTLE, false),
+                Hit::Mute => (if quiet { Icon::Muted } else { Icon::Speaker }, 17.0, if quiet { self.look.faint } else { self.look.subtle }, false),
+                Hit::Settings => (Icon::Gear, 16.0, self.look.subtle, self.prefs.is_some()),
+                _ => (Icon::Mini, 16.0, self.look.subtle, false),
             };
             self.tool(c, hit, r, look);
         }
         if let Some(r) = l.volume {
-            self.slider(c, r, if self.now.muted { 0.0 } else { self.now.volume }, 5.0 + self.warm(Hit::Volume) * 1.5);
+            self.slider(c, r, if self.now.muted { 0.0 } else { self.now.volume }, 5.0 + self.warm(Hit::Volume) * 1.5, self.look.accent);
         }
         for (hit, r) in l.window {
             let warm = self.warm(hit);
             if warm > 0.0 {
-                c.round(r, 7.0 * s, if hit == Hit::Close && !self.mini { rgb(196, 43, 48) } else { HOVER }.alpha(warm));
+                c.round(r, 7.0 * s, if hit == Hit::Close && !self.mini { rgb(196, 43, 48) } else { self.look.hover }.alpha(warm));
             }
             let icon = match hit {
                 Hit::Minimize => Icon::Minimize,
@@ -272,27 +273,27 @@ impl Ui {
                 Hit::Maximize => Icon::Maximize,
                 _ => Icon::Close,
             };
-            c.icon(icon, r, 14.0 * s, mix(SUBTLE, TEXT, warm));
+            c.icon(icon, r, 14.0 * s, mix(self.look.subtle, self.look.text, warm));
         }
     }
 
     /// The big round button: one picture goes while the other comes.
     pub(super) fn paint_play(&self, c: &mut Canvas, hit: Hit, r: Rect) {
         let (s, warm, pressed) = (self.scale, self.warm(hit), self.pressed(hit));
-        c.circle(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0 - pressed * 1.5 * s, mix(rgb(50, 57, 80), rgb(72, 80, 106), warm));
+        c.circle(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0 - pressed * 1.5 * s, mix(self.look.accent, self.look.bright, warm));
         let k = self.motion.at(Thing::Plays, self.now.playing as u8 as f32);
         // A triangle's middle is not the middle of its box.
         for (icon, k, r) in [(Icon::Play, 1.0 - k, Rect::new(r.x + 0.8 * s, r.y, r.w, r.h)), (Icon::Pause, k, r)] {
             if k > 0.0 {
-                c.icon(icon, r, 16.0 * (0.7 + 0.3 * k) * (1.0 - 0.1 * pressed) * s, TEXT.alpha(k));
+                c.icon(icon, r, 16.0 * (0.7 + 0.3 * k) * (1.0 - 0.1 * pressed) * s, self.look.on_accent.alpha(k));
             }
         }
     }
 
     fn paint_deck(&mut self, c: &mut Canvas, l: &Strip) {
         let (s, d) = (self.scale, l.deck);
-        c.round(d, 9.0 * s, DECK);
-        c.outline(d, 9.0 * s, BORDER);
+        c.round(d, 9.0 * s, self.look.deck);
+        c.outline(d, 9.0 * s, self.look.border);
         self.paint_art(c);
         self.links = Default::default();
         // In the small window there is no other place for a message.
@@ -305,7 +306,7 @@ impl Ui {
             }
             let top = d.y + (d.h - lines.len() as f32 * 18.0 * s) / 2.0;
             for (i, line) in lines.iter().enumerate() {
-                c.text(font, line, Rect::new(l.seek.x, top + i as f32 * 18.0 * s, l.seek.w, 18.0 * s), TEXT.alpha(k), Align::Left);
+                c.text(font, line, Rect::new(l.seek.x, top + i as f32 * 18.0 * s, l.seek.w, 18.0 * s), self.look.text.alpha(k), Align::Left);
             }
             return;
         }
@@ -327,14 +328,14 @@ impl Ui {
                 () => clock(at),
             };
             let r = Rect::new(d.right() - 124.0 * s, d.y + 5.0 * s, 110.0 * s, 20.0 * s);
-            wide = c.text(small, &time, r, mix(SUBTLE, TEXT, self.warm(Hit::Time)), Align::Right);
+            wide = c.text(small, &time, r, mix(self.look.subtle, self.look.text, self.warm(Hit::Time)), Align::Right);
             links[2] = Rect::new(r.right() - wide, r.y, wide, r.h);
             wide += 14.0 * s;
         }
         let x = l.seek.x;
         let k = self.motion.at(Thing::Title, 1.0);
         let rise = 7.0 * (1.0 - k) * s;
-        c.text(self.font(14.0, Weight::Semibold), title, Rect::new(x, d.y + 5.0 * s + rise, l.seek.w - wide, 20.0 * s), TEXT.alpha(k), Align::Left);
+        c.text(self.font(14.0, Weight::Semibold), title, Rect::new(x, d.y + 5.0 * s + rise, l.seek.w - wide, 20.0 * s), self.look.text.alpha(k), Align::Left);
         let mut at_x = x;
         for (i, (text, hit)) in second.into_iter().zip([Hit::ToArtist, Hit::ToAlbum]).enumerate().filter(|(_, (text, _))| !text.is_empty()) {
             let line = Rect::new(at_x, d.y + 23.0 * s + rise, l.seek.right() - at_x, 18.0 * s);
@@ -342,36 +343,36 @@ impl Ui {
                 break;
             }
             let warm = self.warm(hit);
-            let done = c.text(small, text, line, mix(SUBTLE, TEXT, warm).alpha(k), Align::Left);
+            let done = c.text(small, text, line, mix(self.look.subtle, self.look.text, warm).alpha(k), Align::Left);
             links[i] = Rect::new(at_x, d.y + 22.0 * s, done, 17.0 * s);
             if warm > 0.0 {
-                c.fill(Rect::new(at_x, (line.y + 16.0 * s).round(), done, s.round().max(1.0)), TEXT.alpha(0.6 * warm * k));
+                c.fill(Rect::new(at_x, (line.y + 16.0 * s).round(), done, s.round().max(1.0)), self.look.text.alpha(0.6 * warm * k));
             }
             at_x += done;
             if i == 0 && !second[1].is_empty() {
-                at_x += c.text(small, "  ·  ", Rect::new(at_x, line.y, (l.seek.right() - at_x).max(0.0), line.h), SUBTLE.alpha(k), Align::Left);
+                at_x += c.text(small, "  ·  ", Rect::new(at_x, line.y, (l.seek.right() - at_x).max(0.0), line.h), self.look.subtle.alpha(k), Align::Left);
             }
         }
         if is_link {
             self.links = links;
         }
         let part = if self.now.seconds > 0.0 { (at / self.now.seconds).clamp(0.0, 1.0) as f32 } else { 0.0 };
-        self.slider(c, l.seek, part, 5.0 * self.warm(Hit::Seek));
+        self.slider(c, l.seek, part, 5.0 * self.warm(Hit::Seek), self.look.tint);
     }
 
     /// The song's picture, with bars that move with the music. Painted alone when only they have moved. Where it is.
     pub fn paint_art(&mut self, c: &mut Canvas) -> Rect {
         self.make_pictures();
         let (s, r) = (self.scale, self.strip().art);
-        c.fill(r, DECK);
+        c.fill(r, self.look.deck);
         let k = self.motion.at(Thing::Cover, 1.0);
         for (pictures, k) in [(&self.old_pictures, 1.0 - k), (&self.pictures, k)] {
             match pictures {
                 _ if k <= 0.0 => {}
                 Some((small, _)) => c.image(small, r.x, r.y, k),
                 None => {
-                    c.round(r, 5.0 * s, PANEL.alpha(k));
-                    c.icon(Icon::Note, r, 22.0 * s, FAINT.alpha(k));
+                    c.round(r, 5.0 * s, self.look.panel.alpha(k));
+                    c.icon(Icon::Note, r, 22.0 * s, self.look.faint.alpha(k));
                 }
             }
         }
@@ -396,7 +397,7 @@ impl Ui {
         for (i, ((speed, from), bar)) in SWAY.iter().zip(self.bars).enumerate() {
             let sways = 0.18 + 0.14 * (0.5 + 0.5 * (self.phase * speed + from).sin());
             let high = (16.0 * s * sways.max(bar).clamp(0.12, 1.0)).max(1.0);
-            c.round(Rect::new(left + i as f32 * (wide + gap), low - high, wide, high), 1.0 * s, mix(BRIGHT, rgb(255, 255, 255), 0.15).alpha(k));
+            c.round(Rect::new(left + i as f32 * (wide + gap), low - high, wide, high), 1.0 * s, mix(self.look.tint, WHITE, 0.12).alpha(k));
         }
     }
 
@@ -411,12 +412,12 @@ impl Ui {
         }
     }
 
-    pub(super) fn slider(&self, c: &mut Canvas, r: Rect, part: f32, knob: f32) {
+    pub(super) fn slider(&self, c: &mut Canvas, r: Rect, part: f32, knob: f32, color: Color) {
         let s = self.scale;
         let h = (3.0 * s).round();
         let line = Rect::new(r.x, (r.y + (r.h - h) / 2.0).round(), r.w, h);
-        c.round(line, h / 2.0, rgb(62, 71, 100));
-        c.round(Rect::new(line.x, line.y, r.w * part, h), h / 2.0, ACCENT);
+        c.round(line, h / 2.0, self.look.groove);
+        c.round(Rect::new(line.x, line.y, r.w * part, h), h / 2.0, color);
         if knob > 0.3 {
             c.circle(line.x + r.w * part, line.y + h / 2.0, knob * s, rgb(255, 255, 255));
         }

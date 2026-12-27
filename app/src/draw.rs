@@ -353,6 +353,8 @@ pub enum Icon {
     /// A keyboard.
     Keys,
     Info,
+    /// Half of it light, half dark.
+    Palette,
     Search,
     Clear,
     Home,
@@ -512,6 +514,13 @@ impl Icon {
                 l.push_circle(8.0, 8.0, 6.4);
                 f.push_circle(8.0, 5.0, 0.95);
                 shape(&mut l, &[(8.0, 7.7), (8.0, 11.2)], false);
+            }
+            Icon::Palette => {
+                l.push_circle(8.0, 8.0, 6.0);
+                f.move_to(8.0, 2.0);
+                f.cubic_to(11.3, 2.0, 14.0, 4.7, 14.0, 8.0);
+                f.cubic_to(14.0, 11.3, 11.3, 14.0, 8.0, 14.0);
+                f.close();
             }
             Icon::Search => {
                 l.push_circle(6.8, 6.8, 4.6);

@@ -392,7 +392,7 @@ impl Ui {
     fn paint_spot(&self, c: &mut Canvas, spot: Spot, r: Rect, hit: Hit) {
         let s = self.scale;
         let name = |c: &mut Canvas, name: &str, r: Rect| {
-            c.text(self.font(12.0, Weight::Regular), &name.to_uppercase(), r, FAINT, Align::Left);
+            c.text(self.font(12.0, Weight::Regular), &name.to_uppercase(), r, self.look.faint, Align::Left);
         };
         match (spot, &self.rows) {
             (_, Rows::Device(page)) => self.paint_device(c, page, spot, r, hit),
@@ -407,21 +407,21 @@ impl Ui {
             (Spot::Song(i, n, k), Rows::Home(parts)) if let Part::Lists(lists) = &parts[i] => self.paint_song(c, &lists[n].songs[k], &lists[n].said[k], k > 0, r, hit),
             (Spot::Figure(i), Rows::Heard(heard)) => {
                 let (what, value) = &heard.figures[i];
-                c.round(r, 10.0 * s, PANEL);
+                c.round(r, 10.0 * s, self.look.panel);
                 let mut size = 28.0;
                 while size > 16.0 && c.text.width(self.font(size, Weight::Semibold), value) as f32 > r.w - 28.0 * s {
                     size -= 2.0;
                 }
-                c.text(self.font(size, Weight::Semibold), value, Rect::new(r.x + 14.0 * s, r.y + 9.0 * s, r.w - 24.0 * s, 38.0 * s), if i == 0 { BRIGHT } else { TEXT }, Align::Left);
-                c.text(self.font(12.5, Weight::Regular), what, Rect::new(r.x + 14.0 * s, r.bottom() - 30.0 * s, r.w - 24.0 * s, 18.0 * s), SUBTLE, Align::Left);
+                c.text(self.font(size, Weight::Semibold), value, Rect::new(r.x + 14.0 * s, r.y + 9.0 * s, r.w - 24.0 * s, 38.0 * s), if i == 0 { self.look.bright } else { self.look.text }, Align::Left);
+                c.text(self.font(12.5, Weight::Regular), what, Rect::new(r.x + 14.0 * s, r.bottom() - 30.0 * s, r.w - 24.0 * s, 18.0 * s), self.look.subtle, Align::Left);
             }
             (Spot::Card(i), Rows::Heard(heard)) => {
-                c.round(r, 10.0 * s, PANEL);
+                c.round(r, 10.0 * s, self.look.panel);
                 name(c, &heard.cards[i].name, Rect::new(r.x + 16.0 * s, r.y + 10.0 * s, r.w - 32.0 * s, 24.0 * s));
             }
             (Spot::Bar(i, n), Rows::Heard(heard)) => self.paint_bar_of(c, &heard.cards[i], n, r, hit),
             (Spot::Note, Rows::Heard(heard)) => {
-                c.text(self.font(12.5, Weight::Regular), heard.note, r, FAINT, Align::Left);
+                c.text(self.font(12.5, Weight::Regular), heard.note, r, self.look.faint, Align::Left);
             }
             _ => {}
         }
@@ -431,10 +431,10 @@ impl Ui {
     fn paint_song(&self, c: &mut Canvas, song: &Arc<Track>, said: &str, line: bool, r: Rect, hit: Hit) {
         let (s, warm) = (self.scale, self.warm(hit));
         if warm > 0.0 {
-            c.round(Rect::new(r.x - 6.0 * s, r.y, r.w + 12.0 * s, r.h), 7.0 * s, HOVER.alpha(warm));
+            c.round(Rect::new(r.x - 6.0 * s, r.y, r.w + 12.0 * s, r.h), 7.0 * s, self.look.hover.alpha(warm));
         }
         if line {
-            c.fill(Rect::new(r.x, r.y, r.w, 1.0), LINE.alpha(0.6));
+            c.fill(Rect::new(r.x, r.y, r.w, 1.0), self.look.line.alpha(0.6));
         }
         let size = (28.0 * s).round();
         let art = Rect::new(r.x, (r.y + (r.h - size) / 2.0).round(), size, size);
@@ -442,40 +442,40 @@ impl Ui {
         let plays = self.now.track.as_ref().is_some_and(|t| t.path == song.path);
         let figure = self.font(13.0, Weight::Semibold);
         let wide = c.text.width(figure, said) as f32;
-        c.text(figure, said, Rect::new(r.right() - wide - 2.0 * s, r.y, wide + 2.0 * s, r.h), if said.starts_with(|c: char| c.is_ascii_digit()) { BRIGHT } else { SUBTLE }, Align::Left);
+        c.text(figure, said, Rect::new(r.right() - wide - 2.0 * s, r.y, wide + 2.0 * s, r.h), if said.starts_with(|c: char| c.is_ascii_digit()) { self.look.bright } else { self.look.subtle }, Align::Left);
         let x = art.right() + 10.0 * s;
         let room = r.right() - wide - 14.0 * s - x;
-        c.text(self.font(13.5, Weight::Semibold), &song.title, Rect::new(x, r.y + 3.0 * s, room, 18.0 * s), if plays { BRIGHT } else { TEXT }, Align::Left);
-        c.text(self.font(12.0, Weight::Regular), &song.artist, Rect::new(x, r.y + 20.0 * s, room, 16.0 * s), SUBTLE, Align::Left);
+        c.text(self.font(13.5, Weight::Semibold), &song.title, Rect::new(x, r.y + 3.0 * s, room, 18.0 * s), if plays { self.look.bright } else { self.look.text }, Align::Left);
+        c.text(self.font(12.0, Weight::Regular), &song.artist, Rect::new(x, r.y + 20.0 * s, room, 16.0 * s), self.look.subtle, Align::Left);
     }
 
     fn paint_bar_of(&self, c: &mut Canvas, card: &Card, n: usize, r: Rect, hit: Hit) {
         let (s, warm, bar) = (self.scale, self.warm(hit), &card.bars[n]);
         if warm > 0.0 {
-            c.round(r, 7.0 * s, mix(PANEL, BORDER, 0.7).alpha(warm));
+            c.round(r, 7.0 * s, mix(self.look.panel, self.look.border, 0.7).alpha(warm));
         }
         let inner = r.inset(8.0 * s, 0.0);
         let wide = (inner.w * 0.44).clamp(80.0 * s, 260.0 * s);
         if let Goes::Stars(stars) = bar.goes {
             for k in 0..stars {
-                c.icon(Icon::Star, Rect::new(inner.x + k as f32 * STAR * s, r.y, STAR * s, r.h), 12.5 * s, BRIGHT);
+                c.icon(Icon::Star, Rect::new(inner.x + k as f32 * STAR * s, r.y, STAR * s, r.h), 12.5 * s, self.look.bright);
             }
         } else {
-            c.text(self.font(13.5, Weight::Semibold), &bar.name, Rect::new(inner.x, r.y, wide, r.h), mix(SUBTLE, TEXT, 0.4 + 0.6 * warm), Align::Left);
+            c.text(self.font(13.5, Weight::Semibold), &bar.name, Rect::new(inner.x, r.y, wide, r.h), mix(self.look.subtle, self.look.text, 0.4 + 0.6 * warm), Align::Left);
         }
         let font = self.font(12.5, Weight::Semibold);
         let most = card.bars.iter().map(|b| b.n).max().unwrap_or(1).max(1);
         // As much room for each number as the longest needs.
         let figure = (c.text.width(font, &grouped(most)) as f32 + 4.0 * s).max(28.0 * s);
-        c.text(font, &grouped(bar.n), Rect::new(inner.right() - figure, r.y, figure, r.h), mix(FAINT, TEXT, warm), Align::Right);
+        c.text(font, &grouped(bar.n), Rect::new(inner.right() - figure, r.y, figure, r.h), mix(self.look.faint, self.look.text, warm), Align::Right);
         let x = inner.x + wide + 12.0 * s;
         let all = Rect::new(x, r.y + (r.h - 8.0 * s) / 2.0, inner.right() - figure - 8.0 * s - x, 8.0 * s);
         if all.w > 16.0 * s {
-            c.round(all, all.h / 2.0, mix(PANEL, rgb(0, 0, 0), 0.35));
+            c.round(all, all.h / 2.0, mix(self.look.panel, rgb(0, 0, 0), 0.35));
             let grown = soft(((self.motion.at(Thing::Grow, 1.0) - n as f32 * 0.05) / 0.6).clamp(0.0, 1.0));
             let part = all.w * grown * bar.n as f32 / most as f32;
             if part >= 4.0 * s {
-                c.round(Rect::new(all.x, all.y, part.max(all.h), all.h), all.h / 2.0, mix(ACCENT, BRIGHT, warm));
+                c.round(Rect::new(all.x, all.y, part.max(all.h), all.h), all.h / 2.0, mix(self.look.accent, self.look.bright, warm));
             }
         }
     }

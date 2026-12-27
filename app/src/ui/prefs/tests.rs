@@ -48,16 +48,16 @@ fn what_can_be_set() {
     assert!(matches!(click(&mut ui, r)[..], [Act::Look]) && ui.tall && ui.scroll == 10.0 * TALL && ui.target == ui.scroll);
     assert!(matches!(click(&mut ui, r)[..], [Act::Look]) && !ui.tall && ui.scroll == 10.0 * ROW);
     let page = ui.sheet().pages;
-    assert!(click(&mut ui, page[1]).is_empty() && ui.prefs == Some(1));
+    assert!(click(&mut ui, page[2]).is_empty() && ui.prefs == Some(IPOD));
     let r = spot(&ui, Hit::Converter);
     assert!(matches!(click(&mut ui, r)[..], [Act::Converter]));
-    click(&mut ui, page[3]);
+    click(&mut ui, page[4]);
     let r = spot(&ui, Hit::Data);
     assert!(matches!(click(&mut ui, r)[..], [Act::Data]));
     // On it where there is nothing: it stays. Its cross, or beside it: it goes, and the row there isn't chosen.
     let all = ui.sheet().all;
     click(&mut ui, Rect::new(all.x + 20.0, all.bottom() - 20.0, 2.0, 2.0));
-    assert!(ui.prefs == Some(3));
+    assert!(ui.prefs == Some(ABOUT));
     let r = ui.sheet().close;
     click(&mut ui, r);
     assert!(ui.prefs.is_none());
@@ -88,11 +88,11 @@ fn the_strip_works_meanwhile() {
     ui.mouse_right((700.0, 600.0));
     assert!(ui.query.is_empty() && ui.target == 0.0 && ui.menu.is_none() && ui.rows.len() == 60);
     let mut acts = vec![];
-    [Key::Down, Key::Down, Key::Tab, Key::Tab, Key::Up].into_iter().for_each(|k| ui.key(k, &mut acts));
+    [Key::Down, Key::Down, Key::Tab, Key::Tab, Key::Tab, Key::Up].into_iter().for_each(|k| ui.key(k, &mut acts));
     assert!(ui.prefs == Some(0) && acts.is_empty() && ui.selected.is_none());
     ui.shift = true;
     ui.key(Key::Tab, &mut acts);
-    assert!(ui.prefs == Some(3));
+    assert!(ui.prefs == Some(ABOUT));
     ui.key(Key::Escape, &mut acts);
     assert!(ui.prefs.is_none());
 }
@@ -110,8 +110,8 @@ fn it_fits_into_every_window() {
         ui.open_prefs();
         let at = ui.sheet();
         assert!(at.all.x >= 0.0 && at.all.y >= 0.0 && at.all.right() <= w && at.all.bottom() <= h);
-        assert!(at.pages[3].bottom() < at.all.bottom() && at.close.right() < at.all.right());
-        for page in 0..4 {
+        assert!(at.pages[4].bottom() < at.all.bottom() && at.close.right() < at.all.right());
+        for page in 0..5 {
             let all = ui.pref_places(page, at.body);
             assert_eq!(all.len(), ui.prefs_on(page).len(), "page {page} of {w}x{h}");
             assert!(all.iter().filter_map(|a| a.2).all(|(_, r)| r.x > at.body.x + 100.0 * scale && r.right() <= at.body.right()));
