@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// In this size the lines of the window's buttons are 2.2 wide, and what they are around is 11.
+const WINDOW: f32 = 25.143;
+
 /// The bars over the picture of a song that plays: how fast each sways, and from where.
 const SWAY: [(f32, f32); 4] = [(1.0, 0.0), (1.35, 1.7), (0.85, 3.3), (1.15, 5.0)];
 
@@ -88,7 +91,7 @@ impl Ui {
         let middle = all.y + all.h / 2.0;
         let square = |x: f32, d: f32| Rect::new(x, (middle - s(d) / 2.0).round(), s(d), s(d));
         let close = all.w - s(14.0) - s(38.0);
-        let window = [(Hit::Minimize, 2.0), (Hit::Maximize, 1.0), (Hit::Close, 0.0)].map(|(hit, n)| (hit, Rect::new(close - n * s(38.0), middle - s(17.0), s(38.0), s(34.0)))).to_vec();
+        let window = [(Hit::Mini, 3.0), (Hit::Minimize, 2.0), (Hit::Maximize, 1.0), (Hit::Close, 0.0)].map(|(hit, n)| (hit, Rect::new(close - n * s(38.0), (middle - s(26.0) / 2.0).round(), s(38.0), s(26.0)))).to_vec();
         let window = if old { self.title_buttons() } else { window };
         // The song needs its room most; then the volume, then the name.
         let (word, volume) = match () {
@@ -105,7 +108,7 @@ impl Ui {
         });
         let mut right = if old { all.right() - s(6.0) } else { window[0].1.x - s(4.0) };
         let mut slider = None;
-        let mut tools = [Hit::Mini, Hit::Settings, Hit::Mute, Hit::Sound, Hit::Wand, Hit::Queue, Hit::Flows, Hit::Lyrics].into_iter().filter(|hit| (*hit != Hit::Flows || all.w >= s(1160.0)) && !(old && *hit == Hit::Mini)).map(|hit| {
+        let mut tools = [Hit::Settings, Hit::Mute, Hit::Sound, Hit::Wand, Hit::Queue, Hit::Flows, Hit::Lyrics].into_iter().filter(|hit| *hit != Hit::Flows || all.w >= s(1160.0)).map(|hit| {
             if hit == Hit::Mute {
                 right -= s(8.0);
                 if volume {
@@ -113,8 +116,9 @@ impl Ui {
                     right -= s(90.0);
                 }
             }
-            right -= s(32.0);
-            let r = square(right, 32.0);
+            let wide = if hit == Hit::Settings && !old { 34.0 } else { 32.0 };
+            right -= s(wide);
+            let r = if wide == 34.0 { Rect::new(right, window[0].1.y, s(wide), window[0].1.h) } else { square(right, wide) };
             right -= s(1.0);
             (hit, r)
         }).collect::<Vec<_>>();
@@ -280,8 +284,7 @@ impl Ui {
                 Hit::Wand => (Icon::Wand, 16.0, lit(self.sound.fade || self.sound.even || self.sound.mono || self.sleeps.is_some()), self.flyout == Some(Flyout::Wand)),
                 Hit::Sound => (Icon::Sound, 16.0, lit(self.sound.eq), self.flyout == Some(Flyout::Sound)),
                 Hit::Mute => (if quiet { Icon::Muted } else { Icon::Speaker }, 17.0, if quiet { self.look.faint } else { self.look.subtle }, false),
-                Hit::Settings => (Icon::Gear, 16.0, self.look.subtle, self.prefs.is_some()),
-                _ => (Icon::Mini, 16.0, self.look.subtle, false),
+                _ => (Icon::Gear, 16.0, mix(rgb(205, 210, 214), self.look.text, self.warm(hit)), self.prefs.is_some()),
             };
             self.tool(c, hit, r, look);
         }
@@ -290,16 +293,18 @@ impl Ui {
         }
         for (hit, r) in l.window {
             let warm = self.warm(hit);
-            if warm > 0.0 {
-                c.round(r, 7.0 * s, if hit == Hit::Close && !self.mini { rgb(196, 43, 48) } else { self.look.hover }.alpha(warm));
-            }
-            let icon = match hit {
-                Hit::Minimize => Icon::Minimize,
-                Hit::Maximize if self.maximized => Icon::Restore,
-                Hit::Maximize => Icon::Maximize,
-                _ => Icon::Close,
+            let color = rgb(218, 222, 226);
+            let (icon, back, color) = match hit {
+                Hit::Mini => (Icon::Mini, WHITE.alpha(0.14 * warm), color),
+                Hit::Minimize => (Icon::Minimize, WHITE.alpha(0.14 * warm), color),
+                Hit::Maximize => (if self.maximized { Icon::Restore } else { Icon::Maximize }, WHITE.alpha(0.14 * warm), color),
+                _ => (Icon::Shut, rgb(232, 17, 35).alpha(warm), mix(color, WHITE, warm)),
             };
-            c.icon(icon, r, 14.0 * s, mix(self.look.subtle, self.look.text, warm));
+            if warm > 0.0 {
+                let less = if self.mini { 4.0 } else { 2.5 };
+                c.round(r.inset(less * s, less * s), 7.0 * s, back);
+            }
+            c.sign(icon, r, WINDOW * if self.mini { 0.91 } else { 1.0 } * s, color);
         }
     }
 

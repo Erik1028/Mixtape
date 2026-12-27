@@ -2875,7 +2875,7 @@ mod tests {
         ui.mouse_up((0.0, 0.0), &mut acts);
         assert!(matches!(acts.pop(), Some(Act::Volume(v)) if v == 0.0));
         // Closing: only if the button is let go where it was pressed.
-        let close = middle(l.window[2].1);
+        let close = middle(l.window.last().unwrap().1);
         ui.mouse_down(close, false, &mut acts);
         ui.mouse_up((300.0, 300.0), &mut acts);
         assert!(acts.is_empty());

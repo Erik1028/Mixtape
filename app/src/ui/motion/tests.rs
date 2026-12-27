@@ -299,7 +299,7 @@ fn whatever(style: Style, seed: u64) {
         // Rather often on a button of the strip.
         let p = if any(4) == 0 {
             let t = ui.strip();
-            let all: Vec<_> = t.tools.iter().chain(&t.buttons).chain(t.window.iter().filter(|w| w.0 == Hit::Mini)).collect();
+            let all: Vec<_> = t.tools.iter().chain(t.window.iter().filter(|w| w.0 == Hit::Mini)).chain(&t.buttons).collect();
             middle(all[any(26) % all.len()].1)
         } else {
             p

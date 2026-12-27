@@ -653,6 +653,8 @@ pub enum Icon {
     Minimize,
     Maximize,
     Restore,
+    /// The window's own cross.
+    Shut,
     Close,
 }
 
@@ -799,10 +801,10 @@ impl Icon {
             }
             Icon::Dots => [3.0, 8.0, 13.0].into_iter().for_each(|x| f.push_circle(x, 8.0, 1.5)),
             Icon::Mini => {
-                if let Some(big) = rounded(Rect::new(1.4, 2.8, 13.2, 10.4), 2.4) {
+                if let Some(big) = rounded(Rect::new(3.86, 4.5, 8.28, 7.0), 2.04) {
                     l.push_path(&big);
                 }
-                if let Some(small) = rounded(Rect::new(7.4, 7.2, 5.4, 4.2), 1.0) {
+                if let Some(small) = rounded(Rect::new(6.73, 6.45, 4.14, 3.78), 1.15) {
                     f.push_path(&small);
                 }
             }
@@ -905,11 +907,33 @@ impl Icon {
             Icon::Tick => shape(&mut l, &[(2.8, 8.4), (6.4, 12.0), (13.2, 4.6)], false),
             Icon::More => shape(&mut l, &[(6.0, 3.0), (11.0, 8.0), (6.0, 13.0)], false),
             Icon::Unfold => shape(&mut l, &[(3.0, 5.5), (8.0, 10.5), (13.0, 5.5)], false),
-            Icon::Minimize => shape(&mut l, &[(2.6, 8.0), (13.4, 8.0)], false),
-            Icon::Maximize => rect(&mut l, 3.0, 3.0, 10.0, 10.0),
+            // The window's buttons, as they always were in Mixtape. These and the small window's are drawn bigger than
+            // the others (see `WINDOW` in the strip), so that their lines are bolder.
+            Icon::Minimize => shape(&mut l, &[(4.5, 8.0), (11.5, 8.0)], false),
+            Icon::Maximize => {
+                if let Some(all) = rounded(Rect::new(4.5, 4.5, 7.0, 7.0), 2.04) {
+                    l.push_path(&all);
+                }
+            }
             Icon::Restore => {
-                rect(&mut l, 2.8, 5.2, 8.0, 8.0);
-                shape(&mut l, &[(5.4, 2.8), (13.2, 2.8), (13.2, 10.6)], false);
+                if let Some(front) = rounded(Rect::new(4.5, 5.9, 5.6, 5.6), 1.63) {
+                    l.push_path(&front);
+                }
+                // As much of the one behind it as looks out.
+                if corners == Shape::Round {
+                    l.move_to(6.1, 3.9);
+                    l.quad_to(6.6, 3.1, 7.5, 3.1);
+                    l.line_to(9.9, 3.1);
+                    l.quad_to(11.5, 3.1, 11.5, 4.7);
+                    l.line_to(11.5, 7.1);
+                    l.quad_to(11.5, 8.0, 10.7, 8.5);
+                } else {
+                    shape(&mut l, &[(6.4, 3.1), (11.5, 3.1), (11.5, 8.2)], false);
+                }
+            }
+            Icon::Shut => {
+                shape(&mut l, &[(4.5, 4.5), (11.5, 11.5)], false);
+                shape(&mut l, &[(11.5, 4.5), (4.5, 11.5)], false);
             }
         }
         (f, l)
