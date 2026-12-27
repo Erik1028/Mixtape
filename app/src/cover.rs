@@ -1,5 +1,6 @@
 //! The picture of a song: from its file, or beside it in the folder; and if it has none, from the internet.
 
+use crate::art;
 use crate::draw::{picture, uncut};
 use crate::library::Track;
 use crate::ui::{Shown, Wish};
@@ -7,7 +8,7 @@ use image::RgbaImage;
 use lofty::file::TaggedFileExt;
 use lofty::picture::PictureType;
 use mixtape_player::guard::guarded;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use tiny_skia::Pixmap;
 
@@ -25,6 +26,13 @@ pub fn known(song: &Track) -> Option<RgbaImage> {
     let good = |find: &dyn Fn() -> Option<RgbaImage>| guarded(find).flatten();
     let beside = || if song.more.is_none() { beside(&song.path) } else { None };
     good(&|| inside(&song.path)).or_else(|| good(&beside)).or_else(|| crate::art::kept(song))
+}
+
+/// The same for a phone, with its longer side as long as this at most.
+pub fn large(song: &Track, most: u32) -> Option<RgbaImage> {
+    let good = |find: &dyn Fn() -> Option<Vec<u8>>| guarded(find).flatten().and_then(|b| guarded(|| within(&b, most)).flatten());
+    let found = || art::file(song).and_then(|f| std::fs::read(f).ok());
+    pictures(&song.path).iter().find_map(|p| good(&|| Some(p.clone()))).or_else(|| good(&|| std::fs::read(beside_file(&song.path, true)?).ok())).or_else(|| good(&found))
 }
 
 /// What is wished for, ready to be painted.
@@ -49,28 +57,58 @@ pub fn on_ipod(song: &Track) -> Option<RgbaImage> {
     RgbaImage::from_raw(picture.width, picture.height, pixels)
 }
 
-fn inside(song: &Path) -> Option<RgbaImage> {
+/// All pictures in the file, the one of the front first.
+fn pictures(song: &Path) -> Vec<Vec<u8>> {
     if crate::wma::is_wma(song) {
-        return decode(&crate::wma::tags(song)?.picture?);
+        return crate::wma::tags(song).and_then(|t| t.picture).into_iter().collect();
     }
-    let file = lofty::read_from_path(song).ok()?;
-    let pictures: Vec<_> = file.tags().iter().flat_map(|t| t.pictures()).collect();
-    let front = pictures.iter().find(|p| p.pic_type() == PictureType::CoverFront);
-    front.into_iter().chain(&pictures).find_map(|p| decode(p.data()))
+    let Some(file) = crate::library::tagged(song, true) else { return vec![] };
+    let mut all: Vec<_> = file.tags().iter().flat_map(|t| t.pictures()).collect();
+    all.sort_by_key(|p| p.pic_type() != PictureType::CoverFront);
+    all.into_iter().map(|p| p.data().to_vec()).collect()
+}
+
+fn inside(song: &Path) -> Option<RgbaImage> {
+    pictures(song).iter().find_map(|p| decode(p))
 }
 
 fn beside(song: &Path) -> Option<RgbaImage> {
-    let is_cover = |name: &str| {
-        let (stem, ending) = name.rsplit_once('.').unwrap_or_default();
-        ["cover", "folder", "front", "album", "albumart"].contains(&stem) && ["jpg", "jpeg", "png", "webp"].contains(&ending)
-    };
-    let files = std::fs::read_dir(song.parent()?).ok()?.flatten();
-    files.filter(|f| is_cover(&f.file_name().to_string_lossy().to_lowercase())).find_map(|f| decode(&std::fs::read(f.path()).ok()?))
+    decode(&std::fs::read(beside_file(song, false)?).ok()?)
+}
+
+/// The picture in the song's folder that is its cover, by its name. `any`: what the Media Player left there counts, too,
+/// and the only picture that there is.
+pub fn beside_file(song: &Path, any: bool) -> Option<PathBuf> {
+    choose(song, &pictures_in(song.parent()?), any)
+}
+
+const ENDINGS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
+
+/// All in a folder, with their names in small letters.
+pub fn pictures_in(folder: &Path) -> Vec<(String, PathBuf)> {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|f| (f.file_name().to_string_lossy().to_lowercase(), f.path()));
+    files.filter(|(name, _)| name.rsplit_once('.').is_some_and(|(_, e)| ENDINGS.contains(&e))).collect()
+}
+
+/// The same as [`beside_file`], of these.
+pub fn choose(song: &Path, files: &[(String, PathBuf)], any: bool) -> Option<PathBuf> {
+    let own = song.file_stem()?.to_string_lossy().to_lowercase();
+    let stems = [&own[..], "cover", "folder", "front", "albumart", "album"];
+    let named = |name: String| files.iter().find(|f| f.0 == name).map(|f| f.1.clone());
+    ENDINGS.iter().flat_map(|e| stems.map(|s| format!("{s}.{e}"))).find_map(named).or_else(|| {
+        let left = files.iter().filter(|_| any).filter(|f| f.0.starts_with("albumart"));
+        let one = left.clone().find(|f| f.0.contains("large")).or(left.clone().next());
+        one.or(files.first().filter(|_| any && files.len() == 1)).map(|f| f.1.clone())
+    })
 }
 
 pub fn decode(bytes: &[u8]) -> Option<RgbaImage> {
+    within(bytes, MOST)
+}
+
+fn within(bytes: &[u8], most: u32) -> Option<RgbaImage> {
     let image = image::load_from_memory(bytes).ok()?;
-    let image = if image.width().max(image.height()) > MOST { image.resize(MOST, MOST, image::imageops::FilterType::Triangle) } else { image };
+    let image = if image.width().max(image.height()) > most { image.resize(most, most, image::imageops::FilterType::Triangle) } else { image };
     Some(image.to_rgba8())
 }
 

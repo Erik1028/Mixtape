@@ -4,7 +4,7 @@ use crate::draw::{Color, Ground, Shape, mix, rgb};
 use crate::text::{Face, Font, Weight};
 
 const WHITE: Color = rgb(255, 255, 255);
-const BLACK: Color = rgb(0, 0, 0);
+pub const BLACK: Color = rgb(0, 0, 0);
 
 /// By name: the cards, the rail, panels on a card, what the mouse is on, lines, and lines around something.
 pub const BACKGROUNDS: [(&str, [Color; 6]); 6] = [

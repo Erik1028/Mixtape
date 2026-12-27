@@ -439,6 +439,8 @@ impl Ui {
             self.dialog = Some(d);
         } else if let What::Discord = d.what {
             self.prefs = Some(prefs::NET);
+        } else if let What::NewLink = d.what {
+            self.prefs = Some(prefs::PHONE);
         } else if let What::Note(_, notes) | What::NoteOut(_, notes) = d.what {
             self.dialog = Some(Dialog { whose: d.whose, ..Dialog::of_notes(d.place, notes) });
         }

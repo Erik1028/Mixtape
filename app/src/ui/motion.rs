@@ -110,7 +110,7 @@ struct Seen {
     flow: bool,
     /// The page of the settings.
     prefs: Option<u8>,
-    switches: [(Hit, bool); 12],
+    switches: [(Hit, bool); 13],
 }
 
 pub(super) struct Motion {

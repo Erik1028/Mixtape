@@ -121,8 +121,8 @@ impl Ui {
     }
 
     /// What can be switched on and off, and whether it is.
-    pub(super) fn switches(&self) -> [(Hit, bool); 12] {
-        [(Hit::Coarse, self.look.coarse), (Hit::Covers, self.tall), (Hit::EqOn, self.sound.eq), (Hit::FadeOn, self.sound.fade), (Hit::EvenOn, self.sound.even), (Hit::MonoOn, self.sound.mono), (Hit::WordsOn, self.online), (Hit::FindCovers, self.finds_covers), (Hit::OnDiscord, self.discord.on), (Hit::DiscordCover, self.discord.cover), (Hit::Sharp, self.sharp), (Hit::TakesWords, self.takes_words)]
+    pub(super) fn switches(&self) -> [(Hit, bool); 13] {
+        [(Hit::Coarse, self.look.coarse), (Hit::Covers, self.tall), (Hit::EqOn, self.sound.eq), (Hit::FadeOn, self.sound.fade), (Hit::EvenOn, self.sound.even), (Hit::MonoOn, self.sound.mono), (Hit::WordsOn, self.online), (Hit::FindCovers, self.finds_covers), (Hit::OnDiscord, self.discord.on), (Hit::DiscordCover, self.discord.cover), (Hit::Sharp, self.sharp), (Hit::TakesWords, self.takes_words), (Hit::OnPhone, self.phone.on)]
     }
 
     pub(super) fn switch(&self, c: &mut Canvas, r: Rect, hit: Hit) {

@@ -3,15 +3,19 @@
 use super::*;
 use crate::discord::State;
 use crate::draw::Icon::{Info, Keys, Palette};
+use crate::phone::{PORT, SCAN};
+use crate::look::BLACK;
 use crate::words::is_hungarian;
+use qrcodegen::{QrCode, QrCodeEcc};
 
-pub(super) const PAGES: [(&str, Icon); 6] = [("Music", Icon::Note), ("Appearance", Palette), ("iPod", Icon::Ipod), ("Internet", Icon::Globe), ("Keys", Keys), ("About", Info)];
+pub(super) const PAGES: [(&str, Icon); 7] = [("Music", Icon::Note), ("Appearance", Palette), ("iPod", Icon::Ipod), ("Internet", Icon::Globe), ("Phone", Icon::Phone), ("Keys", Keys), ("About", Info)];
 const MUSIC: u8 = 0;
 pub(super) const LOOKS: u8 = 1;
 const IPOD: u8 = 2;
 pub(super) const NET: u8 = 3;
-pub(super) const HELP: u8 = 4;
-pub(super) const ABOUT: u8 = 5;
+pub(super) const PHONE: u8 = 4;
+pub(super) const HELP: u8 = 5;
+pub(super) const ABOUT: u8 = 6;
 
 const KEYS: [(&str, &str); 14] = [
     ("Space", "Play or pause"),
@@ -49,10 +53,13 @@ enum Does {
 
 type Button = (Hit, Rect);
 
+/// So high is what a phone needs: the picture for its camera, the address and the code.
+const CARD: f32 = 208.0;
+
 pub(super) struct Sheet {
     all: Rect,
     pub close: Rect,
-    pages: [Rect; 6],
+    pages: [Rect; 7],
     /// Right of the pages' names, under the title.
     pub body: Rect,
 }
@@ -131,6 +138,16 @@ impl Ui {
                 all.push(Pref { warns: self.converter.is_none(), ..pref(t("Converter (ffmpeg)"), note, Does::Button(Hit::Converter, button)) });
                 all
             }
+            PHONE => {
+                let mut all = vec![pref(t("Mixtape for iPhone may copy songs from here"), t("Over the same Wi-Fi. Only a phone that you pair can connect, and it can only read. If Windows asks about its firewall, “Private networks” is enough."), Does::Switch(Hit::OnPhone))];
+                if self.phone.on {
+                    if self.phone_at.is_none() {
+                        all.push(Pref { warns: true, ..pref(t("No network"), t("This computer has to be on the same network as the phone, by Wi-Fi or by cable. Then open this page again."), Does::Nothing) });
+                    }
+                    all.push(pref(t("New link"), t("Another key and code. Phones that are paired now have to pair again."), Does::Button(Hit::NewLink, t("Make…"))));
+                }
+                all
+            }
             ABOUT => vec![
                 pref(t("Settings and playlists"), self.data.display().to_string(), Does::Button(Hit::Data, t("Show"))),
                 pref(t("From the internet"), t("The lyrics are from lrclib.net, the covers from Apple's music search and the Cover Art Archive."), Does::Nothing),
@@ -145,7 +162,9 @@ impl Ui {
         // Over them is who made this.
         let top = body.y + if page == ABOUT { s(96.0) } else { 0.0 };
         let place = |(i, p): (usize, Pref)| {
-            let r = Rect::new(body.x, top + i as f32 * s(68.0), body.w, s(68.0));
+            // Between the switch and the new link is what a phone needs.
+            let card = if page == PHONE && i > 0 && self.phone_at.is_some() { s(CARD) } else { 0.0 };
+            let r = Rect::new(body.x, top + card + i as f32 * s(68.0), body.w, s(68.0));
             let button = match p.does {
                 Does::Nothing => None,
                 Does::Button(hit, _) => Some((hit, Rect::new(r.right() - s(104.0), r.y + s(17.0), s(104.0), s(32.0)))),
@@ -161,6 +180,11 @@ impl Ui {
         self.flyout = None;
         self.typing = false;
         self.prefs = Some(0);
+    }
+
+    /// What a phone needs can be seen.
+    pub fn has_phone_page(&self) -> bool {
+        self.prefs == Some(PHONE) && self.phone.on
     }
 
     /// None if the mouse is beside it.
@@ -218,6 +242,11 @@ impl Ui {
                 }
             }
             Hit::DiscordId => self.ask_discord(),
+            Hit::OnPhone => {
+                self.phone.on = !self.phone.on;
+                acts.push(Act::Phone);
+            }
+            Hit::NewLink => self.ask_link(),
             Hit::Ground(_) | Hit::Accent(_) | Hit::Style(_) | Hit::Coarse => self.click_looks(hit, acts),
             Hit::PrefsClose | Hit::None => self.prefs = None,
             _ => {}
@@ -300,6 +329,54 @@ impl Ui {
         self.paint_page(c, page, at.body);
     }
 
+    fn paint_link(&self, c: &mut Canvas, r: Rect, at: std::net::Ipv4Addr) {
+        let s = self.scale;
+        c.fill(Rect::new(r.x, r.y, r.w, 1.0), self.look.line);
+        let r = r.inset(0.0, 12.0 * s);
+        let mut wide = 0.0;
+        if let Ok(code) = QrCode::encode_text(&self.phone.link.text(at), QrCodeEcc::Medium) {
+            // Around it has to be so much white. Its squares are whole pixels, or a camera sees it badly.
+            let (n, white) = (code.size(), 4);
+            let one = (r.h / (n + 2 * white) as f32).floor().max(1.0);
+            let all = one * (n + 2 * white) as f32;
+            let left = (r.right() - all).round();
+            c.round(Rect::new(left, r.y.round(), all, all), if self.look.is_classic() { 0.0 } else { 8.0 * s }, WHITE);
+            for y in 0..n {
+                let mut x = 0;
+                while x < n {
+                    let from = x;
+                    while code.get_module(x, y) {
+                        x += 1;
+                    }
+                    if x > from {
+                        c.fill(Rect::new(left + (from + white) as f32 * one, r.y.round() + (y + white) as f32 * one, (x - from) as f32 * one, one), BLACK);
+                    }
+                    x += 1;
+                }
+            }
+            wide = all + 24.0 * s;
+        }
+        let (small, w) = (self.font(13.0, Weight::Regular), r.w - wide);
+        let hint = match &self.phone_trouble {
+            Some(why) => say!("The port {} can't be opened, another program may use it: {}", PORT, why),
+            None => say!("In Mixtape on the iPhone: {}. Or type the address and the code there.", SCAN),
+        };
+        let mut y = r.y;
+        for line in stage::wrap(c, small, &hint, w - 12.0 * s).into_iter().take(4) {
+            c.text(small, &line, Rect::new(r.x, y, w, 18.0 * s), if self.phone_trouble.is_some() { self.look.warn } else { self.look.subtle }, Align::Left);
+            y += 18.0 * s;
+        }
+        y += 12.0 * s;
+        let code = &self.phone.link.code;
+        let code = format!("{} {}", code.get(..3).unwrap_or_default(), code.get(3..).unwrap_or_default());
+        let used = if self.phone_used { t("Code (used: open this page again)") } else { t("Code") };
+        for (name, what, size) in [(t("Address"), format!("{at}:{PORT}"), 17.0), (used, code, 24.0)] {
+            c.text(small, name, Rect::new(r.x, y, w, 18.0 * s), self.look.subtle, Align::Left);
+            c.text(self.font(size, Weight::Semibold), &what, Rect::new(r.x, y + 17.0 * s, w, size * 1.4 * s), self.look.text, Align::Left);
+            y += (17.0 + size * 1.4 + 8.0) * s;
+        }
+    }
+
     fn paint_page(&self, c: &mut Canvas, page: u8, body: Rect) {
         let s = self.scale;
         let (name, small) = (self.font(14.5, Weight::Semibold), self.font(13.0, Weight::Regular));
@@ -322,6 +399,9 @@ impl Ui {
             let x = body.x + 82.0 * s;
             c.text(self.font(22.0, Weight::Semibold), "Mixtape", Rect::new(x, body.y + 10.0 * s, body.right() - x, 32.0 * s), self.look.text, Align::Left);
             c.text(small, &say!("Version {}, written in Rust", env!("CARGO_PKG_VERSION")), Rect::new(x, body.y + 42.0 * s, body.right() - x, 22.0 * s), self.look.subtle, Align::Left);
+        }
+        if page == PHONE && self.phone.on && let Some(at) = self.phone_at {
+            self.paint_link(c, Rect::new(body.x, body.y + 68.0 * s, body.w, (CARD * s).round()), at);
         }
         for (i, (p, r, button)) in self.pref_places(page, body).into_iter().enumerate() {
             if i > 0 || page == ABOUT {

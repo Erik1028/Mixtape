@@ -28,6 +28,8 @@ pub(super) enum What {
     Renew(Kind),
     /// The number of the application on Discord.
     Discord,
+    /// Another key for phones.
+    NewLink,
     /// A new one or one that is known: `rules` says which.
     Smart,
     /// Something of [`crate::care`] goes on since then; and what comes back if it fails.
@@ -155,7 +157,7 @@ impl Dialog {
     fn is_ready(&self) -> bool {
         match &self.what {
             What::NewList(_) | What::Rename(_) => !self.lines[0].field.text().trim().is_empty(),
-            What::Delete(_) | What::DeleteSongs(_) | What::DeletePhotos(_) | What::AddMore(..) | What::AddFolders(_) | What::Renew(_) | What::Notes(_) | What::NoteOut(..) => true,
+            What::Delete(_) | What::DeleteSongs(_) | What::DeletePhotos(_) | What::AddMore(..) | What::AddFolders(_) | What::Renew(_) | What::NewLink | What::Notes(_) | What::NoteOut(..) => true,
             // Its address has it in it, too; and it can be taken out.
             What::Discord => Some(self.lines[0].field.text().trim()).is_some_and(|t| t.is_empty() || t.contains(|c: char| c.is_ascii_digit())),
             What::Looking(..) => false,
@@ -179,7 +181,7 @@ impl Dialog {
             What::Delete(which) => Some(Change::Delete(which)),
             What::DeleteSongs(songs) => Some(Change::DeleteSongs(songs)),
             What::DeletePhotos(photos) => Some(Change::DeletePhotos(photos)),
-            What::AddMore(..) | What::AddFolders(_) | What::Renew(_) | What::Discord | What::Looking(..) | What::Cure(_) | What::Tidy(..) | What::Back(_) | What::Notes(_) | What::Note(..) | What::NoteOut(..) => None,
+            What::AddMore(..) | What::AddFolders(_) | What::Renew(_) | What::Discord | What::NewLink | What::Looking(..) | What::Cure(_) | What::Tidy(..) | What::Back(_) | What::Notes(_) | What::Note(..) | What::NoteOut(..) => None,
             What::Smart => self.rules.and_then(|r| r.change(&self.lines)),
             What::Edit(songs) => {
                 let of = |name: &str| self.lines.iter().find(|l| l.name == name).and_then(Line::changed);
@@ -319,6 +321,13 @@ impl Ui {
         let note = t("Make a free application at discord.com/developers and copy its “Application ID” here. It is no secret.").into();
         let lines = vec![Line::new("", Some(self.discord.id.clone()), 200)];
         self.dialog = Some(Dialog { note, lines, ..Dialog::new(None, What::Discord, t("Discord application"), t("Save")) });
+    }
+
+    /// So are they after this.
+    pub(super) fn ask_link(&mut self) {
+        self.prefs = None;
+        let note = t("Phones that are paired now can't get in until they pair again.").into();
+        self.dialog = Some(Dialog { note, ..Dialog::new(None, What::NewLink, t("Make a new link?"), t("Make")) });
     }
 
     pub(super) fn ask_delete(&mut self, place: Place, list: ListName) {
@@ -652,6 +661,10 @@ impl Ui {
                 self.discord.id = d.lines[0].field.text().chars().filter(char::is_ascii_digit).collect();
                 self.prefs = Some(prefs::NET);
                 return acts.push(Act::Internet);
+            }
+            What::NewLink => {
+                self.prefs = Some(prefs::PHONE);
+                return acts.push(Act::NewLink);
             }
             _ => {}
         }

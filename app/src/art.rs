@@ -407,6 +407,12 @@ pub fn find(song: &Track) -> Option<RgbaImage> {
     kept
 }
 
+/// The file it is in.
+pub fn file(song: &Track) -> Option<PathBuf> {
+    let art = ART.get().filter(|a| a.allowed.load(Relaxed))?;
+    Some(art.file(&Album::of(song)?)).filter(|f| f.is_file())
+}
+
 /// The one that is here already.
 pub fn kept(song: &Track) -> Option<RgbaImage> {
     ART.get()?.kept(song)

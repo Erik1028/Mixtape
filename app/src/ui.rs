@@ -9,7 +9,7 @@ use crate::ipod::{Ipod, List};
 use crate::library::{Track, fold};
 use crate::look::{Look, Style};
 use crate::queue::Repeat;
-use crate::settings::{OnDiscord, Sound};
+use crate::settings::{OnDiscord, OnPhone, Sound};
 use crate::smart::Smart;
 use crate::text::{Font, Weight};
 use crate::words::{count, dec, either, say, t};
@@ -203,6 +203,9 @@ pub enum Act {
     Online,
     /// The same for covers, or what Discord is told.
     Internet,
+    /// Whether a phone may come in has changed; or it is to need another key.
+    Phone,
+    NewLink,
     /// "hu" or "en".
     Language(&'static str),
     /// The small window instead of the big one, or the other way.
@@ -312,6 +315,8 @@ pub enum Hit {
     OnDiscord,
     DiscordId,
     DiscordCover,
+    OnPhone,
+    NewLink,
     /// 0 is English, 1 Hungarian.
     Language(u8),
     Sharp,
@@ -595,6 +600,12 @@ pub struct Ui {
     pub sharp: bool,
     /// Songs that go to an iPod bring their words along.
     pub takes_words: bool,
+    pub phone: OnPhone,
+    /// Where this computer is in the home's network, and why the phone can't come in; and whether its code was used up
+    /// since the page was opened.
+    pub phone_at: Option<std::net::Ipv4Addr>,
+    pub phone_trouble: Option<String>,
+    pub phone_used: bool,
     /// Where the settings are.
     pub data: PathBuf,
     here: Shelf,
@@ -719,7 +730,7 @@ impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
         let look = Look::new("Midnight", "Blue");
         Ui {
-            colors: ["Midnight".into(), "Blue".into()], moves: false, finish: true, look, scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, flow: None, viewer: None, screen: None, flow_mode: 1, online: true, finds_covers: true, discord: OnDiscord::default(), discord_is: Default::default(), motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, sharp: false, takes_words: true, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            colors: ["Midnight".into(), "Blue".into()], moves: false, finish: true, look, scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, flow: None, viewer: None, screen: None, flow_mode: 1, online: true, finds_covers: true, discord: OnDiscord::default(), discord_is: Default::default(), motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, sharp: false, takes_words: true, phone: OnPhone::default(), phone_at: None, phone_trouble: None, phone_used: false, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
             query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), tops: Default::default(), carry: None, files_over: false, waits: vec![], taken: false, marks: RefCell::default(), rests: None, top: None, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, over_star: None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo: strip::logo(look.accent), logo_picture: None, scanning: None, folders: vec![], message: None,
         }
@@ -1641,7 +1652,7 @@ impl Ui {
             }
             Hit::Settings => self.open_prefs(),
             Hit::Mini => acts.push(Act::Mini),
-            Hit::Prefs | Hit::PrefsPage(_) | Hit::Ground(_) | Hit::Accent(_) | Hit::Hues | Hit::Style(_) | Hit::Coarse | Hit::PrefsClose | Hit::Covers | Hit::Converter | Hit::Data | Hit::FindCovers | Hit::OnDiscord | Hit::DiscordId | Hit::DiscordCover | Hit::Sharp | Hit::TakesWords | Hit::Language(_) => {}
+            Hit::Prefs | Hit::PrefsPage(_) | Hit::Ground(_) | Hit::Accent(_) | Hit::Hues | Hit::Style(_) | Hit::Coarse | Hit::PrefsClose | Hit::Covers | Hit::Converter | Hit::Data | Hit::FindCovers | Hit::OnDiscord | Hit::DiscordId | Hit::DiscordCover | Hit::Sharp | Hit::TakesWords | Hit::OnPhone | Hit::NewLink | Hit::Language(_) => {}
             Hit::Panel => {}
             Hit::Stage | Hit::StageClose | Hit::StageMore | Hit::Word(_) | Hit::Shift(_) | Hit::WordsOn => self.click_stage(hit, acts),
             Hit::QueueTab(_) | Hit::QueueClear | Hit::QueueDrop(_) | Hit::Waits(_) | Hit::Comes(_) | Hit::Heard(_) => self.click_queue(hit, double, p, acts),

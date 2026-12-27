@@ -627,6 +627,7 @@ pub enum Icon {
     /// Four squares.
     Grid,
     Globe,
+    Phone,
     /// One cover, and others behind it at both sides.
     Flow,
     /// Lines with a note at the end: a playlist.
@@ -701,6 +702,12 @@ impl Icon {
                 }
                 rect(&mut f, 5.6, 3.6, 4.8, 3.2);
                 l.push_circle(8.0, 10.7, 1.9);
+            }
+            Icon::Phone => {
+                if let Some(case) = rounded(Rect::new(4.2, 1.4, 7.6, 13.2), 1.7) {
+                    l.push_path(&case);
+                }
+                shape(&mut l, &[(7.0, 12.2), (9.0, 12.2)], false);
             }
             Icon::Eject => {
                 shape(&mut f, &[(8.0, 3.0), (13.4, 9.6), (2.6, 9.6)], true);

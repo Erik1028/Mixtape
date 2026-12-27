@@ -2,7 +2,7 @@
 //! start shows the songs at once and only reads what changed.
 
 use lofty::config::ParseOptions;
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey};
 use mixtape_player::guard::guarded;
@@ -83,15 +83,11 @@ pub struct More {
 impl Track {
     fn read(File { path, size, changed, made }: File) -> Track {
         let mut t = Track { size, changed, added: made, stage: STAGE, ..Track::default() };
-        let options = ParseOptions::new().read_cover_art(false);
-        // A file whose tags can't be read is still shown, by its name: it may well play.
-        let open = || Probe::open(&path).map(|p| p.options(options));
-        // Some have an ending that isn't theirs.
-        let read = || open().and_then(|p| p.read()).or_else(|_| open().and_then(|p| Ok(p.guess_file_type()?)).and_then(|p| p.read()));
         if let Some(w) = Some(&path).filter(|p| crate::wma::is_wma(p)).and_then(|p| crate::wma::tags(p)) {
             (t.title, t.artist, t.album, t.album_artist) = (w.title, w.artist, w.album, w.album_artist);
             (t.seconds, t.year, t.place) = (w.seconds, w.year, w.disc.0.max(1) * 1000 + w.track.0);
-        } else if let Some(Ok(file)) = guarded(read) {
+        // A file whose tags can't be read is still shown, by its name: it may well play.
+        } else if let Some(file) = tagged(&path, false) {
             t.seconds = file.properties().duration().as_secs_f64();
             if let Some(tag) = file.primary_tag().or(file.first_tag()) {
                 let text = |s: Option<std::borrow::Cow<str>>| s.map(|s| s.trim().to_string()).unwrap_or_default();
@@ -144,6 +140,11 @@ impl Track {
     /// 0 if it isn't said.
     pub fn year(&self) -> u32 {
         self.year
+    }
+
+    /// Its file as it was read: how long, and when it was changed.
+    pub fn stamp(&self) -> (u64, u64) {
+        (self.size, self.changed)
     }
 
     /// Of its file, in bytes.
@@ -210,6 +211,14 @@ pub fn with_folders(known: &[PathBuf], new: &[PathBuf]) -> (Vec<PathBuf>, usize)
 }
 
 /// Something that can be played, by its name.
+/// `pictures`: with these, then without how long it plays.
+pub fn tagged(path: &Path, pictures: bool) -> Option<TaggedFile> {
+    let options = ParseOptions::new().read_cover_art(pictures).read_properties(!pictures);
+    let open = || Probe::open(path).map(|p| p.options(options));
+    // Some have an ending that isn't theirs.
+    guarded(|| open().and_then(|p| p.read()).or_else(|_| open().and_then(|p| Ok(p.guess_file_type()?)).and_then(|p| p.read())))?.ok()
+}
+
 pub fn is_music(path: &Path) -> bool {
     mixtape_player::decode::is_music(path)
         && !path.file_name().unwrap_or_default().to_string_lossy().starts_with("._")

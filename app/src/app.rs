@@ -8,6 +8,7 @@ use crate::album;
 use crate::copy::{self, Copying, Kind, Order, Outcome, Piece, Told, Wanted};
 use crate::fetch;
 use crate::films;
+use crate::phone;
 use crate::photo;
 use crate::reel::Reel;
 use crate::renew;
@@ -18,7 +19,7 @@ use crate::lists::Lists;
 use crate::plays::{Ear, Plays};
 use crate::media::{Media, Wish};
 use crate::queue::{Do, Queue, Repeat};
-use crate::settings::Settings;
+use crate::settings::{OnPhone, Settings};
 use crate::smart::Smarts;
 use crate::text::Text;
 use crate::ui::mini::{WIDE, WIDTHS};
@@ -33,6 +34,7 @@ use image::RgbaImage;
 use mixtape_player::output::Speakers;
 use mixtape_player::{Event, Player};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -64,6 +66,7 @@ enum Msg {
     /// One has come from the internet.
     Art(Album),
     Discord(crate::discord::State),
+    Phone(phone::Told),
     /// The video that plays has another picture.
     Picture,
     /// A small one.
@@ -143,6 +146,12 @@ struct App {
     /// What it shows; and the pipe that leads there.
     discord: Option<Discord>,
     pipe: String,
+    /// Answers the phones; when its code counts; whether its page is there; and whether the folders were read since the
+    /// start, so that it can be said what is in them.
+    phone: Option<phone::Server>,
+    door: Arc<phone::Door>,
+    phone_page: bool,
+    scanned: bool,
     /// Something has played since the start: until then there is nothing to show.
     played: bool,
     /// When covers that were given up were looked for again.
@@ -193,6 +202,7 @@ pub fn run(settings: Settings, lists: Lists, smarts: Smarts, plays: Plays, data:
     let ask = ipod::watch(ipods, data.clone(), move |news| drop(tell.send_event(Msg::Ipods(news))));
     let mut app = App::new(settings, lists, smarts, plays, data, kept, proxy, player, ask);
     (app.away, app.with_media) = (away, media);
+    app.let_phones_in();
     let _ = events.run_app(&mut app);
 }
 
@@ -202,6 +212,7 @@ fn ui(settings: &Settings, library: &[Arc<Track>], lists: &Lists, size: (f32, f3
     ui.converter = copy::ffmpeg(settings.ffmpeg.as_deref());
     ui.sharp = settings.sharp.unwrap_or(false);
     ui.takes_words = settings.words.unwrap_or(true);
+    ui.phone = settings.phone.clone().unwrap_or_default();
     ui.can_convert = ui.converter.is_some();
     ui.tall = !settings.compact.unwrap_or(false);
     (ui.cards, ui.left, ui.flow_mode) = (settings.cards, settings.left, settings.flow.min(2));
@@ -238,7 +249,7 @@ impl App {
         let loader = Loader::new(move |key, picture| drop(tell.send_event(Msg::Thumb(key, picture))));
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
-            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, smarts, plays, ear: Ear::default(), copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, noting: vec![], window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, discord: None, pipe: std::env::var("MIXTAPE_DISCORD_PIPE").unwrap_or("discord-ipc".into()), played: false, looked: Instant::now(), past: vec![], ebbs: None,
+            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, smarts, plays, ear: Ear::default(), copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, noting: vec![], window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, discord: None, phone: None, door: Arc::default(), phone_page: false, scanned: false, pipe: std::env::var("MIXTAPE_DISCORD_PIPE").unwrap_or("discord-ipc".into()), played: false, looked: Instant::now(), past: vec![], ebbs: None,
             mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), in_text: false, choosing: false, has_chosen: false, reel: None, full: false, before_full: None, hides_mouse: false, away: false, with_media: false, media: None, unsaved: None, moved: false, dropped: vec![],
         };
         app.set_volume();
@@ -267,6 +278,55 @@ impl App {
         let (d, tell) = (self.ui.discord.clone(), self.proxy.clone());
         self.discord = (d.on && !d.id.is_empty()).then(|| Discord::new(&d.id, d.cover, self.pipe.clone(), move |s| drop(tell.send_event(Msg::Discord(s)))));
         self.ui.discord_is = Default::default();
+    }
+
+    /// Phones may come in from now on, or not any more. In a test only if it says where.
+    fn let_phones_in(&mut self) {
+        let at = match std::env::var("MIXTAPE_PHONE") {
+            Ok(at) => at.parse().ok(),
+            Err(_) => (!self.away).then(|| SocketAddr::from(([0, 0, 0, 0], phone::PORT))),
+        };
+        let Some(at) = at.filter(|_| self.ui.phone.on) else {
+            self.phone = None;
+            return;
+        };
+        if !self.ui.phone.link.is_whole() {
+            self.ui.phone.link = phone::Link::new();
+            self.settings.phone = Some(self.ui.phone.clone());
+            self.keep();
+        }
+        match &self.phone {
+            Some(phone) => phone.set_link(self.ui.phone.link.clone()),
+            None => {
+                let tell = self.proxy.clone();
+                self.phone = Some(phone::Server::new(at, self.ui.phone.link.clone(), self.door.clone(), self.data.join("phone.json"), move |told| drop(tell.send_event(Msg::Phone(told)))));
+                self.tell_phone();
+            }
+        }
+    }
+
+    /// The songs and playlists of this computer are other ones now.
+    fn tell_phone(&self) {
+        if let Some(phone) = &self.phone {
+            phone.set_songs(match () {
+                () if self.settings.folders.is_empty() => Err("no library"),
+                () if !self.scanned => Err("scanning"),
+                () => Ok((self.library.clone(), self.lists.show(&self.library))),
+            });
+        }
+    }
+
+    /// Its code counts while it can be seen.
+    fn watch_phone_page(&mut self) {
+        let shown = self.ui.has_phone_page();
+        if shown != self.phone_page {
+            self.phone_page = shown;
+            self.door.show(shown);
+            if shown {
+                (self.ui.phone_at, self.ui.phone_used) = (phone::address(), false);
+            }
+            self.dirty = Dirty::All;
+        }
     }
 
     /// Get the picture of the song that plays.
@@ -500,6 +560,7 @@ impl App {
         self.past.iter_mut().chain(&mut self.ui.now.track).for_each(|t| if let Some(new) = songs.get(t.path.as_path()) { *t = Arc::clone(new) });
         self.ui.renew(&songs);
         self.show_queue();
+        self.tell_phone();
         self.dirty = Dirty::All;
     }
 
@@ -595,6 +656,8 @@ impl App {
         }
         if done {
             self.ui.look_for_covers();
+            self.scanned = true;
+            self.tell_phone();
         }
         self.dirty = Dirty::All;
     }
@@ -682,6 +745,7 @@ impl App {
                 let (Ok(said) | Err(said)) = self.lists.apply(&change);
                 self.ui.say(said);
                 self.ui.set_lists(self.lists.show(&self.library));
+                self.tell_phone();
             }
         }
     }
@@ -835,6 +899,7 @@ impl App {
             }
         }
         self.ui.set_lists(self.lists.show(&self.library));
+        self.tell_phone();
         if outcome.copied > 0 {
             self.scan();
         }
@@ -989,6 +1054,17 @@ impl App {
                     self.join_discord();
                 }
                 self.dirty = Dirty::All;
+            }
+            Act::Phone => {
+                self.let_phones_in();
+                self.settings.phone = Some(self.ui.phone.clone());
+                self.keep();
+            }
+            Act::NewLink => {
+                self.ui.phone.link = phone::Link::new();
+                self.let_phones_in();
+                self.settings.phone = Some(self.ui.phone.clone());
+                self.keep();
             }
             Act::Rate(track, stars) => {
                 self.plays.rate(&track.path, stars);
@@ -1590,6 +1666,20 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
             Msg::Found(found) => self.found(found),
+            Msg::Phone(phone::Told::Trouble(why)) => {
+                self.ui.phone_trouble = why;
+                self.dirty = Dirty::All;
+            }
+            Msg::Phone(phone::Told::Code) => {
+                // The one that counts now: there may have been another link meanwhile.
+                if let Some(phone) = &self.phone {
+                    self.ui.phone.link = phone.link();
+                    self.ui.phone_used = true;
+                    self.settings.phone = Some(self.ui.phone.clone());
+                    self.keep();
+                    self.dirty = Dirty::All;
+                }
+            }
             Msg::Leaving => self.save(),
             Msg::Words(which, answer) => {
                 // Those of the song before may come late.
@@ -1850,6 +1940,7 @@ impl ApplicationHandler<Msg> for App {
         }
         let ticked = self.look_at_player();
         self.follow_screen();
+        self.watch_phone_page();
         let (moved, mut moving) = self.ui.step(now);
         self.stain(moved);
         // The minutes that are left can be read.
@@ -2155,8 +2246,10 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
             (ui.waiting, ui.coming) = (songs.iter().skip(8).take(4).cloned().collect(), songs.iter().skip(4).take(20).cloned().collect());
             if page == "side" { ui.side = true } else { ui.flyout = Some(Flyout::Queue) }
         }
-        "settings" | "settings1" | "settings2" | "settings3" | "settings4" | "settings5" => {
+        "settings" | "settings1" | "settings2" | "settings3" | "settings4" | "settings5" | "settings6" => {
             ui.data = data.into();
+            ui.phone = OnPhone { on: true, link: phone::Link { key: "mixtape-mixtape-mixtape-mixtape-mixtape-mix".into(), code: "482913".into() } };
+            ui.phone_at = Some([192, 168, 1, 20].into());
             ui.prefs = Some(page.as_bytes().get(8).map_or(0, |n| n - b'0'));
         }
         "mini" | "mini-wand" | "mini-queue" | "mini-sound" => {

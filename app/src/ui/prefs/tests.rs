@@ -70,6 +70,20 @@ fn what_can_be_set() {
     let mut acts = vec![];
     ui.key(Key::Enter, &mut acts);
     assert!(matches!(acts[..], [Act::Internet]) && ui.discord.id == "12345678" && ui.prefs == Some(NET));
+    // What a phone needs is there once it may come in; another link only if that is really wanted.
+    click(&mut ui, page[PHONE as usize]);
+    assert!(!ui.has_phone_page());
+    let r = spot(&ui, Hit::OnPhone);
+    assert!(matches!(click(&mut ui, r)[..], [Act::Phone]) && ui.has_phone_page());
+    let low = spot(&ui, Hit::NewLink);
+    ui.phone_at = Some([192, 168, 1, 20].into());
+    let r = spot(&ui, Hit::NewLink);
+    assert!(low.bottom() + CARD == r.bottom() + 68.0 && click(&mut ui, r).is_empty() && !ui.has_phone_page());
+    ui.key(Key::Escape, &mut vec![]);
+    assert!(ui.has_phone_page() && click(&mut ui, r).is_empty());
+    let mut acts = vec![];
+    ui.key(Key::Enter, &mut acts);
+    assert!(matches!(acts[..], [Act::NewLink]) && ui.prefs == Some(PHONE));
     click(&mut ui, page[ABOUT as usize]);
     let r = spot(&ui, Hit::Data);
     assert!(matches!(click(&mut ui, r)[..], [Act::Data]));
@@ -107,7 +121,7 @@ fn the_strip_works_meanwhile() {
     ui.mouse_right((700.0, 600.0));
     assert!(ui.query.is_empty() && ui.target == 0.0 && ui.menu.is_none() && ui.rows.len() == 60);
     let mut acts = vec![];
-    [Key::Down, Key::Down, Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Up].into_iter().for_each(|k| ui.key(k, &mut acts));
+    [Key::Down, Key::Down, Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Up].into_iter().for_each(|k| ui.key(k, &mut acts));
     assert!(ui.prefs == Some(0) && acts.is_empty() && ui.selected.is_none());
     ui.shift = true;
     ui.key(Key::Tab, &mut acts);
@@ -129,8 +143,9 @@ fn it_fits_into_every_window() {
         ui.open_prefs();
         let at = ui.sheet();
         assert!(at.all.x >= 0.0 && at.all.y >= 0.0 && at.all.right() <= w && at.all.bottom() <= h);
-        assert!(at.pages[5].bottom() < at.all.bottom() && at.close.right() < at.all.right());
-        for page in 0..5 {
+        assert!(at.pages[6].bottom() < at.all.bottom() && at.close.right() < at.all.right());
+        (ui.phone.on, ui.phone_at) = (true, Some([192, 168, 1, 20].into()));
+        for page in 0..7 {
             let all = ui.pref_places(page, at.body);
             assert_eq!(all.len(), ui.prefs_on(page).len(), "page {page} of {w}x{h}");
             assert!(all.iter().filter_map(|a| a.2).all(|(_, r)| r.x > at.body.x + 100.0 * scale && r.right() <= at.body.right()));
