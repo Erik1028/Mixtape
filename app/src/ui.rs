@@ -237,6 +237,8 @@ pub enum Act {
     /// Photos or videos for the iPod there: files are chosen, or all that is in a folder; and these are they.
     ChooseMore(PathBuf, Kind, bool),
     AddMore(PathBuf, Kind, Vec<PathBuf>),
+    /// Covers or lyrics for the songs on the iPod there.
+    Renew(PathBuf, Kind),
     StopCopying,
     Eject(PathBuf),
     /// Something for that iPod that takes a while; what comes of it is for [`Ui::told`].
@@ -313,6 +315,7 @@ pub enum Hit {
     /// 0 is English, 1 Hungarian.
     Language(u8),
     Sharp,
+    TakesWords,
     Converter,
     Data,
     /// Cover Flow: its button on the strip, that of a page, and what is on it.
@@ -590,6 +593,8 @@ pub struct Ui {
     pub converter: Option<PathBuf>,
     /// Videos are made 640 by 480 for an iPod, not 320 by 240.
     pub sharp: bool,
+    /// Songs that go to an iPod bring their words along.
+    pub takes_words: bool,
     /// Where the settings are.
     pub data: PathBuf,
     here: Shelf,
@@ -714,7 +719,7 @@ impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
         let look = Look::new("Midnight", "Blue");
         Ui {
-            colors: ["Midnight".into(), "Blue".into()], moves: false, finish: true, look, scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, flow: None, viewer: None, screen: None, flow_mode: 1, online: true, finds_covers: true, discord: OnDiscord::default(), discord_is: Default::default(), motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, sharp: false, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            colors: ["Midnight".into(), "Blue".into()], moves: false, finish: true, look, scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, flow: None, viewer: None, screen: None, flow_mode: 1, online: true, finds_covers: true, discord: OnDiscord::default(), discord_is: Default::default(), motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, sharp: false, takes_words: true, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
             query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), tops: Default::default(), carry: None, files_over: false, waits: vec![], taken: false, marks: RefCell::default(), rests: None, top: None, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, over_star: None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo: strip::logo(look.accent), logo_picture: None, scanning: None, folders: vec![], message: None,
         }
@@ -1636,7 +1641,7 @@ impl Ui {
             }
             Hit::Settings => self.open_prefs(),
             Hit::Mini => acts.push(Act::Mini),
-            Hit::Prefs | Hit::PrefsPage(_) | Hit::Ground(_) | Hit::Accent(_) | Hit::Hues | Hit::Style(_) | Hit::Coarse | Hit::PrefsClose | Hit::Covers | Hit::Converter | Hit::Data | Hit::FindCovers | Hit::OnDiscord | Hit::DiscordId | Hit::DiscordCover | Hit::Sharp | Hit::Language(_) => {}
+            Hit::Prefs | Hit::PrefsPage(_) | Hit::Ground(_) | Hit::Accent(_) | Hit::Hues | Hit::Style(_) | Hit::Coarse | Hit::PrefsClose | Hit::Covers | Hit::Converter | Hit::Data | Hit::FindCovers | Hit::OnDiscord | Hit::DiscordId | Hit::DiscordCover | Hit::Sharp | Hit::TakesWords | Hit::Language(_) => {}
             Hit::Panel => {}
             Hit::Stage | Hit::StageClose | Hit::StageMore | Hit::Word(_) | Hit::Shift(_) | Hit::WordsOn => self.click_stage(hit, acts),
             Hit::QueueTab(_) | Hit::QueueClear | Hit::QueueDrop(_) | Hit::Waits(_) | Hit::Comes(_) | Hit::Heard(_) => self.click_queue(hit, double, p, acts),
@@ -1822,6 +1827,8 @@ impl Ui {
             (Kind::Songs, false) => t("Songs are still being copied from it"),
             (Kind::Films, _) => t("Videos are still being copied to it"),
             (Kind::Photos, _) => t("Photos are still being copied to it"),
+            (Kind::Covers, _) => t("Its songs are still getting their covers"),
+            (Kind::Words, _) => t("Its songs are still getting their lyrics"),
         }.into())
     }
 
@@ -2197,7 +2204,13 @@ impl Ui {
             () if let Some(to) = p.to.as_ref().filter(|_| p.done >= p.of) => if p.kind == Kind::Photos { say!("Writing the list of photos of “{}”…", to) } else { say!("Writing the song list of “{}”…", to) },
             () => {
                 let (n, title) = ((p.done + 1).min(p.of), if p.title.is_empty() { String::new() } else { format!("  ·  {}", p.title) });
-                p.to.as_ref().map_or_else(|| say!("Copying to this computer, {} of {}", n, p.of), |to| say!("Copying to “{}”, {} of {}", to, n, p.of)) + &title
+                let what = match (&p.to, p.kind) {
+                    (None, _) => say!("Copying to this computer, {} of {}", n, p.of),
+                    (Some(to), Kind::Covers) => say!("Covers for “{}”, {} of {}", to, n, p.of),
+                    (Some(to), Kind::Words) => say!("Lyrics for “{}”, {} of {}", to, n, p.of),
+                    (Some(to), _) => say!("Copying to “{}”, {} of {}", to, n, p.of),
+                };
+                what + &title
             }
         };
         c.text(self.font(13.5, Weight::Regular), &what, room, self.look.text, Align::Left);

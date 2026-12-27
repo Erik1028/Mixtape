@@ -10,6 +10,7 @@ use crate::fetch;
 use crate::films;
 use crate::photo;
 use crate::reel::Reel;
+use crate::renew;
 use crate::ipod::{self, Ask, Ipod, News, Sign};
 use crate::library::{self, Found, Scanner, Track};
 use crate::look::Style;
@@ -200,6 +201,7 @@ fn ui(settings: &Settings, library: &[Arc<Track>], lists: &Lists, size: (f32, f3
     ui.folders = settings.folders.clone();
     ui.converter = copy::ffmpeg(settings.ffmpeg.as_deref());
     ui.sharp = settings.sharp.unwrap_or(false);
+    ui.takes_words = settings.words.unwrap_or(true);
     ui.can_convert = ui.converter.is_some();
     ui.tall = !settings.compact.unwrap_or(false);
     (ui.cards, ui.left, ui.flow_mode) = (settings.cards, settings.left, settings.flow.min(2));
@@ -755,7 +757,7 @@ impl App {
         let Some(ipod) = self.ipods.iter().find(|i| i.root == root).filter(|_| self.copying.is_none()) else { return };
         self.ui.copying = Some(Progress { to: Some(ipod.name.clone()), root: root.clone(), of: order.songs.len(), ..Progress::default() });
         let proxy = self.proxy.clone();
-        let order = Order { smarts: self.smarts.all.clone(), ..order };
+        let order = Order { smarts: self.smarts.all.clone(), words: self.ui.takes_words.then(|| self.kept.clone()), ..order };
         self.copying = Some(Copying::start(root, order, self.ui.converter.clone(), self.data.clone(), move |t| drop(proxy.send_event(Msg::Copy(t)))));
     }
 
@@ -772,6 +774,15 @@ impl App {
             _ => films::add(&root, &paths, sharp, ffmpeg.as_deref(), &data, stop, tell),
         };
         self.copying = Some(Copying::run(add, move |t| drop(proxy.send_event(Msg::Copy(t)))));
+    }
+
+    /// Covers or lyrics for the songs that are there.
+    fn renew(&mut self, root: PathBuf, kind: Kind) {
+        let Some(ipod) = self.ipods.iter().find(|i| i.root == root).filter(|_| self.copying.is_none()) else { return };
+        self.ui.copying = Some(Progress { kind, to: Some(ipod.name.clone()), root: root.clone(), ..Progress::default() });
+        let (proxy, kept, online) = (self.proxy.clone(), self.kept.clone(), self.ui.online);
+        let renew = move |stop: &AtomicBool, tell: &dyn Fn(Told)| if kind == Kind::Covers { renew::covers(&root, stop, tell) } else { renew::words(&root, &kept, online, stop, tell) };
+        self.copying = Some(Copying::run(renew, move |t| drop(proxy.send_event(Msg::Copy(t)))));
     }
 
     fn choose_more(&mut self, root: PathBuf, kind: Kind, folder: bool) {
@@ -964,7 +975,7 @@ impl App {
                 }
             }
             Act::Internet => {
-                (self.settings.covers, self.settings.sharp) = (Some(self.ui.finds_covers), Some(self.ui.sharp));
+                (self.settings.covers, self.settings.sharp, self.settings.words) = (Some(self.ui.finds_covers), Some(self.ui.sharp), Some(self.ui.takes_words));
                 self.keep();
                 if art::allow(self.ui.finds_covers) {
                     // Those from the internet come or go.
@@ -1090,6 +1101,7 @@ impl App {
             Act::Copy(root, order) => self.copy(root, order),
             Act::ChooseMore(root, kind, folder) => self.choose_more(root, kind, folder),
             Act::AddMore(root, kind, paths) => self.add_more(root, kind, paths),
+            Act::Renew(root, kind) => self.renew(root, kind),
             Act::Fetch(root, folder, order) => self.fetch(root, folder, order),
             Act::StopCopying => {
                 if let Some(copying) = &self.copying {
@@ -1918,6 +1930,9 @@ fn selecting(path: &Path) -> String {
 /// How the copying went, in one line.
 /// `to` is an iPod's name, or None for this computer.
 fn said(o: &Outcome, to: Option<&str>) -> String {
+    if matches!(o.kind, Kind::Covers | Kind::Words) {
+        return renewed(o);
+    }
     let all = o.copied + o.lists.len();
     let songs = o.kind.count(o.copied);
     let what = match (&o.lists[..], o.copied) {
@@ -1950,10 +1965,34 @@ fn said(o: &Outcome, to: Option<&str>) -> String {
         (None, None) if o.there > 0 => say!("{}, {} were here already", copied, o.there),
         (None, None) => copied,
     };
+    let said = o.no_covers.as_ref().map_or(said.clone(), |why| say!("{}, but without covers. {}", said, why));
     match &o.unfinished[..] {
         [] => said,
         [one] => say!("{}. The playlist “{}” isn't finished", said, one),
         all => say!("{}. {} playlists aren't finished", said, all.len()),
+    }
+}
+
+/// What the songs have got that were there already.
+fn renewed(o: &Outcome) -> String {
+    let (songs, covers) = (count(o.copied, "song"), o.kind == Kind::Covers);
+    let has = match (o.copied, covers) {
+        (0, true) => t("No song got a new cover").to_string(),
+        (0, false) => t("No song got new lyrics").into(),
+        (1, true) => t("1 song has its cover now").into(),
+        (1, false) => t("1 song has its lyrics now").into(),
+        (_, true) => say!("{} have their covers now", songs),
+        (_, false) => say!("{} have their lyrics now", songs),
+    };
+    let has = match o.without {
+        0 => has,
+        n => say!("{}. For {} there were none", has, count(n, "song")),
+    };
+    match &o.trouble {
+        Some(why) if o.copied == 0 => why.clone(),
+        Some(why) => say!("{}, then it stopped. {}", has, why),
+        None if o.stopped => say!("Stopped. {}", has),
+        None => has,
     }
 }
 
@@ -2033,7 +2072,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
         }
         "home" => ui.show(View::Home),
         "heard" => if ipods_shown { ui.open_page(View::Heard) } else { ui.show(View::Heard) },
-        "ipod" | "ipod-end" | "doctor" | "doctor-more" | "tidy" | "notes" | "note" | "back" => {
+        "ipod" | "ipod-end" | "doctor" | "doctor-more" | "tidy" | "notes" | "note" | "back" | "renew" | "renew-words" => {
             ui.open_page(View::Device);
             let (care, place) = match page {
                 "doctor" | "doctor-more" => (Some(Care::Check), 0),
@@ -2042,6 +2081,9 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
                 "back" => (None, 3),
                 _ => (None, 0),
             };
+            if let (true, Some(root)) = (page.starts_with("renew"), ui.root()) {
+                ui.ask_renew(root, if page == "renew" { Kind::Covers } else { Kind::Words });
+            }
             if page == "ipod-end" {
                 ui.key(Key::End, &mut acts);
             }

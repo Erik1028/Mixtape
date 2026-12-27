@@ -51,7 +51,7 @@ pub enum Answer {
 const BELIEVED: Duration = Duration::from_secs(3 * 24 * 3600);
 
 /// Where words that were found are kept: here, and by the other Mixtape, which is only read.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Kept {
     pub here: PathBuf,
     pub other: Option<PathBuf>,
@@ -183,7 +183,7 @@ fn read(file: &Path) -> Option<String> {
     })
 }
 
-fn inside(song: &Path) -> Option<String> {
+pub fn inside(song: &Path) -> Option<String> {
     let file = guarded(|| lofty::read_from_path(song).ok()).flatten()?;
     let words = |key: ItemKey| file.tags().iter().find_map(|t| t.get_string(key)).filter(|t| !t.trim().is_empty()).map(str::to_owned);
     words(ItemKey::Lyrics).or_else(|| words(ItemKey::UnsyncLyrics))

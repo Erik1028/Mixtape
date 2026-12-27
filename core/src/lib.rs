@@ -5,6 +5,7 @@
 
 pub mod artwork;
 mod chunk;
+mod covers;
 pub mod device;
 pub mod edit;
 pub mod film;

@@ -335,9 +335,9 @@ impl Pictures {
         }
     }
 
-    /// Take out the covers of these songs, but none that another song shows as well: those have these numbers.
-    pub fn remove_songs(&mut self, gone: &HashSet<u64>, shown: &HashSet<u32>) {
-        self.items_mut(PICTURES).retain(|i| shown.contains(&id(i)) || !gone.contains(&get_u64(i, 0x14).unwrap_or(0)));
+    /// Take out all covers but these: by their numbers, and by those of the songs that they are of.
+    pub fn keep(&mut self, stays: impl Fn(u32, u64) -> bool) {
+        self.items_mut(PICTURES).retain(|i| stays(id(i), get_u64(i, 0x14).unwrap_or(0)));
     }
 
     /// Without any picture, to make them all anew.

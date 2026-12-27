@@ -7,6 +7,7 @@ use crate::library::{self, Found, Track};
 use crate::words::{say, t};
 use mixtape_core::device::{Device, System};
 use mixtape_core::edit::Database;
+use mixtape_core::pictures::{Of, sizes};
 use mixtape_core::read::Library;
 use mixtape_core::sign::Scheme;
 use mixtape_core::{play_counts, put};
@@ -45,6 +46,8 @@ pub struct Ipod {
     pub videos: Vec<Arc<Track>>,
     /// Whether this iPod shows any, by what it is or by what is on it.
     pub shows_videos: bool,
+    pub shows_covers: bool,
+    pub shows_words: bool,
     /// None if it shows none, or if they can't be read: then why.
     pub photos: Option<Arc<Album>>,
     pub no_photos: Option<String>,
@@ -429,6 +432,8 @@ fn read(root: &Path, stamp: Vec<Stamp>) -> Option<Ipod> {
     // Another system than Apple's doesn't look at them: there they are shown only if some are left from before.
     let is_apples = matches!(system, System::Apple);
     ipod.shows_videos = is_apples && device.generation.shows_films() || !ipod.videos.is_empty();
+    ipod.shows_covers = is_apples && !sizes(Of::Songs, device.generation).is_empty();
+    ipod.shows_words = is_apples && device.generation.shows_words();
     let any = album::database(root).is_file();
     if any || is_apples && device.generation.shows_photos() {
         match Album::read(root, device.generation) {

@@ -118,7 +118,7 @@ impl Ui {
                     let why = i.trouble.as_ref().or(i.refuses.as_ref());
                     Pref { warns: why.is_some(), ..pref(i.name.clone(), why.cloned().unwrap_or(what), Does::Nothing) }
                 };
-                let mut all: Vec<_> = self.ipods.iter().take(3).map(ipod).collect();
+                let mut all: Vec<_> = self.ipods.iter().take(2).map(ipod).collect();
                 if all.is_empty() {
                     all.push(pref(t("No iPod is connected"), t("When one is, it is at the left, under the library."), Does::Nothing));
                 }
@@ -126,6 +126,7 @@ impl Ui {
                     Some(file) => (file.display().to_string(), t("Change…")),
                     None => (t("Not found. Without it, songs that an iPod can't play, like FLAC, can't be copied to it.").into(), t("Choose…")),
                 };
+                all.push(pref(t("Lyrics onto the iPod"), t("Songs bring those along that are on this computer. To read them there, press its middle button."), Does::Switch(Hit::TakesWords)));
                 all.push(pref(t("Sharp videos"), t("640 × 480 for the iPod, not 320 × 240. They take up twice the room."), Does::Switch(Hit::Sharp)));
                 all.push(Pref { warns: self.converter.is_none(), ..pref(t("Converter (ffmpeg)"), note, Does::Button(Hit::Converter, button)) });
                 all
@@ -202,10 +203,11 @@ impl Ui {
                 self.online = !self.online;
                 acts.push(Act::Online);
             }
-            Hit::FindCovers | Hit::OnDiscord | Hit::DiscordCover | Hit::Sharp => {
+            Hit::FindCovers | Hit::OnDiscord | Hit::DiscordCover | Hit::Sharp | Hit::TakesWords => {
                 let what = match hit {
                     Hit::FindCovers => &mut self.finds_covers,
                     Hit::Sharp => &mut self.sharp,
+                    Hit::TakesWords => &mut self.takes_words,
                     Hit::OnDiscord => &mut self.discord.on,
                     _ => &mut self.discord.cover,
                 };

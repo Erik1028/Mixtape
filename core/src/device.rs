@@ -36,6 +36,11 @@ impl Generation {
         self.shows_films() || matches!(self, Photo | Nano1 | Nano2)
     }
 
+    /// The words of a song, while it plays.
+    pub fn shows_words(self) -> bool {
+        self.shows_films() || matches!(self, Nano1 | Nano2)
+    }
+
     pub fn shows_films(self) -> bool {
         matches!(self, Video | Nano3 | Nano4 | Nano5 | Nano6 | Nano7 | Classic1 | Classic2 | Classic3)
     }

@@ -213,7 +213,7 @@ fn covers_belong_to_songs() {
     assert_eq!(find(1002), Some((320, 320, color(2))));
     // Two songs go; one of their covers is shown by another song too.
     let mut all = open();
-    all.remove_songs(&HashSet::from([1000, 1002]), &HashSet::from([66]));
+    all.keep(|id, song| id == 66 || ![1000, 1002].contains(&song));
     all.tidy().unwrap();
     assert_eq!([1000, 1001, 1002, 1003].map(|s| find(s).map(|p| p.2)), [None, Some(color(1)), Some(color(2)), Some(color(3))]);
     assert_eq!(fs::metadata(root.0.join("iPod_Control/Artwork/F1060_1.ithmb")).unwrap().len(), 3 * 320 * 320 * 2);

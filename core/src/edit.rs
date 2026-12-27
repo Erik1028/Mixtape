@@ -102,6 +102,15 @@ pub struct NewTrack<'a> {
     pub cover: Option<Cover>,
 }
 
+/// What a song says of its picture, as it is written there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HasCover {
+    count: [u8; 2],
+    size: [u8; 4],
+    has: u8,
+    image_id: [u8; 4],
+}
+
 /// A song's picture in the iPod's artwork database.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cover {
@@ -243,6 +252,22 @@ impl Database {
                 true
             }
             None => false,
+        }
+    }
+
+    /// A song's lasting number, and what it says of its picture. None if it isn't there or its header is too short for one.
+    pub(crate) fn has_cover(&mut self, id: u32) -> Option<(u64, HasCover)> {
+        let t = self.track_mut(id).filter(|t| header_reaches(t, 0x164))?;
+        let part = |from: usize| [t[from], t[from + 1], t[from + 2], t[from + 3]];
+        Some((get_u64(t, 0x70)?, HasCover { count: [t[0x7C], t[0x7D]], size: part(0x80), has: t[0xA4], image_id: part(0x160) }))
+    }
+
+    pub(crate) fn put_back_cover(&mut self, id: u32, was: HasCover) {
+        if let Some(t) = self.track_mut(id).filter(|t| header_reaches(t, 0x164)) {
+            t[0x7C..0x7E].copy_from_slice(&was.count);
+            t[0x80..0x84].copy_from_slice(&was.size);
+            t[0xA4] = was.has;
+            t[0x160..0x164].copy_from_slice(&was.image_id);
         }
     }
 

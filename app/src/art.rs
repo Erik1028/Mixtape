@@ -407,6 +407,11 @@ pub fn find(song: &Track) -> Option<RgbaImage> {
     kept
 }
 
+/// The one that is here already.
+pub fn kept(song: &Track) -> Option<RgbaImage> {
+    ART.get()?.kept(song)
+}
+
 /// Where on the internet a song's cover is: see [`Art::address_of`].
 pub fn address(song: &Track, asks: bool) -> Option<Option<String>> {
     ART.get().map_or(Some(None), |art| art.address_of(song, asks))

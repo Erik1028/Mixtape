@@ -1,6 +1,7 @@
 //! The iPod's own page: how full it is, what it is, and what can be done for it.
 
 use super::choices::Lower;
+use super::dialog::What;
 use super::pages::Spot;
 use super::*;
 use crate::care::Care;
@@ -27,6 +28,8 @@ struct Row {
 pub(super) enum Does {
     Check,
     Tidy,
+    Covers,
+    Words,
     Notes,
     GoBack,
     Show,
@@ -98,11 +101,15 @@ impl Ui {
         rows.extend([
             row(t("Library Doctor"), t("Looks for songs without a file, songs that are there twice, and files that belong to no song."), (Does::Check, t("Check…")), broken),
             row(t("Tidy tags"), t("Finds spaces too many, and artists or albums that are written in several ways."), (Does::Tidy, t("Look…")), refuses || broken),
+            row(t("Covers"), t("For the songs that are on it already: from their files, or as they were found for their albums."), (Does::Covers, t("Renew…")), refuses || broken || !ipod.shows_covers),
+            row(t("Lyrics"), t("For the songs on it that have none. It shows them while a song plays: press its middle button."), (Does::Words, t("Add…")), refuses || broken || !ipod.shows_words),
             row(t("Notes"), t("Short texts that the iPod shows under Extras, Notes."), (Does::Notes, t("Notes…")), false),
             row(t("Its song list"), &kept, (Does::GoBack, t("Go back…")), !facts.writable || facts.kept == [None, None]),
             row(t("Files"), t("What is on the iPod, in Windows' Explorer."), (Does::Show, t("Show")), false),
             row(t("Report"), t("A text file that says what this iPod is and why it can be written to or not. It names the serial number."), (Does::Report, t("Save…")), false),
         ]);
+        // Not what it could never show.
+        rows.retain(|r| !matches!(r.does, Some((Does::Covers, _)) if !ipod.shows_covers) && !matches!(r.does, Some((Does::Words, _)) if !ipod.shows_words));
         Device { room: room.into(), free, all, facts: lines, rows }
     }
 
@@ -141,11 +148,28 @@ impl Ui {
         match does {
             Does::Check => self.look_at(Care::Check, acts),
             Does::Tidy => self.look_at(Care::Tidy, acts),
+            Does::Covers => self.ask_renew(root, Kind::Covers),
+            Does::Words => self.ask_renew(root, Kind::Words),
             Does::Notes => self.look_at(Care::Notes, acts),
             Does::GoBack => self.ask_back(),
             Does::Show => acts.push(Act::Explore(root)),
             Does::Report => acts.push(Act::Report(root)),
         }
+    }
+
+    /// It takes a while, and all songs get something.
+    pub fn ask_renew(&mut self, root: PathBuf, kind: Kind) {
+        if let Some(why) = self.is_written(&root) {
+            return self.say(why);
+        }
+        let (title, note, yes) = match kind {
+            Kind::Covers => (t("Renew all covers?"), t("Every song on the iPod gets the cover from its file, or the one that was found for its album. Songs without one keep what they have.").to_string(), t("Renew")),
+            _ => {
+                let from = if self.online { t("Those that aren't on this computer are looked for at lrclib.net, one after the other, so it can take a while.") } else { t("Only those that are on this computer: looking for lyrics on the internet is switched off.") };
+                (t("Add lyrics to the songs?"), format!("{} {from}", t("Every song on the iPod that has no lyrics gets them, into its file there. You can stop at any time.")), t("Add"))
+            }
+        };
+        self.dialog = Some(Dialog { note, ..Dialog::new(Some(root), What::Renew(kind), title, yes) });
     }
 
     // ---- the look ----

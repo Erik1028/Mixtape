@@ -5,7 +5,7 @@ use crate::days;
 use crate::ipod;
 use crate::words::t;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage, imageops};
+use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage, RgbaImage, imageops};
 use mixtape_core::artwork::Picture;
 use mixtape_core::pictures::{Size, fitted};
 use mixtape_player::guard::guarded;
@@ -64,7 +64,10 @@ fn plain(image: DynamicImage) -> RgbImage {
     if !image.color().has_alpha() {
         return image.to_rgb8();
     }
-    let image = image.to_rgba8();
+    on_black(&image.to_rgba8())
+}
+
+pub fn on_black(image: &RgbaImage) -> RgbImage {
     let mut on_black = RgbImage::new(image.width(), image.height());
     for (to, from) in on_black.pixels_mut().zip(image.pixels()) {
         let [r, g, b, a] = from.0.map(|v| v as u32);

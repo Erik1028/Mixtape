@@ -1,6 +1,9 @@
 //! Writing to an iPod: songs, and changes to what its database says. First the files, then the database that lists
 //! them. Until the database is written, all that was copied can be taken back, and is, if anything goes wrong.
 
+use crate::artwork::Picture;
+use crate::covers::Covers;
+use crate::pictures::Size;
 use crate::words;
 use crate::device::{Device, Generation, Generation::*, System};
 use crate::edit::{Database, NewTrack, TrackEdit};
@@ -79,17 +82,20 @@ pub struct Writer {
     copied: Vec<PathBuf>,
     /// The files of songs that were taken out: they go once the list is written.
     leaving: Vec<PathBuf>,
+    covers: Covers,
 }
 
 /// A song's file on the iPod: where the list says it is, and its size; 0 if it may not be whole.
 pub type Placed = (String, u32);
 
 /// What came of [`Writer::save`].
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Saved {
     pub added: usize,
     /// So many files of songs that were taken out couldn't be deleted.
     pub left: usize,
+    /// Why the songs have no covers, although this iPod shows some.
+    pub no_covers: Option<String>,
 }
 
 impl Writer {
@@ -135,7 +141,7 @@ impl Writer {
             folders = (0..20).map(|i| (format!("F{i:02}"), 0)).collect();
         }
         let made_there = on_the_go.iter().map(|(_, songs)| songs.clone()).collect();
-        Ok(Writer { masters: database.master_count(), device, database, was, warnings: library.warnings.len(), counted, is_counted, on_the_go, made_there, folders, copied: vec![], leaving: vec![] })
+        Ok(Writer { masters: database.master_count(), device, database, was, warnings: library.warnings.len(), counted, is_counted, on_the_go, made_there, folders, copied: vec![], leaving: vec![], covers: Covers::default() })
     }
 
     /// The iPod was pulled out once, and these files may have been left that nothing names: delete them. Those that
@@ -180,6 +186,7 @@ impl Writer {
             return Err(Error::Refused(words::t("The iPod's song list doesn't tell these songs from others, so nothing was deleted").into()));
         }
         self.database.remove_tracks(ids);
+        self.covers.is_untidy = true;
         // Two songs may have the same file.
         let mut named: HashSet<String> = stay.iter().filter_map(|t| t.location.as_deref().map(plain)).collect();
         let mut files = vec![];
@@ -285,6 +292,21 @@ impl Writer {
         Ok(id)
     }
 
+    /// In which sizes this iPod wants covers. None if it shows none, or if nothing can be done with those that are there.
+    pub fn cover_sizes(&mut self) -> Vec<Size> {
+        self.covers.sizes(&self.device)
+    }
+
+    /// Why there are none, if there should be some.
+    pub fn no_covers(&self) -> Option<String> {
+        self.covers.trouble.clone()
+    }
+
+    /// A song's cover, instead of the one it had, in each of [`Writer::cover_sizes`]. True if it has it once this is saved.
+    pub fn set_cover(&mut self, id: u32, ready: &[Picture]) -> Result<bool> {
+        self.covers.give(&self.device, &mut self.database, id, ready)
+    }
+
     fn copy(&mut self, from: &Path, go_on: &dyn Fn() -> bool, begins: &mut dyn FnMut(Placed)) -> Result<(String, PathBuf, u32)> {
         let mut source = File::open(from)?;
         let size = source.metadata()?.len();
@@ -334,13 +356,16 @@ impl Writer {
     /// has noted can wait.
     pub fn save(mut self) -> Result<Saved> {
         let added = self.copied.len();
+        self.covers.save(&mut self.database);
         if self.database.to_bytes()? == self.counted {
-            return Ok(Saved::default());
+            return Ok(Saved { no_covers: self.covers.trouble.take(), ..Saved::default() });
         }
         keep_on_the_go(&mut self.database, self.made_there.iter().map(|songs| &songs[..]))?;
         if let Err(why) = self.write() {
             if matches!(why, Error::NotRestored(_)) {
                 self.copied.clear(); // nobody knows which list is there now: it may name them
+            } else {
+                self.covers.undo();
             }
             return Err(why);
         }
@@ -357,7 +382,10 @@ impl Writer {
         if self.is_counted { forget(&counts) } else { aside(&counts) }
         self.on_the_go.iter().for_each(|(file, _)| aside(file));
         let left = self.leaving.iter().filter(|f| !delete(f)).count();
-        Ok(Saved { added, left })
+        if self.covers.is_untidy && let Ok(now) = self.library_now() {
+            self.covers.tidy(&self.device, &now.tracks);
+        }
+        Ok(Saved { added, left, no_covers: self.covers.trouble.take() })
     }
 }
 

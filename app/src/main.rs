@@ -30,6 +30,7 @@ mod pixels;
 mod plays;
 mod queue;
 mod reel;
+mod renew;
 mod settings;
 mod smart;
 mod system;

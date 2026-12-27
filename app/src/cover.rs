@@ -19,6 +19,14 @@ pub fn find(song: &Track, others: &[Arc<Track>]) -> Option<RgbaImage> {
     own(song).or_else(|| others.iter().find_map(|t| own(t))).or_else(|| crate::art::find(song))
 }
 
+/// From its file, or beside it, or what was found before; nothing new is looked for. The small one that an iPod has
+/// already doesn't count.
+pub fn known(song: &Track) -> Option<RgbaImage> {
+    let good = |find: &dyn Fn() -> Option<RgbaImage>| guarded(find).flatten();
+    let beside = || if song.more.is_none() { beside(&song.path) } else { None };
+    good(&|| inside(&song.path)).or_else(|| good(&beside)).or_else(|| crate::art::kept(song))
+}
+
 /// What is wished for, ready to be painted.
 pub fn made(wish: &Wish) -> Option<Pixmap> {
     match &wish.of {
@@ -34,7 +42,7 @@ fn own(song: &Track) -> Option<RgbaImage> {
 }
 
 /// iTunes leaves the pictures out of the files and gives the iPod small ones of its own.
-fn on_ipod(song: &Track) -> Option<RgbaImage> {
+pub fn on_ipod(song: &Track) -> Option<RgbaImage> {
     let control = song.path.ancestors().find(|a| a.ends_with("iPod_Control"))?;
     let picture = mixtape_core::artwork::find(control.parent()?, song.art.0, song.art.1)?;
     let pixels = picture.rgb.as_chunks::<3>().0.iter().flat_map(|[r, g, b]| [*r, *g, *b, 255]).collect();

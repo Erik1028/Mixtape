@@ -1,6 +1,7 @@
 //! What is asked in the middle of the window: a playlist's name, whether to delete one, and what an iPod says of its
 //! songs. (What is to be copied is asked elsewhere: that is about the list behind it.)
 
+use super::stage;
 use super::choices::{ChoiceSpots, Choices};
 use super::field::{Field, Go};
 use super::pad::{self, Pad};
@@ -23,6 +24,8 @@ pub(super) enum What {
     /// Photos or videos that were let go here, for the iPod there.
     AddMore(PathBuf, Kind, Vec<PathBuf>),
     AddFolders(Vec<PathBuf>),
+    /// Covers or lyrics for all songs of the iPod there.
+    Renew(Kind),
     /// The number of the application on Discord.
     Discord,
     /// A new one or one that is known: `rules` says which.
@@ -116,6 +119,11 @@ impl Dialog {
         Dialog { place, whose: None, what, title: title.into(), note: String::new(), warns: false, lines: vec![], rules: None, choices: None, pad: None, stars: None, focus: 0, button: button.into(), only_there: vec![], careful: false }
     }
 
+    /// Only what takes long is explained in more than one line. About as many letters go into one.
+    fn note_lines(&self) -> usize {
+        if matches!(self.what, What::Renew(_)) { self.note.chars().count().div_ceil(60) } else { 1 }
+    }
+
     fn for_songs(root: PathBuf, songs: Vec<Arc<Track>>) -> Dialog {
         let same = |of: &dyn Fn(&Track, &More) -> String| {
             let mut all = songs.iter().map(|t| of(t, t.more.as_deref().unwrap_or(&More::default())));
@@ -147,7 +155,7 @@ impl Dialog {
     fn is_ready(&self) -> bool {
         match &self.what {
             What::NewList(_) | What::Rename(_) => !self.lines[0].field.text().trim().is_empty(),
-            What::Delete(_) | What::DeleteSongs(_) | What::DeletePhotos(_) | What::AddMore(..) | What::AddFolders(_) | What::Notes(_) | What::NoteOut(..) => true,
+            What::Delete(_) | What::DeleteSongs(_) | What::DeletePhotos(_) | What::AddMore(..) | What::AddFolders(_) | What::Renew(_) | What::Notes(_) | What::NoteOut(..) => true,
             // Its address has it in it, too; and it can be taken out.
             What::Discord => Some(self.lines[0].field.text().trim()).is_some_and(|t| t.is_empty() || t.contains(|c: char| c.is_ascii_digit())),
             What::Looking(..) => false,
@@ -171,7 +179,7 @@ impl Dialog {
             What::Delete(which) => Some(Change::Delete(which)),
             What::DeleteSongs(songs) => Some(Change::DeleteSongs(songs)),
             What::DeletePhotos(photos) => Some(Change::DeletePhotos(photos)),
-            What::AddMore(..) | What::AddFolders(_) | What::Discord | What::Looking(..) | What::Cure(_) | What::Tidy(..) | What::Back(_) | What::Notes(_) | What::Note(..) | What::NoteOut(..) => None,
+            What::AddMore(..) | What::AddFolders(_) | What::Renew(_) | What::Discord | What::Looking(..) | What::Cure(_) | What::Tidy(..) | What::Back(_) | What::Notes(_) | What::Note(..) | What::NoteOut(..) => None,
             What::Smart => self.rules.and_then(|r| r.change(&self.lines)),
             What::Edit(songs) => {
                 let of = |name: &str| self.lines.iter().find(|l| l.name == name).and_then(Line::changed);
@@ -379,12 +387,12 @@ impl Ui {
         let s = |v: f32| (v * self.scale).round();
         let songs = matches!(d.what, What::Edit(_));
         let (side, high, beside) = (s(20.0), s(30.0), if songs { s(100.0) } else if d.pad.is_some() { s(56.0) } else { 0.0 });
-        let top = s(if d.note.is_empty() { 54.0 } else { 78.0 });
+        let top = s(if d.note.is_empty() { 54.0 } else { 58.0 + 20.0 * d.note_lines() as f32 });
         let rows = d.lines.iter().filter(|l| !l.short).count() + d.lines.iter().any(|l| l.short) as usize + d.stars.is_some() as usize;
         let is_looking = matches!(d.what, What::Looking(..));
         // As high as a note that the iPod shows, if the window is high enough.
         let text = if d.pad.is_some() { s((self.size.1 / self.scale - 24.0 - 78.0 - 35.0 - 78.0).clamp(80.0, 300.0)) } else { 0.0 };
-        let (w, h) = (s(if d.pad.is_some() { 560.0 } else if songs { 480.0 } else { 430.0 }), top + s(35.0) * rows as f32 + s(62.0) + if text > 0.0 { text + s(12.0) } else if is_looking { s(16.0) } else { 0.0 });
+        let (w, h) = (s(if d.pad.is_some() { 560.0 } else if songs || d.note_lines() > 1 { 480.0 } else { 430.0 }), top + s(35.0) * rows as f32 + s(62.0) + if text > 0.0 { text + s(12.0) } else if is_looking { s(16.0) } else { 0.0 });
         let all = Rect::new(((self.size.0 - w) / 2.0).round(), ((self.size.1 - h) / 2.0).round(), w, h);
         let (left, right) = (all.x + side, all.right() - side);
         let mut y = all.y + top;
@@ -638,6 +646,7 @@ impl Ui {
         match d.what {
             What::AddFolders(folders) => return acts.push(Act::AddFolders(folders)),
             What::AddMore(root, kind, paths) => return acts.push(Act::AddMore(root, kind, paths)),
+            What::Renew(kind) => return acts.extend(d.place.map(|root| Act::Renew(root, kind))),
             What::Discord => {
                 // Whatever is copied with it.
                 self.discord.id = d.lines[0].field.text().chars().filter(char::is_ascii_digit).collect();
@@ -686,7 +695,22 @@ impl Ui {
         if !self.titled(c, at.all, title, d.buttons().0.map(|_| Hit::Cancel)) {
             c.text(self.font(17.0, Weight::Semibold), title, line(15.0), self.look.text, Align::Left);
         }
-        c.text(self.font(14.0, Weight::Regular), note, line(42.0), if d.warns { self.look.warn } else { self.look.subtle }, Align::Left);
+        let (font, color) = (self.font(14.0, Weight::Regular), if d.warns { self.look.warn } else { self.look.subtle });
+        match d.note_lines() {
+            0 | 1 => {
+                c.text(font, note, line(42.0), color, Align::Left);
+            }
+            n => {
+                let mut lines = stage::wrap(c, font, note, at.all.w - 40.0 * s);
+                if lines.len() > n {
+                    let rest = lines.split_off(n - 1).join(" ");
+                    lines.push(rest);
+                }
+                for (i, text) in lines.iter().enumerate() {
+                    c.text(font, text, line(42.0 + 20.0 * i as f32), color, Align::Left);
+                }
+            }
+        }
         let ready = d.is_ready();
         self.paint_rules(c, d, at);
         if let (Some(all), Some(at)) = (&d.choices, &at.choices) {

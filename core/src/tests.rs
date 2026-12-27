@@ -355,7 +355,7 @@ fn songs_are_put_onto_an_ipod() {
     assert!(matches!(writer.add(&one, &song, &twice, &mut |p| begun.push(p)), Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted));
     assert!(begun.len() == 1 && begun[0].0.starts_with(":iPod_Control:Music:F0") && begun[0].1 == 0);
     assert_eq!((files().len(), there), (old.len() + 2, old.len() + 2));
-    assert_eq!(writer.save().unwrap(), Saved { added: 2, left: 0 });
+    assert_eq!(writer.save().unwrap(), Saved { added: 2, ..Saved::default() });
 
     let bytes = fs::read(&list).unwrap();
     assert_eq!(sign::matches(&bytes, guid), Some(true));
@@ -511,7 +511,7 @@ fn songs_are_deleted_from_an_ipod() {
     let held = std::os::windows::fs::OpenOptionsExt::share_mode(fs::File::options().read(true), 1).open(music.join("F00/1.mp3")).unwrap();
     let mut writer = open();
     writer.remove(&of(&[101])).unwrap();
-    assert_eq!(writer.save().unwrap(), Saved { added: 0, left: 1 });
+    assert_eq!(writer.save().unwrap(), Saved { left: 1, ..Saved::default() });
     assert_eq!(open().clean(vec![placed(1)]), [placed(1)]);
     drop(held);
     assert_eq!((open().clean(vec![placed(1)]), files().len()), (vec![], 1));

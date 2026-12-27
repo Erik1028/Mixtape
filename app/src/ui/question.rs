@@ -60,7 +60,7 @@ impl Offer {
         let lists = wanted(ipod, ui, &known, &songs, lists);
         let bytes = songs.iter().map(|t| copy::size(t)).sum();
         let fits = songs.is_empty() || ipod.space.is_none_or(|(free, _)| free >= bytes + copy::SPARE);
-        Offer { order: Order { songs, lists, smarts: vec![] }, there, cannot: cannot.len(), alike: 0, bytes, fits }
+        Offer { order: Order { songs, lists, smarts: vec![], words: None }, there, cannot: cannot.len(), alike: 0, bytes, fits }
     }
 
     /// The other way: songs of an iPod, into this folder. `lists` are the iPod's.
@@ -90,7 +90,7 @@ impl Offer {
         let lists = lists.iter().filter_map(|l| wanted_here(the_same_here(ipod, ui, &known, l), l, &there, &missing)).collect();
         let bytes = missing.iter().map(|t| t.size()).sum();
         let fits = missing.is_empty() || ipod::space(folder).is_none_or(|(free, _)| free >= bytes + fetch::SPARE);
-        Offer { order: Order { songs: missing, lists, smarts: vec![] }, there: n, cannot, alike, bytes, fits }
+        Offer { order: Order { songs: missing, lists, smarts: vec![], words: None }, there: n, cannot, alike, bytes, fits }
     }
 
     /// There is something to do.
