@@ -258,8 +258,9 @@ fn the_music_folders() {
     // Two of the same name.
     ui.folders = vec!["D:/Music".into(), "E:/music".into(), "E:/Régi".into()];
     click(&mut ui);
-    assert_eq!(texts(&ui)[1..], ["Leave out “Music” in D:/", "Leave out “music” in E:/", "Leave out “Régi”"]);
-    for (all, now) in [(["C:/Users/E/Documents/Music", "C:/Users/E/Downloads/Music"], ["…\\Documents", "…\\Downloads"]), (["C:/a/x/Music", "D:/b/x/Music"], ["C:/a/x", "D:/b/x"])] {
+    let end = if cfg!(windows) { "/" } else { "" };
+    assert_eq!(texts(&ui)[1..], [&format!("Leave out “Music” in D:{end}"), &format!("Leave out “music” in E:{end}"), "Leave out “Régi”"]);
+    for (all, now) in [(["C:/Users/E/Documents/Music", "C:/Users/E/Downloads/Music"], if cfg!(windows) { ["…\\Documents", "…\\Downloads"] } else { ["…/Documents", "…/Downloads"] }), (["C:/a/x/Music", "D:/b/x/Music"], ["C:/a/x", "D:/b/x"])] {
         ui.folders = all.map(PathBuf::from).to_vec();
         ui.close_menu();
         click(&mut ui);

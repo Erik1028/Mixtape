@@ -721,6 +721,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("640 × 480 for the iPod, not 320 × 240. They take up twice the room.", "640 × 480 az iPodra, nem 320 × 240. Kétszer annyi helyet foglalnak."),
     ("Converter (ffmpeg)", "Átalakító (ffmpeg)"),
     ("Mixtape for iPhone may copy songs from here", "Az iPhone-os Mixtape dalokat másolhat innen"),
+    ("Over the same Wi-Fi. Only a phone that you pair can connect, and it can only read. If this computer has a firewall, port 8780 has to be open.", "Ugyanazon a Wi-Fin. Csak párosított telefon csatlakozhat, és csak olvasni tud. Ha a gépen tűzfal van, a 8780-as portot meg kell nyitni."),
     ("Over the same Wi-Fi. Only a phone that you pair can connect, and it can only read. If Windows asks about its firewall, “Private networks” is enough.", "Ugyanazon a Wi-Fin. Csak párosított telefon csatlakozhat, és az is csak olvashat. Ha a Windows a tűzfalról kérdez, elég a „Magánhálózatok”."),
     ("No network", "Nincs hálózat"),
     ("This computer has to be on the same network as the phone, by Wi-Fi or by cable. Then open this page again.", "A gépnek ugyanazon a hálózaton kell lennie, mint a telefonnak, Wi-Fivel vagy kábellel. Utána nyisd meg újra ezt az oldalt."),

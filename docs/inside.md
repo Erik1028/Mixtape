@@ -129,8 +129,14 @@ whose list is damaged or gone.
 put songs after the present one, before the rest of the list; "Up next" on the strip shows them, and there they can be moved.
 
 Known gaps of the player: AAC (.m4a) begins with 23 ms of silence, so two of them
-don't join without a gap; a jump in an Ogg Vorbis file lands 23 ms off. Text is drawn by Windows (`app/src/text.rs`);
-Linux needs its own version of that file and of `once.rs`.
+don't join without a gap; a jump in an Ogg Vorbis file lands 23 ms off.
+
+What each system does in its own way is in files of its own: letters (`app/src/text/gdi.rs` for Windows, `fonts.rs` with
+cosmic-text and the fonts that come along for Linux), drives (`app/src/ipod/drives.rs`, `mounts.rs` with `/proc/self/mounts` and
+udisks), the media buttons (`app/src/media/windows.rs`, `desktop.rs` with MPRIS). On Linux ffmpeg does what Windows' own decoders
+do otherwise: WMA and the picture of videos. Mixtape runs as an X11 program there, under Wayland too, because Wayland lets no
+window stay above others or say where it is. The AppImage is made by `packaging/linux/make.sh`; `try.sh` beside it starts it on a
+screen that nobody sees, plays made-up music and looks whether it is heard.
 
 Mixtape for iPhone asks a small server for songs (`app/src/phone.rs`, port 8780; it is off until it is turned on in the settings,
 and a phone needs the key from the QR code there). OrbitOverlay's watch asks through a pipe of this computer that only programs of

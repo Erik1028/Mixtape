@@ -126,17 +126,25 @@ fn ends(line: &Line, text: &str) -> Vec<f32> {
 
 pub struct Text {
     masks: HashMap<(Font, i32, String), Mask>,
+    /// How wide each is, and the frame it was last asked in: the same ones are asked for in every frame.
+    wides: HashMap<Font, HashMap<String, (i32, u32)>>,
     frame: u32,
 }
 
 impl Text {
     pub fn new() -> Text {
-        Text { masks: HashMap::new(), frame: 0 }
+        Text { masks: HashMap::new(), wides: HashMap::new(), frame: 0 }
     }
 
     pub fn width(&mut self, font: Font, text: &str) -> i32 {
-        let mut fonts = FONTS.lock().unwrap_or_else(PoisonError::into_inner);
-        fonts.lay(font, &clean(text)).wide.ceil() as i32
+        let known = self.wides.entry(font).or_default();
+        if let Some((wide, used)) = known.get_mut(text) {
+            *used = self.frame;
+            return *wide;
+        }
+        let wide = FONTS.lock().unwrap_or_else(PoisonError::into_inner).lay(font, &clean(text)).wide.ceil() as i32;
+        known.insert(text.into(), (wide, self.frame));
+        wide
     }
 
     /// How far from the left each place between letters is, the one before the first and the one after the last too.
@@ -164,6 +172,10 @@ impl Text {
         if self.masks.len() > KEPT {
             let frame = self.frame;
             self.masks.retain(|_, m| m.used == frame);
+        }
+        if self.wides.values().map(HashMap::len).sum::<usize>() > 4 * KEPT {
+            let frame = self.frame;
+            self.wides.values_mut().for_each(|w| w.retain(|_, (_, used)| *used == frame));
         }
         self.frame += 1;
     }

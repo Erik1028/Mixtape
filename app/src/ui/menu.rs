@@ -250,7 +250,7 @@ impl Ui {
         menu.add(Pick::AddFolder, t("Add a folder…"), true);
         // Of those of the same name also the folder that they are in, as short as it says which.
         let above = |f: &Path| f.parent().map_or(String::new(), |p| p.display().to_string());
-        let short = |f: &Path| f.parent().and_then(|p| Some((p.parent()?, p.file_name()?))).map_or(above(f), |(more, last)| if more.parent().is_some() { format!("…\\{}", last.to_string_lossy()) } else { above(f) });
+        let short = |f: &Path| f.parent().and_then(|p| Some((p.parent()?, p.file_name()?))).map_or(above(f), |(more, last)| if more.parent().is_some() { format!("…{}{}", std::path::MAIN_SEPARATOR, last.to_string_lossy()) } else { above(f) });
         menu.group(|m| {
             for (i, folder) in self.folders.iter().enumerate() {
                 let name = Ui::folder_name(folder);

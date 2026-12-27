@@ -139,7 +139,12 @@ impl Ui {
                 all
             }
             PHONE => {
-                let mut all = vec![pref(t("Mixtape for iPhone may copy songs from here"), t("Over the same Wi-Fi. Only a phone that you pair can connect, and it can only read. If Windows asks about its firewall, “Private networks” is enough."), Does::Switch(Hit::OnPhone))];
+                let who = if cfg!(windows) {
+                    t("Over the same Wi-Fi. Only a phone that you pair can connect, and it can only read. If Windows asks about its firewall, “Private networks” is enough.")
+                } else {
+                    t("Over the same Wi-Fi. Only a phone that you pair can connect, and it can only read. If this computer has a firewall, port 8780 has to be open.")
+                };
+                let mut all = vec![pref(t("Mixtape for iPhone may copy songs from here"), who, Does::Switch(Hit::OnPhone))];
                 if self.phone.on {
                     if self.phone_at.is_none() {
                         all.push(Pref { warns: true, ..pref(t("No network"), t("This computer has to be on the same network as the phone, by Wi-Fi or by cable. Then open this page again."), Does::Nothing) });

@@ -36,7 +36,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends libasound2-dev pkg-config libxkbcommon-x11-0 $FONTS
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
@@ -47,6 +47,17 @@ jobs:
 
       - name: Build
         run: cargo build --release --locked -p mixtape-app
+
+      - uses: actions/cache/save@v4
+        if: always()
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release/deps
+            target/release/build
+            target/release/.fingerprint
+          key: release-${{ hashFiles('Cargo.lock') }}
 
       - name: Pack
         run: |
@@ -87,7 +98,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends libasound2-dev pkg-config ffmpeg $FONTS
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
@@ -98,3 +109,14 @@ jobs:
 
       - name: Tests
         run: cargo test --profile quick --locked --workspace --no-fail-fast
+
+      - uses: actions/cache/save@v4
+        if: always()
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry
+            target/quick/deps
+            target/quick/build
+            target/quick/.fingerprint
+          key: tests-${{ hashFiles('Cargo.lock') }}

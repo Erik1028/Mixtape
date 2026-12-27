@@ -43,7 +43,7 @@ fn into_the_library() {
     assert_eq!(ui.dialog.as_ref().unwrap().title, "Add 2 folders?");
     ui.key(Key::Escape, &mut acts);
     assert!(ui.dialog.is_none() && acts.len() == 1);
-    drop(&mut ui, &[Path::new("z:/ZENE/x/y.mp3")]);
+    drop(&mut ui, &[Path::new(if cfg!(windows) { "z:/ZENE/x/y.mp3" } else { "Z:/Zene/x/y.mp3" })]);
     assert_eq!(said(&ui), "The library has it already");
     drop(&mut ui, &[Path::new("C:/other/a.jpg")]);
     assert!(said(&ui).contains("no music") && ui.dialog.is_none());
@@ -89,7 +89,7 @@ fn onto_an_ipod() {
     assert!(ui.question.is_none() && said(&ui).contains("any more"));
     // From an iPod; and to one that can only be read.
     ui.show_ipod(0);
-    assert!(drop(&mut ui, &[Path::new("x:/iPod_Control/Music/F00/1.mp3")]).is_empty() && said(&ui).contains("already"));
+    assert!(drop(&mut ui, &[Path::new(if cfg!(windows) { "x:/iPod_Control/Music/F00/1.mp3" } else { "X:/iPod_Control/Music/F00/1.mp3" })]).is_empty() && said(&ui).contains("already"));
     ui.show_ipod(1);
     assert!(drop(&mut ui, &[song]).is_empty() && said(&ui) == "This one is only read");
 }
