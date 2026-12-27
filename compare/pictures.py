@@ -7,7 +7,8 @@ here = os.path.dirname(os.path.abspath(__file__))
 rust = [p for d in ("release", "quick") if os.path.exists(p := os.path.join(here, "..", "target", d, "mixtape-cli.exe"))]
 rust = max(rust, key=os.path.getmtime)
 cs = os.path.join(here, "bin", "pictures", "Mixtape.App.exe")
-MODELS = {"photo": "9829", "video": "A147", "classic": "B029", "nano1": "A350", "nano3": "A980", "nano4": "B261", "nano5": "B598"}
+# Two numbers where the C# app knows the right ones wrongly: ours, and what it takes for the same iPod.
+MODELS = {"photo": "9829", "video": "A147", "classic": "B029", "nano1": "A350", "nano3": "A980", "nano4": "B598 B261", "nano5": "C027 B598"}
 SIZES = [f"{w}x{h}" for w, h in [(640, 480), (480, 640), (1000, 1000), (3000, 200), (333, 777), (321, 240), (1601, 1067), (400, 401)]]
 
 
@@ -62,9 +63,9 @@ def compare(job):
     wrong = []
     with tempfile.TemporaryDirectory(prefix="mixtape-pictures-") as t:
         roots = [os.path.join(t, n) for n in ("rust", "cs")]
-        for r in roots:
+        for r, code in zip(roots, (MODELS[model].split() * 2)[:2]):
             os.makedirs(os.path.join(r, "iPod_Control", "Device"))
-            open(os.path.join(r, "iPod_Control", "Device", "SysInfo"), "w").write(f"ModelNumStr: M{MODELS[model]}\n")
+            open(os.path.join(r, "iPod_Control", "Device", "SysInfo"), "w").write(f"ModelNumStr: M{code}\n")
 
         gone = False
 

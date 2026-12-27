@@ -9,7 +9,8 @@ cs = os.path.join(here, "bin", "Release", "net8.0", "Mixtape.App.exe")
 db, count = open(sys.argv[1], "rb").read(), int(sys.argv[2]) if len(sys.argv) > 2 else 600
 top = tempfile.mkdtemp(prefix="mixtape-ipods-")
 dice = random.Random(1)
-CODES = "9160 9434 9800 9807 8541 9282 9830 A002 A147 A448 A450 A350 A005 A477 A489 A980 B261 B598 B654 B029 B147 B145 B562 C293 C297 Z999 1234".split()
+# Only those that the C# app knows rightly: it takes 8541, 9282, B147, B261, B598 and B654 for others, and lacks many.
+CODES = "9160 9434 9800 9807 9830 A002 A147 A448 A450 A350 A005 A477 A489 A980 B029 B145 B562 C293 C297 Z999 1234".split()
 KINDS = [1087, 1056, 1073, 1083, 1084, 1036, 1028, 1067, 1060, 1061, 1009, 1013, 1016, 1017, 1032, 1023, 1031, 1027, 1029, 1055, 1]
 GUIDS = ["000A270013579BDF", "0x000a270012345678", "000A2700", "not a guid at all", "", " 0X000A270000FF0011 "]
 GOOD = "000A270013579BDF"

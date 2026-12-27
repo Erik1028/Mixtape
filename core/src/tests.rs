@@ -271,6 +271,11 @@ fn which_ipod_it_is() {
     assert_eq!((d.generation, d.model, d.scheme, d.signature_matches), (Generation::Classic2, Some("iPod classic (120 GB)"), Scheme::Hash58, Some(true)));
     assert_eq!((d.guid.as_deref(), d.serial.as_deref()), (Some(guid), Some("X1")));
     assert!(Device::find(&folder.0, 0).is_none() && d.database().is_file());
+    // By its number alone.
+    for (number, generation) in [("MA446LL/A", Generation::Video), ("M9282", Generation::Fourth), ("xB261", Generation::Nano3), ("MB598", Generation::Nano4), ("MB147", Generation::Classic1), ("MC027", Generation::Nano5), ("M8541", Generation::Unknown)] {
+        let root = ipod(&folder, &format!("ModelNumStr: {number}\n"), &database());
+        assert_eq!(Device::find(&root, 0).unwrap().generation, generation, "{number}");
+    }
 
     // Without a word about itself: by its pictures, and the nano 3 from the classic by its size.
     let root = ipod(&folder, "", &database());
@@ -426,7 +431,7 @@ fn songs_are_put_onto_an_ipod() {
     fs::write(root.join(".rockbox/rockbox.ipod"), b"EncoreOS").unwrap();
     assert!(refused());
     fs::remove_file(root.join(".rockbox/rockbox.ipod")).unwrap();
-    for (info, db) in [(info.replace("1357", "1358"), db.clone()), (info.replace("B562", "B598"), db.clone()), ("ModelNumStr: xMB562LL/A".into(), database()), (String::new(), database()), ("ModelNumStr: M9807".into(), vec![]), ("ModelNumStr: M9807".into(), db[..db.len() - 40].to_vec())] {
+    for (info, db) in [(info.replace("1357", "1358"), db.clone()), (info.replace("B562", "C027"), db.clone()), ("ModelNumStr: xMB562LL/A".into(), database()), (String::new(), database()), ("ModelNumStr: M9807".into(), vec![]), ("ModelNumStr: M9807".into(), db[..db.len() - 40].to_vec())] {
         fs::write(root.join("iPod_Control/Device/SysInfo"), &info).unwrap();
         fs::write(&list, &db).unwrap();
         assert!(open().is_err(), "{info}");

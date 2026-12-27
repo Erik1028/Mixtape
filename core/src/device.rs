@@ -46,31 +46,34 @@ impl Generation {
     }
 }
 
-/// By the four signs in the middle of the model number: "MA146LL/A", "xM9807".
-const MODELS: [(&str, Generation, &str); 11] = [
-    ("9160 9436 9435 9434 9437", Mini1, "iPod mini (1st gen)"),
-    ("9800 9801 9802 9803 9804 9806 9807", Mini2, "iPod mini (2nd gen)"),
-    ("8541", Fourth, "iPod (4th gen)"),
-    ("9282 9585 9829 9830", Photo, "iPod photo"),
-    ("A002 A003 A146 A147", Video, "iPod (5th gen, video)"),
-    ("A448 A450", Video, "iPod (5.5 gen, video)"),
-    ("A350 A352 A004 A005", Nano1, "iPod nano (1st gen)"),
-    ("A477 A487 A489", Nano2, "iPod nano (2nd gen)"),
-    ("B029", Classic1, "iPod classic (80 GB)"),
-    ("B147 B145", Classic1, "iPod classic (160 GB)"),
-    ("B562", Classic2, "iPod classic (120 GB)"),
-];
-const LATER_MODELS: [(&str, Generation, &str); 5] = [
+/// By the four signs in the middle of the model number: "MA146LL/A", "xM9807". The numbers are those of libgpod's list.
+/// Those of the first three iPods aren't here: nothing was tried on one.
+const MODELS: [(&str, Generation, &str); 20] = [
+    ("9160 9434 9435 9436 9437", Mini1, "iPod mini (1st gen)"),
+    ("9800 9801 9802 9803 9804 9805 9806 9807", Mini2, "iPod mini (2nd gen)"),
+    ("9268 9282 9787 E436", Fourth, "iPod (4th gen)"),
+    ("9585 9586 9829 9830 A079 A127 S492", Photo, "iPod photo"),
+    ("A002 A003 A146 A147 A452", Video, "iPod (5th gen, video)"),
+    ("A444 A446 A448 A450 A664", Video, "iPod (5.5 gen, video)"),
+    ("A004 A005 A099 A107 A350 A352", Nano1, "iPod nano (1st gen)"),
+    ("A426 A428 A477 A487 A489 A497 A725 A726", Nano2, "iPod nano (2nd gen)"),
+    ("A978 A980 B249 B253 B257 B261", Nano3, "iPod nano (3rd gen)"),
+    ("B480 B598 B651 B654 B657 B660 B663 B666 B732 B735 B739 B742 B745 B748 B751 B754", Nano4, "iPod nano (4th gen)"),
+    ("B903 B905 B907 B909 B911 B913 B915 B917 B918", Nano4, "iPod nano (4th gen)"),
+    ("C027 C031 C034 C037 C040 C043 C046 C049 C050", Nano5, "iPod nano (5th gen)"),
+    ("C060 C062 C064 C066 C068 C070 C072 C074 C075", Nano5, "iPod nano (5th gen)"),
+    ("C525 C526 C688 C689 C690 C691 C692 C693 C694 C695 C696 C697 C698 C699", Nano6, "iPod nano (6th gen)"),
+    ("B029 B147", Classic1, "iPod classic (80 GB)"),
+    ("B145 B150", Classic1, "iPod classic (160 GB)"),
+    ("B562 B565", Classic2, "iPod classic (120 GB)"),
     ("C293 C297", Classic3, "iPod classic (160 GB, late)"),
-    ("A980", Nano3, "iPod nano (3rd gen)"),
-    ("B261", Nano4, "iPod nano (4th gen)"),
-    ("B598", Nano5, "iPod nano (5th gen)"),
-    ("B654", Nano6, "iPod nano (6th gen)"),
+    ("9724 9725 A546 A947 A949 A951 A953 B225 B227 B228 B229 B231 B233 B518 B520 B522 B524 B526 C167", Shuffle, "iPod shuffle"),
+    ("B867 C164 C303 C306 C307 C323 C328 C331 C381 C384 C387 C584 C585 C749 C750 C751", Shuffle, "iPod shuffle"),
 ];
 
 fn by_model(number: &str) -> Option<(Generation, &'static str)> {
     let number = number.trim().to_ascii_uppercase();
-    let find = |code: &str| MODELS.iter().chain(&LATER_MODELS).find(|m| m.0.split(' ').any(|c| c == code)).map(|m| (m.1, m.2));
+    let find = |code: &str| MODELS.iter().find(|m| m.0.split(' ').any(|c| c == code)).map(|m| (m.1, m.2));
     // Up to two letters come first, of which the second is an M.
     let rest = number.strip_prefix(|c: char| c.is_ascii_uppercase());
     let more = rest.and_then(|r| r.strip_prefix('M'));
