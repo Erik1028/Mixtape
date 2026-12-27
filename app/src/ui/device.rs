@@ -54,7 +54,12 @@ impl Ui {
         let folder: u64 = ipod.files.iter().map(|t| t.size()).sum();
         let [music, videos, photos] = facts.used;
         let known = music + folder + videos + photos;
-        let room = [(t("Music"), music + folder, self.look.accent), (t("Videos"), videos, rgb(236, 130, 190)), (t("Photos"), photos, rgb(240, 190, 90)), (t("Other"), all.saturating_sub(free + known), rgb(110, 122, 160))];
+        let colors = match self.look.style {
+            Style::Modern => [rgb(236, 130, 190), rgb(240, 190, 90), rgb(110, 122, 160)],
+            Style::Classic => [rgb(128, 0, 128), rgb(128, 128, 0), rgb(0, 128, 128)],
+            Style::Cyber => [self.look.tag, self.look.bad, rgb(134, 129, 122)],
+        };
+        let room = [(t("Music"), music + folder, self.look.accent), (t("Videos"), videos, colors[0]), (t("Photos"), photos, colors[1]), (t("Other"), all.saturating_sub(free + known), colors[2])];
 
         let said = |s: &Option<String>| s.clone().filter(|s| !s.is_empty());
         let songs = count(ipod.songs.len(), "song") + &if ipod.videos > 0 { format!(", {}", count(ipod.videos, "video")) } else { String::new() };
@@ -149,7 +154,7 @@ impl Ui {
         match spot {
             Spot::Card(i) => {
                 c.round(r, 10.0 * s, self.look.panel);
-                c.text(self.font(12.0, Weight::Regular), [t("STORAGE"), t("THIS IPOD"), t("CARE")][i], Rect::new(r.x + 16.0 * s, r.y + 10.0 * s, r.w - 32.0 * s, 24.0 * s), self.look.faint, Align::Left);
+                self.caption(c, [t("STORAGE"), t("THIS IPOD"), t("CARE")][i], Rect::new(r.x + 16.0 * s, r.y + 10.0 * s, r.w - 32.0 * s, 24.0 * s));
                 if i == 0 {
                     self.paint_ring(c, page, r);
                 }
@@ -201,6 +206,10 @@ impl Ui {
             c.arc((x, y), r, thick, at, (at + part).min(1.0), *color);
             at = (at + part).min(1.0);
         }
+        if self.look.is_cyber() {
+            // Sixty pieces instead of one ring.
+            (0..60).for_each(|i| c.arc((x, y), r + 1.0, thick + 2.0, (i as f32 - 0.15) / 60.0, (i as f32 + 0.15) / 60.0, self.look.panel));
+        }
         let middle = |y: f32, h: f32| Rect::new(x - r + thick, y, 2.0 * (r - thick), h);
         if page.all > 0 {
             c.text(self.font(17.0, Weight::Semibold), &small(page.free), middle(y - 21.0 * s, 24.0 * s), self.look.text, Align::Centre);
@@ -212,7 +221,8 @@ impl Ui {
         let wide = text.min(card.right() - 16.0 * s - left);
         for (i, (what, n, color)) in lines.iter().enumerate() {
             let line = Rect::new(left, y + (i as f32 - lines.len() as f32 / 2.0) * high, wide, high);
-            c.circle(line.x + 5.0 * s, line.y + line.h / 2.0, 4.5 * s, *color);
+            let half = 4.5 * s;
+            if self.look.is_cyber() { c.fill(Rect::new(line.x, (line.y + line.h / 2.0 - half).round(), 2.0 * half, 2.0 * half), *color) } else { c.circle(line.x + 5.0 * s, line.y + line.h / 2.0, half, *color) }
             c.text(self.font(13.0, Weight::Regular), what, Rect::new(line.x + 18.0 * s, line.y, line.w, line.h), self.look.subtle, Align::Left);
             c.text(self.font(13.0, Weight::Semibold), &small(*n), line, self.look.text, Align::Right);
         }

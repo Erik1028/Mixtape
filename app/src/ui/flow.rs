@@ -562,8 +562,11 @@ impl Ui {
     /// What stands for a cover that isn't there yet: the small one of the lists, or only its color.
     fn flow_stand_in(&self, item: &Item) -> Option<Cover> {
         self.shown_cover(&item.song, |p| Cover::new(p, self.look.panel)).or_else(|| {
+            if self.look.is_cyber() {
+                return self.plate(64).map(|p| Cover::new(&p, self.look.panel));
+            }
             let (from, to) = grid::colors(self.look.accent, grid::color_of(&self.flow_name(item).1));
-            Some(Cover::new(&tile(32, 0.0, from, to, 0.0)?, self.look.panel))
+            Some(Cover::new(&tile(32, Shape::Round, 0.0, from, to, 0.0)?, self.look.panel))
         })
     }
 
@@ -571,7 +574,7 @@ impl Ui {
     fn flow_letters(&self, c: &mut Canvas, item: &Item, size: u32) -> Option<Cover> {
         let (name, key) = self.flow_name(item);
         let (from, to) = grid::colors(self.look.accent, grid::color_of(&key));
-        let mut picture = tile(size, 0.0, from, to, 0.0)?;
+        let mut picture = if self.look.is_cyber() { self.plate(size)? } else { tile(size, Shape::Round, 0.0, from, to, 0.0)? };
         if let Some(mut on) = Canvas::new(picture.data_mut(), size, size, c.text) {
             self.paint_letters(&mut on, name, Rect::new(0.0, 0.0, size as f32, size as f32), size as f32);
         }
@@ -596,7 +599,7 @@ impl Ui {
             }
             let has = flow.sources.get(&item.picture).map_or(0, |s| s.size);
             if has == 0 || has != most && flow.size.1.is_none() {
-                self.thumbs.borrow_mut().wish(Wish { key: (format!("{OURS}{}", item.picture), most), radius: 0.0, song: item.song.clone(), others: vec![] });
+                self.thumbs.borrow_mut().wish(Wish { key: (format!("{OURS}{}", item.picture), most), shape: Shape::Round, radius: 0.0, song: item.song.clone(), others: vec![] });
             }
         }
         // The letters of two at once, if they can come one after the other.
@@ -631,7 +634,7 @@ impl Ui {
             self.paint_covers(&mut flow, &at, range, 0.84 + 0.16 * k);
             c.put_columns(&flow.all, at.all);
             self.paint_on_flow(c, &flow, &at);
-            c.corners(at.all, 10.0 * self.scale, self.look.top, self.look.bottom);
+            c.corners(at.all, 10.0 * self.scale, self.look.ground(self.scale));
         });
         self.flow = Some(flow);
     }
@@ -700,14 +703,14 @@ impl Ui {
         for (n, parts) in flow.all.chunks_mut(part * high).zip(flow.back.0.chunks(part * high)).enumerate() {
             shares[n % hands()].push((n * part, parts));
         }
-        let covers = &covers;
+        let (covers, round) = (&covers, self.look.style == Style::Modern);
         std::thread::scope(|scope| {
             for share in shares {
                 scope.spawn(move || {
                     let mut column = vec![];
                     for (left, (pixels, back)) in share {
                         pixels.copy_from_slice(back);
-                        let mut on = Ground { pixels, high, left: left as i32, floor, shadow, dark: &|x| dark_at(wide, x) };
+                        let mut on = Ground { pixels, high, left: left as i32, floor, round, shadow, dark: &|x| dark_at(wide, x) };
                         for (before, cover, pose, seen, shows) in covers {
                             if let Some(before) = before {
                                 turned::paint(&mut on, before, pose, *seen, 1.0, &mut column);

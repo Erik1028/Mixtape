@@ -667,8 +667,7 @@ impl Ui {
 
     fn paint_spots(&self, c: &mut Canvas, d: &mut Dialog, at: &Spots) {
         let s = self.scale;
-        c.round(at.all, 12.0 * s, self.look.panel);
-        c.outline(at.all, 12.0 * s, self.look.thumb);
+        self.floating(c, at.all, 12.0, self.look.panel, self.look.thumb);
         let line = |y: f32| Rect::new(at.all.x + 20.0 * s, at.all.y + y * s, at.all.w - 40.0 * s, 24.0 * s);
         let (title, note) = d.choices.as_ref().and_then(|c| c.about()).unwrap_or((&d.title, &d.note));
         c.text(self.font(17.0, Weight::Semibold), title, line(15.0), self.look.text, Align::Left);
@@ -718,6 +717,7 @@ impl Ui {
         if let Some(text) = go {
             self.button(c, at.go, None, text, Hit::Go, !d.careful, !ready);
         }
+        self.paint_scan(c, Thing::Dialog, at.all);
         if let (Some(text), Some(r)) = (other, at.other) {
             self.button(c, r, Some(if d.only_there.is_empty() { Icon::Plus } else { Icon::Down }), text, Hit::Other, false, false);
         }
@@ -726,7 +726,7 @@ impl Ui {
     fn paint_field(&self, c: &mut Canvas, line: &mut Line, r: Rect, on: bool) {
         let s = self.scale;
         c.round(r, 7.0 * s, self.look.card);
-        c.outline(r, 7.0 * s, if on { self.look.accent } else { self.look.edge });
+        c.outline(r, 7.0 * s, if on { self.look.accent } else { self.look.frame });
         let (inner, font, field) = (self.inner(r), self.font(14.0, Weight::Regular), &mut line.field);
         let text = field.text();
         if field.stops.is_empty() {

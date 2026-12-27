@@ -8,11 +8,19 @@ pub(super) enum Thing {
     /// It lights up under the mouse, and gives way under a click.
     Hover(Hit),
     Press(Hit),
+    /// Light that goes over a button, and its flash.
+    Band(Hit),
+    Flash(Hit),
     /// The knob of a switch.
     Switch(Hit),
     /// The mark of what is chosen in the rail, or of the iPod's tab: where it is.
     Rail,
     Tab,
+    /// In the look "Cyber": the sign in the rail, the line over the page, the captions, and the window's first moment.
+    Slot,
+    Scan,
+    Tags,
+    Start,
     /// On the strip: the triangle and the two bars, the picture, the title.
     Plays,
     Cover,
@@ -102,7 +110,7 @@ struct Seen {
     flow: bool,
     /// The page of the settings.
     prefs: Option<u8>,
-    switches: [(Hit, bool); 9],
+    switches: [(Hit, bool); 10],
 }
 
 pub(super) struct Motion {
@@ -168,7 +176,7 @@ impl Motion {
 
 fn is_on_strip(thing: Thing) -> bool {
     match thing {
-        Thing::Hover(hit) | Thing::Press(hit) => Ui::is_on_strip(hit),
+        Thing::Hover(hit) | Thing::Press(hit) | Thing::Band(hit) | Thing::Flash(hit) => Ui::is_on_strip(hit),
         Thing::Plays | Thing::Title => true,
         _ => false,
     }
@@ -197,7 +205,8 @@ pub(super) const FRAME: Duration = Duration::from_millis(8);
 impl Ui {
     /// Let things move, or not.
     pub fn set_motion(&mut self, motion: bool) {
-        self.motion.calm = !motion;
+        self.moves = motion;
+        self.motion.calm = !motion || self.look.is_classic();
     }
 
     pub fn has_motion(&self) -> bool {
@@ -377,12 +386,17 @@ impl Ui {
     /// See what is different, and let that move.
     fn notice(&mut self) {
         let now = self.look();
-        let Some(was) = self.motion.seen.replace(now.clone()) else { return };
+        let was = self.motion.seen.replace(now.clone());
+        if was.is_none() && !self.motion.calm && self.look.is_cyber() {
+            self.motion.begin(Thing::Start, 420, |t| t);
+            self.motion.begin(Thing::Tags, 560, soft);
+        }
+        let Some(was) = was else { return };
         if self.motion.calm || was == now {
             return;
         }
         let places = self.places();
-        let cards = self.is_grid();
+        let (cards, cyber) = (self.is_grid(), self.look.is_cyber());
         let pages = was.prefs.zip(now.prefs).filter(|(a, b)| a != b).map(|(a, b)| (self.page_spot(a).y, self.page_spot(b).y));
         let m = &mut self.motion;
         if let Some((from, to)) = pages {
@@ -397,6 +411,9 @@ impl Ui {
             }
             if lights(now.hover) {
                 m.go(Thing::Hover(now.hover), 0.0, 1.0, 90, softer);
+                if cyber {
+                    m.begin(Thing::Band(now.hover), 420, soft);
+                }
             }
         }
         if was.pressed != now.pressed {
@@ -405,6 +422,9 @@ impl Ui {
             }
             if now.pressed != Hit::None {
                 m.go(Thing::Press(now.pressed), 0.0, 1.0, 80, soft);
+                if cyber {
+                    m.begin(Thing::Flash(now.pressed), 260, |t| t);
+                }
             }
         }
         if was.playing != now.playing {
@@ -419,6 +439,10 @@ impl Ui {
         }
         if (&was.on, &was.view) != (&now.on, &now.view) {
             m.begin(Thing::Head, 150, softer);
+            if cyber {
+                m.begin(Thing::Scan, 360, soft);
+                m.begin(Thing::Tags, 560, soft);
+            }
             if self.leaving.is_some() {
                 m.begin(Thing::Page, 300, soft);
             }
@@ -439,6 +463,9 @@ impl Ui {
         };
         if was.chosen != now.chosen && let (Some(from), Some(to)) = (nav(was.chosen), nav(now.chosen)) {
             m.go(Thing::Rail, from, to, 160, softer);
+            if cyber {
+                m.begin(Thing::Slot, 240, soft);
+            }
         }
         if was.tab != now.tab && was.on == now.on && let (Some(from), Some(to)) = (was.tab.and_then(|i| places.tabs.get(i)), now.tab.and_then(|i| places.tabs.get(i))) {
             m.go(Thing::Tab, from.x, to.x, 200, soft);
@@ -482,7 +509,7 @@ impl Ui {
 
     /// Another page: keep the one before, to see it go.
     pub(super) fn leave(&mut self, on: Option<usize>, view: &View, back: bool) {
-        if self.motion.calm || (self.on, &self.view) == (on, view) {
+        if self.motion.calm || self.look.is_cyber() || (self.on, &self.view) == (on, view) {
             return;
         }
         let rows = std::mem::replace(&mut self.rows, Rows::Songs(vec![]));
@@ -520,7 +547,7 @@ impl Ui {
         let all = std::mem::replace(&mut c.clip, room);
         c.put(picture, l.card.x + away, *y);
         c.clip = all;
-        c.corners(l.card, 10.0 * self.scale, self.look.top, self.look.bottom);
+        c.corners(l.card, 10.0 * self.scale, self.look.ground(self.scale));
     }
 }
 

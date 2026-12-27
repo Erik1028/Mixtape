@@ -198,6 +198,7 @@ impl Ui {
         let Some(r) = l.side else { return };
         c.round(r, 10.0 * self.scale, self.look.card);
         self.paint_queue(c, r);
+        self.frame(c, r, 10.0);
     }
 
     pub(super) fn paint_queue(&self, c: &mut Canvas, all: Rect) {
@@ -240,7 +241,8 @@ impl Ui {
             };
             match entry {
                 Entry::Caption(text) => {
-                    c.text(tiny, text, Rect::new(r.x + 9.0 * s, r.y + 6.0 * s, r.w, r.h - 6.0 * s), self.look.faint, Align::Left);
+                    let r = Rect::new(r.x + 9.0 * s, r.y + 6.0 * s, r.w, r.h - 6.0 * s);
+                    if self.look.is_cyber() { self.caption(c, text, r) } else { c.text(tiny, text, r, self.look.faint, Align::Left); }
                 }
                 Entry::Plays(t) => {
                     c.round(r.inset(0.0, 1.0 * s), 7.0 * s, self.look.accent.alpha(0.16));

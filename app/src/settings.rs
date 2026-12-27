@@ -42,9 +42,13 @@ pub struct Settings {
     /// Covers that are missing may be, too. None until it is taken over from the other Mixtape.
     pub covers: Option<bool>,
     pub discord: Option<OnDiscord>,
-    /// The colors by their names, an accent of one's own as "#2A82F6". None until they are taken over from the other Mixtape.
     /// "hu" or "en"; as Windows if nobody chose one.
     pub language: Option<String>,
+    /// "modern", "classic" or "cyber". None until it is taken over from the other Mixtape.
+    pub look: Option<String>,
+    /// Pictures in 256 colors, in the look of Windows 95.
+    pub coarse: bool,
+    /// The colors by their names, an accent of one's own as "#2A82F6". None until they are taken over, too.
     pub background: Option<String>,
     pub accent: Option<String>,
     /// Songs whose words come later than they say, by so many milliseconds.
@@ -85,7 +89,7 @@ impl Default for Sound {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None, sound: None, side: false, compact: None, cards: true, flow: 1, left: false, ffmpeg: None, mini: None, online: None, covers: None, discord: None, language: None, background: None, accent: None, shifts: BTreeMap::new() }
+        Settings { folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None, sound: None, side: false, compact: None, cards: true, flow: 1, left: false, ffmpeg: None, mini: None, online: None, covers: None, discord: None, language: None, look: None, coarse: true, background: None, accent: None, shifts: BTreeMap::new() }
     }
 }
 
@@ -113,6 +117,8 @@ struct Other {
     discord_rich_presence: bool,
     discord_app_id: String,
     discord_cover_art: bool,
+    classic_skin: bool,
+    cyber_skin: bool,
 }
 
 impl Other {
@@ -127,6 +133,10 @@ impl Other {
 
     fn language(&self) -> Option<String> {
         ["hu", "en"].contains(&self.language.as_str()).then(|| self.language.clone())
+    }
+
+    fn look(&self) -> Option<String> {
+        Some(if self.cyber_skin { "cyber" } else if self.classic_skin { "classic" } else { "modern" }.into())
     }
 
     fn discord(&self) -> OnDiscord {
@@ -167,6 +177,9 @@ impl Settings {
             if settings.language.is_none() {
                 settings.language = Other::load(other).language();
             }
+            if settings.look.is_none() {
+                settings.look = Other::load(other).look();
+            }
             if settings.discord.is_none() {
                 let other = Other::load(other);
                 (settings.covers, settings.discord) = (Some(other.online_covers.unwrap_or(true)), Some(other.discord()));
@@ -175,8 +188,8 @@ impl Settings {
         }
         let mut other = Other::load(other);
         let (sound, covers, discord) = (Some(other.sound()), Some(other.online_covers.unwrap_or(true)), Some(other.discord()));
-        let ([background, accent], language) = (other.colors(), other.language());
-        Settings { sound, language, covers, discord, background, accent, compact: Some(other.compact), ffmpeg: other.ffmpeg_path.filter(|f| f.is_file()), online: Some(other.online_lyrics.unwrap_or(true)), shifts: other.lyric_sync, folders: other.local_music_folders, volume: other.volume.unwrap_or(0.5).clamp(0.0, 1.0), shuffle: other.shuffle, ..Settings::default() }
+        let ([background, accent], language, look) = (other.colors(), other.language(), other.look());
+        Settings { sound, language, look, covers, discord, background, accent, compact: Some(other.compact), ffmpeg: other.ffmpeg_path.filter(|f| f.is_file()), online: Some(other.online_lyrics.unwrap_or(true)), shifts: other.lyric_sync, folders: other.local_music_folders, volume: other.volume.unwrap_or(0.5).clamp(0.0, 1.0), shuffle: other.shuffle, ..Settings::default() }
     }
 
     pub fn save(&self, folder: &Path) {
@@ -214,9 +227,9 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("mixtape-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let other = folder.join("other.json");
-        let fresh = Settings { covers: Some(true), discord: Some(OnDiscord::default()), sound: Some(Sound::default()), online: Some(true), compact: Some(false), background: Some("Midnight".into()), accent: Some("Blue".into()), ..Settings::default() };
+        let fresh = Settings { look: Some("modern".into()), covers: Some(true), discord: Some(OnDiscord::default()), sound: Some(Sound::default()), online: Some(true), compact: Some(false), background: Some("Midnight".into()), accent: Some("Blue".into()), ..Settings::default() };
         assert_eq!(Settings::load(&folder, &other), fresh);
-        write(&other, br##"{"LocalMusicFolders":["E:\\Music"],"Volume":0.31,"Language":"hu","Shuffle":true,"PhoneKey":"x","EqEnabled":true,"EqGains":[6,5.5,-40],"CrossfadeEnabled":true,"CrossfadeSeconds":4,"NormalizeVolume":true,"MonoOutput":true,"Compact":true,"FfmpegPath":"","OnlineLyrics":false,"OnlineCovers":false,"DiscordRichPresence":true,"DiscordAppId":" 123 ","DiscordCoverArt":true,"ThemeVariant":"Mocha","Accent":"#FF8000","LyricSync":{"ab12":-400},"Sort":{"a":[1]}}"##);
+        write(&other, br##"{"LocalMusicFolders":["E:\\Music"],"Volume":0.31,"Language":"hu","CyberSkin":true,"Shuffle":true,"PhoneKey":"x","EqEnabled":true,"EqGains":[6,5.5,-40],"CrossfadeEnabled":true,"CrossfadeSeconds":4,"NormalizeVolume":true,"MonoOutput":true,"Compact":true,"FfmpegPath":"","OnlineLyrics":false,"OnlineCovers":false,"DiscordRichPresence":true,"DiscordAppId":" 123 ","DiscordCoverArt":true,"ThemeVariant":"Mocha","Accent":"#FF8000","LyricSync":{"ab12":-400},"Sort":{"a":[1]}}"##);
         let mut s = Settings::load(&folder, &other);
         assert_eq!((s.folders.len(), s.volume, s.shuffle, s.repeat), (1, 0.31, true, 0));
         let sound = Sound { eq: true, bands: [6.0, 5.5, -12.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], fade: true, fade_seconds: 4.0, even: true, mono: true };
@@ -225,14 +238,14 @@ mod tests {
         assert_eq!((s.online, &s.shifts, s.compact, &s.ffmpeg), (Some(false), &shifts, Some(true), &None));
         assert_eq!((s.background.as_deref(), s.accent.as_deref()), (Some("Mocha"), Some("#FF8000")));
         let discord = OnDiscord { on: true, id: "123".into(), cover: true };
-        assert_eq!((s.covers, &s.discord, s.language.as_deref()), (Some(false), &Some(discord.clone()), Some("hu")));
+        assert_eq!((s.covers, &s.discord, s.language.as_deref(), s.look.as_deref()), (Some(false), &Some(discord.clone()), Some("hu"), Some("cyber")));
         s.last = Some(("a.flac".into(), 12.5));
         s.volume = 0.7;
         s.save(&folder);
         assert_eq!(Settings::load(&folder, &other), s);
         // One from the first version: the sound is taken over now, all else stays.
         std::fs::write(folder.join("settings.json"), r#"{"volume":0.2}"#).unwrap();
-        assert_eq!(Settings::load(&folder, &other), Settings { volume: 0.2, language: Some("hu".into()), covers: Some(false), discord: Some(discord), sound: Some(sound), online: Some(false), compact: Some(true), background: Some("Mocha".into()), accent: Some("#FF8000".into()), shifts, ..Settings::default() });
+        assert_eq!(Settings::load(&folder, &other), Settings { volume: 0.2, language: Some("hu".into()), look: Some("cyber".into()), covers: Some(false), discord: Some(discord), sound: Some(sound), online: Some(false), compact: Some(true), background: Some("Mocha".into()), accent: Some("#FF8000".into()), shifts, ..Settings::default() });
         std::fs::remove_file(&other).unwrap();
         std::fs::write(folder.join("settings.json"), "{ damaged").unwrap();
         assert_eq!(Settings::load(&folder, &other), fresh);

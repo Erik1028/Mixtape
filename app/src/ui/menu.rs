@@ -706,8 +706,7 @@ impl Ui {
     fn paint_items(&self, c: &mut Canvas, menu: &Menu, all: Rect, items: &[Rect]) {
         let s = self.scale;
         self.paint_shadow(c, all, 9.0);
-        c.round(all, 9.0 * s, self.look.menu);
-        c.outline(all, 9.0 * s, self.look.edge);
+        self.floating(c, all, 9.0, self.look.menu, self.look.edge);
         if items.iter().any(|r| r.w == 0.0) {
             // Where in all of them this is.
             let (n, seen) = (items.len() as f32, items.iter().filter(|r| r.w > 0.0).count() as f32);
@@ -720,7 +719,12 @@ impl Ui {
             }
             let lit = self.hover == Hit::Menu(i as u16);
             if lit {
-                c.round(r, 6.0 * s, self.look.accent.alpha(0.34));
+                if self.look.is_cyber() {
+                    c.fill(r, self.look.hover);
+                    c.fill(Rect::new(r.x, r.y, (2.0 * s).round(), r.h), self.look.accent);
+                } else {
+                    c.round(r, 6.0 * s, self.look.accent.alpha(0.34));
+                }
             }
             let color = if !item.on { self.look.faint.alpha(0.7) } else { self.look.text };
             c.text(self.font(14.0, Weight::Regular), &item.text, Rect::new(r.x + 12.0 * s, r.y, r.w - 24.0 * s, r.h), color, Align::Left);

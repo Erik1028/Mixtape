@@ -392,7 +392,7 @@ impl Ui {
     fn paint_spot(&self, c: &mut Canvas, spot: Spot, r: Rect, hit: Hit) {
         let s = self.scale;
         let name = |c: &mut Canvas, name: &str, r: Rect| {
-            c.text(self.font(12.0, Weight::Regular), &name.to_uppercase(), r, self.look.faint, Align::Left);
+            self.caption(c, &name.to_uppercase(), r);
         };
         match (spot, &self.rows) {
             (_, Rows::Device(page)) => self.paint_device(c, page, spot, r, hit),
@@ -412,7 +412,14 @@ impl Ui {
                 while size > 16.0 && c.text.width(self.font(size, Weight::Semibold), value) as f32 > r.w - 28.0 * s {
                     size -= 2.0;
                 }
-                c.text(self.font(size, Weight::Semibold), value, Rect::new(r.x + 14.0 * s, r.y + 9.0 * s, r.w - 24.0 * s, 38.0 * s), if i == 0 { self.look.bright } else { self.look.text }, Align::Left);
+                let color = if i == 0 { self.look.bright } else { self.look.text };
+                if self.look.is_cyber() {
+                    self.caption(c, &what.to_uppercase(), Rect::new(r.x + 14.0 * s, r.y + 9.0 * s, r.w - 24.0 * s, 22.0 * s));
+                    let value = counted(value, self.motion.at(Thing::Grow, 1.0));
+                    c.text(self.font(size, Weight::Semibold), &value, Rect::new(r.x + 14.0 * s, r.y + 32.0 * s, r.w - 24.0 * s, 40.0 * s), color, Align::Left);
+                    return;
+                }
+                c.text(self.font(size, Weight::Semibold), value, Rect::new(r.x + 14.0 * s, r.y + 9.0 * s, r.w - 24.0 * s, 38.0 * s), color, Align::Left);
                 c.text(self.font(12.5, Weight::Regular), what, Rect::new(r.x + 14.0 * s, r.bottom() - 30.0 * s, r.w - 24.0 * s, 18.0 * s), self.look.subtle, Align::Left);
             }
             (Spot::Card(i), Rows::Heard(heard)) => {
@@ -471,12 +478,10 @@ impl Ui {
         let x = inner.x + wide + 12.0 * s;
         let all = Rect::new(x, r.y + (r.h - 8.0 * s) / 2.0, inner.right() - figure - 8.0 * s - x, 8.0 * s);
         if all.w > 16.0 * s {
-            c.round(all, all.h / 2.0, mix(self.look.panel, rgb(0, 0, 0), 0.35));
             let grown = soft(((self.motion.at(Thing::Grow, 1.0) - n as f32 * 0.05) / 0.6).clamp(0.0, 1.0));
-            let part = all.w * grown * bar.n as f32 / most as f32;
-            if part >= 4.0 * s {
-                c.round(Rect::new(all.x, all.y, part.max(all.h), all.h), all.h / 2.0, mix(self.look.accent, self.look.bright, warm));
-            }
+            let part = grown * bar.n as f32 / most as f32;
+            let color = if self.look.is_cyber() { mix(self.look.tag, self.look.accent, warm) } else { mix(self.look.accent, self.look.bright, warm) };
+            self.amount(c, all, if part * all.w < 4.0 * s { 0.0 } else { part }, mix(self.look.panel, rgb(0, 0, 0), 0.35), color);
         }
     }
 
@@ -487,6 +492,15 @@ impl Ui {
         }
         let ipod = |(i, _): &(Arc<Ipod>, super::Shelf)| i.space.map_or(i.name.clone(), |(free, _)| say!("{}, {} free", i.name, bytes(free)));
         std::iter::once(say!("{} on this computer", count(self.here.tracks.len(), "song"))).chain(self.ipods.iter().take(2).map(ipod)).collect::<Vec<_>>().join("  ·  ")
+    }
+}
+
+/// The number at the beginning of a figure on its way up from nothing, in twelve steps.
+fn counted(value: &str, k: f32) -> String {
+    let digits: String = value.chars().take_while(|c| c.is_ascii_digit()).collect();
+    match digits.parse::<u32>() {
+        Ok(n) if k < 1.0 => format!("{}{}", (n as f64 * soft((k * 12.0).floor() / 12.0) as f64).round(), &value[digits.len()..]),
+        _ => value.into(),
     }
 }
 

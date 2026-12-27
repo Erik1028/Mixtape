@@ -154,7 +154,7 @@ impl Ui {
     pub(super) fn paint_pad(&self, c: &mut Canvas, pad: &mut Pad, r: Rect, on: bool) {
         let s = self.scale;
         c.round(r, 7.0 * s, self.look.card);
-        c.outline(r, 7.0 * s, if on { self.look.accent } else { self.look.edge });
+        c.outline(r, 7.0 * s, if on { self.look.accent } else { self.look.frame });
         let (inner, font, high) = (pad_room(r, s), self.font(14.0, Weight::Regular), LINE_HIGH * s);
         if pad.lines.is_empty() {
             let text = &mut *c.text;

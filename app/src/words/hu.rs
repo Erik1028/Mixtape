@@ -502,8 +502,13 @@ pub const WORDS: &[(&str, &str)] = &[
     ("Rock", "Rock"),
     ("Pop", "Pop"),
     // app: ui/looks.rs
+    ("Look", "Kinézet"),
     ("Background", "Háttér"),
     ("Accent color", "Kiemelőszín"),
+    ("The way a program looked in 1995: gray panels with edges, square corners, the letters of that time, and nothing that moves. It has colors of its own.", "Amilyen egy program 1995-ben volt: szürke panelek élekkel, szögletes sarkok, korabeli betűk, és semmi sem mozog. Saját színei vannak."),
+    ("Nearly black panels with corners cut off, yellow tags, and cyan for what is on. It has colors of its own.", "Közel fekete panelek levágott sarkokkal, sárga címkék, és cián, ami be van kapcsolva. Saját színei vannak."),
+    ("Pictures in 256 colors", "256 színű képek"),
+    ("As a screen showed them then.", "Ahogy egy akkori képernyő mutatta."),
     // app: ui/menu.rs
     ("Open", "Megnyitás"),
     ("Copy all to this computer…", "Összes másolása a gépre…"),

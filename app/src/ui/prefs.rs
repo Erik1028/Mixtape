@@ -213,7 +213,7 @@ impl Ui {
                 }
             }
             Hit::DiscordId => self.ask_discord(),
-            Hit::Ground(_) | Hit::Accent(_) => self.click_looks(hit, acts),
+            Hit::Ground(_) | Hit::Accent(_) | Hit::Style(_) | Hit::Coarse => self.click_looks(hit, acts),
             Hit::PrefsClose | Hit::None => self.prefs = None,
             _ => {}
         }
@@ -248,12 +248,11 @@ impl Ui {
             let wide = at.pages[0].right() + 12.0 * s - at.all.x;
             c.round(Rect::new(at.all.x, at.all.y, wide, at.all.h), 12.0 * s, self.look.rail);
             c.fill(Rect::new(at.all.x + wide - 12.0 * s, at.all.y, 12.0 * s, at.all.h), self.look.rail);
-            c.outline(at.all, 12.0 * s, self.look.edge);
+            if self.look.is_cyber() { self.frame(c, at.all, 12.0) } else { c.outline(at.all, 12.0 * s, self.look.edge) }
             c.text(self.font(18.0, Weight::Semibold), t("Settings"), Rect::new(at.pages[0].x + 10.0 * s, at.all.y + 14.0 * s, 150.0 * s, 30.0 * s), self.look.text, Align::Left);
             let r = at.pages[page as usize];
             let y = self.motion.at(Thing::Sheet, r.y);
-            c.round(Rect::new(r.x, y, r.w, r.h), 7.0 * s, self.look.accent.alpha(0.22));
-            c.round(Rect::new(r.x, y + 7.0 * s, 3.0 * s, r.h - 14.0 * s), 1.5 * s, self.look.bright);
+            self.chosen_mark(c, Rect::new(r.x, y, r.w, r.h), 7.0, 7.0);
             for (i, ((name, icon), r)) in PAGES.into_iter().zip(at.pages).enumerate() {
                 let (is, warm) = (i as u8 == page, self.warm(Hit::PrefsPage(i as u8)));
                 if !is && warm > 0.0 {
@@ -268,6 +267,7 @@ impl Ui {
             c.text(self.font(18.0, Weight::Semibold), t(PAGES[page as usize].0), Rect::new(at.body.x, at.all.y + 14.0 * s, 300.0 * s, 30.0 * s), self.look.text, Align::Left);
             let k = self.motion.at(Thing::Body, 1.0);
             c.veiled(at.body.inset(-4.0 * s, 0.0), k, 8.0 * (1.0 - k) * s, |c| self.paint_page(c, page, at.body));
+            self.paint_scan(c, Thing::Dialog, at.all);
         });
     }
 
@@ -287,7 +287,7 @@ impl Ui {
             return;
         }
         if page == ABOUT {
-            if let Some(logo) = picture(&self.logo, (64.0 * s).round() as u32, 0.0) {
+            if let Some(logo) = picture(&self.logo, (64.0 * s).round() as u32, Shape::Round, 0.0) {
                 c.image(&logo, body.x, (body.y + 8.0 * s).round(), 1.0);
             }
             let x = body.x + 82.0 * s;

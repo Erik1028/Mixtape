@@ -442,8 +442,7 @@ impl Ui {
 
     fn paint_asked(&self, c: &mut Canvas, q: &Question, a: &Asked) {
         let s = self.scale;
-        c.round(a.all, 12.0 * s, self.look.panel);
-        c.outline(a.all, 12.0 * s, self.look.thumb);
+        self.floating(c, a.all, 12.0, self.look.panel, self.look.thumb);
         let line = |n: f32| Rect::new(a.all.x + 20.0 * s, a.all.y + n * s, a.all.w - 40.0 * s, 22.0 * s);
         let which = if self.ipods.len() > 1 { format!("  ({})", q.ipod.root.display()) } else { String::new() };
         let title = if q.home.is_some() { say!("Copy to this computer from “{}”", q.ipod.name) } else { say!("Copy to “{}”", q.ipod.name) } + &which;

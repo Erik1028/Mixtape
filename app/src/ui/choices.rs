@@ -578,8 +578,7 @@ impl Ui {
                     self.button(c, button, None, t("Show"), Hit::ChoiceMore(*i as u16), false, false);
                     if let Some(on) = row.on {
                         let w = Rect::new(r.right() - 42.0 * s, (r.y + (r.h - 23.0 * s) / 2.0).round(), 42.0 * s, 23.0 * s);
-                        c.round(w, w.h / 2.0, if on { mix(self.look.accent, self.look.bright, warm) } else { mix(self.look.edge, self.look.thumb, warm) });
-                        c.circle(if on { w.right() - w.h / 2.0 } else { w.x + w.h / 2.0 }, w.y + w.h / 2.0, w.h / 2.0 - 3.0 * s, WHITE);
+                        self.paint_switch(c, w, on as u8 as f32, warm);
                     }
                 }
                 Kind::Tidy => {

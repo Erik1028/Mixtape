@@ -74,7 +74,7 @@ impl Ui {
     }
 
     pub(super) fn paint_mini(&mut self, c: &mut Canvas) {
-        c.shade(c.whole(), self.look.top, self.look.bottom);
+        c.shade(c.whole(), self.look.ground(self.scale));
         self.paint_strip(c);
         self.paint_flyout(c);
     }

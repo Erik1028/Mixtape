@@ -231,7 +231,9 @@ impl Ui {
     pub(super) fn paint_letters(&self, c: &mut Canvas, name: &str, r: Rect, wide: f32) {
         let letters = letters(name);
         if letters.is_empty() {
-            c.icon(Icon::Note, r, r.w * 0.5, WHITE.alpha(0.3));
+            c.icon(Icon::Note, r, r.w * 0.5, if self.look.is_cyber() { self.look.accent.alpha(0.6) } else { WHITE.alpha(0.3) });
+        } else if self.look.is_cyber() {
+            c.text(self.font(wide / self.scale * 0.32, Weight::Semibold), &letters, r, self.look.accent.alpha(0.88), Align::Centre);
         } else {
             c.text(self.font(wide / self.scale * 0.4, Weight::Semibold), &letters, r, WHITE.alpha(0.55), Align::Centre);
         }
@@ -295,18 +297,30 @@ impl Ui {
 
     /// A tile in one of the colors, for what has no cover.
     fn paint_tile(&self, c: &mut Canvas, which: u32, r: Rect, radius: f32, light: f32) {
+        if self.look.is_cyber() {
+            return self.paint_plate(c, r, radius, light);
+        }
         let (from, to) = colors(self.look.accent, which);
         if light > 0.0 {
-            if let Some(tile) = tile(r.w as u32, radius, from, to, light) {
+            if let Some(tile) = tile(r.w as u32, self.look.shape(), radius, from, to, light) {
                 c.image_inside(&tile, r.x, r.y, 1.0);
             }
             return;
         }
         let mut t = self.thumbs.borrow_mut();
-        let made = t.tiles.entry((which, r.w as u32)).or_insert_with(|| tile(r.w as u32, radius, from, to, 0.0));
+        let made = t.tiles.entry((which, r.w as u32)).or_insert_with(|| tile(r.w as u32, self.look.shape(), radius, from, to, 0.0));
         if let Some(tile) = made {
             c.image_inside(tile, r.x, r.y, 1.0);
         }
+    }
+
+    /// The same plate as a picture.
+    pub(super) fn plate(&self, size: u32) -> Option<Pixmap> {
+        let mut picture = Pixmap::new(size, size)?;
+        let mut text = crate::text::Text::new();
+        let r = Rect::new(0.0, 0.0, size as f32, size as f32);
+        self.paint_plate(&mut Canvas::new(picture.data_mut(), size, size, &mut text)?, r, 0.0, 0.0);
+        Some(picture)
     }
 
     /// Four covers beside and under each other.
@@ -315,12 +329,13 @@ impl Ui {
         let mut all = Pixmap::new(size, size)?;
         for (i, Face(song, key, _)) in faces.iter().enumerate() {
             let (from, to) = colors(self.look.accent, color_of(key));
-            let there = song.and_then(|t| self.with_cover(t, |p| fitted(p, size - part, 0.0, 0.0))).flatten();
-            let one = there.or_else(|| tile(size - part, 0.0, from, to, 0.0))?;
+            let there = song.and_then(|t| self.with_cover(t, |p| fitted(p, size - part, Shape::Round, 0.0, 0.0))).flatten();
+            let there = there.or_else(|| self.look.is_cyber().then(|| self.plate(size - part)).flatten());
+            let one = there.or_else(|| tile(size - part, Shape::Round, 0.0, from, to, 0.0))?;
             let (x, y) = ((i % 2) as u32 * part, (i / 2) as u32 * part);
             all.draw_pixmap(x as i32, y as i32, one.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
         }
-        fitted(&all, size, radius, 0.0)
+        fitted(&all, size, self.look.shape(), radius, 0.0)
     }
 }
 

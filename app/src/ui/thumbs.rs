@@ -11,10 +11,18 @@ const COMES: Duration = Duration::from_millis(220);
 #[derive(Clone, Debug)]
 pub struct Wish {
     pub key: (String, u32),
+    pub shape: Shape,
     pub radius: f32,
     pub song: Arc<Track>,
     /// Some more of its album: see [`Ui::missing`].
     pub others: Vec<Arc<Track>>,
+}
+
+impl Wish {
+    /// How big, in pixels. The number that it is known by says as well what its corners are.
+    pub fn size(&self) -> u32 {
+        self.key.1 & 0xFFFF
+    }
 }
 
 struct Thumb {
@@ -75,6 +83,12 @@ impl Thumbs {
         self.missing.push(wish);
     }
 
+    /// They are to have other corners.
+    pub fn unfit(&mut self) {
+        self.have.values_mut().for_each(|t| t.fitted = None);
+        self.bytes = self.have.values().map(|t| size(&t.picture)).sum();
+    }
+
     /// Those that had none may have one now.
     pub fn look_again(&mut self) {
         self.have.retain(|_, t| t.picture.is_some());
@@ -116,7 +130,7 @@ impl Ui {
     /// The picture of a song's album in `r`, or a note until it is there. True if it is there.
     pub(super) fn paint_thumb(&self, c: &mut Canvas, song: &Arc<Track>, r: Rect, radius: f32) -> bool {
         let mut t = self.thumbs.borrow_mut();
-        let (paint, key, radius) = (t.paint, (key(song), r.w as u32), radius * self.scale);
+        let (paint, key, radius) = (t.paint, (key(song), r.w as u32 | (self.look.shape() as u32) << 16), radius * self.scale);
         let mut shows = 0.0;
         if let Some(thumb) = t.have.get_mut(&key) {
             thumb.used = paint;
@@ -124,7 +138,7 @@ impl Ui {
                 shows = if self.motion.calm { 1.0 } else { soft((self.motion.clock.saturating_duration_since(thumb.came).as_secs_f32() / COMES.as_secs_f32()).min(1.0)) };
             }
         } else if !t.missing.iter().any(|m| m.key == key) {
-            t.missing.push(Wish { key: key.clone(), radius, song: song.clone(), others: vec![] });
+            t.missing.push(Wish { key: key.clone(), shape: self.look.shape(), radius, song: song.clone(), others: vec![] });
         }
         if shows < 1.0 {
             c.round(r, radius, self.look.panel);
@@ -181,7 +195,7 @@ impl Ui {
             return thumb.picture.as_ref().map(look);
         }
         if !t.missing.iter().any(|m| m.key == key) {
-            t.missing.push(Wish { key, radius: 0.0, song: song.clone(), others: vec![] });
+            t.missing.push(Wish { key, shape: Shape::Round, radius: 0.0, song: song.clone(), others: vec![] });
         }
         None
     }
@@ -195,7 +209,7 @@ impl Ui {
         }
         let Some(song) = song.filter(|_| shows > 0.0) else { return 0.0 };
         if light > 0.0 {
-            if let Some(Some(big)) = self.with_cover(song, |p| fitted(p, r.w as u32, radius, light)) {
+            if let Some(Some(big)) = self.with_cover(song, |p| fitted(p, r.w as u32, self.look.shape(), radius, light)) {
                 c.image_inside(&big, r.x, r.y, shows);
             }
             return shows;
@@ -204,7 +218,7 @@ impl Ui {
         if let Some(thumb) = t.have.get_mut(&self.big_key(song)) {
             if thumb.fitted.as_ref().is_none_or(|p| p.width() != r.w as u32) {
                 t.bytes -= size(&thumb.fitted);
-                thumb.fitted = thumb.picture.as_ref().and_then(|p| fitted(p, r.w as u32, radius, 0.0));
+                thumb.fitted = thumb.picture.as_ref().and_then(|p| fitted(p, r.w as u32, self.look.shape(), radius, 0.0));
                 t.bytes += size(&thumb.fitted);
             }
             if let Some(picture) = &thumb.fitted {
@@ -216,7 +230,7 @@ impl Ui {
 
     /// One that is there already, on its way from one place to another.
     pub(super) fn paint_shown(&self, c: &mut Canvas, song: &Arc<Track>, r: Rect, radius: f32, shows: f32) {
-        if let Some(Some(picture)) = self.with_cover(song, |p| fitted(p, r.w as u32, radius, 0.0)) {
+        if let Some(Some(picture)) = self.with_cover(song, |p| fitted(p, r.w as u32, self.look.shape(), radius, 0.0)) {
             c.image(&picture, r.x, r.y, shows);
         }
     }

@@ -367,8 +367,8 @@ impl Ui {
     /// One of several can be chosen in the menu under it.
     fn drop_button(&self, c: &mut Canvas, r: Rect, text: &str, hit: Hit) {
         let s = self.scale;
-        c.round(r, 7.0 * s, mix(self.look.border, self.look.border, self.warm(hit)));
-        c.outline(r, 7.0 * s, self.look.edge);
+        c.round(r, 7.0 * s, if self.look.is_cyber() { mix(self.look.field, self.look.hover, self.warm(hit)) } else { self.look.border });
+        c.outline(r, 7.0 * s, self.look.frame);
         c.text(self.font(13.5, Weight::Regular), text, Rect::new(r.x + 10.0 * s, r.y, r.w - 32.0 * s, r.h), self.look.text, Align::Left);
         c.icon(Icon::Unfold, Rect::new(r.right() - 24.0 * s, r.y, 16.0 * s, r.h), 10.0 * s, self.look.subtle);
     }

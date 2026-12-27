@@ -311,9 +311,8 @@ impl Ui {
         let r = Rect::new(x.round(), y.round(), wide.round(), (30.0 * s).round());
         c.veiled(r.inset(-13.0 * s, -13.0 * s), if goal.is_some() { 1.0 } else { 0.6 }, 0.0, |c| {
             self.paint_shadow(c, r, 8.0);
-            c.round(r, 8.0 * s, if goal.is_some() { mix(self.look.panel, self.look.accent, 0.55) } else { self.look.panel });
-            c.outline(r, 8.0 * s, if goal.is_some() { self.look.bright } else { self.look.border });
-            c.text(font, &text, r.inset(12.0 * s, 0.0), if goal.is_some() { WHITE } else { self.look.subtle }, Align::Left);
+            self.floating(c, r, 8.0, if goal.is_some() { mix(self.look.panel, self.look.accent, 0.55) } else { self.look.panel }, if goal.is_some() { self.look.bright } else { self.look.border });
+            c.text(font, &text, r.inset(12.0 * s, 0.0), if goal.is_some() && !self.look.is_cyber() { WHITE } else if goal.is_some() { self.look.text } else { self.look.subtle }, Align::Left);
         });
     }
 

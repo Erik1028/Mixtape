@@ -88,7 +88,7 @@ impl Loader {
                     let Some(wish) = now.wanted.pop() else { continue };
                     now.doing.push(wish.key.clone());
                     drop(now);
-                    let made = find(&wish.song, &wish.others).and_then(|c| picture(&c, wish.key.1, wish.radius));
+                    let made = find(&wish.song, &wish.others).and_then(|c| picture(&c, wish.size(), wish.shape, wish.radius));
                     tell(wish.key.clone(), made);
                     work.lock().unwrap_or_else(|e| e.into_inner()).doing.retain(|k| *k != wish.key);
                 }

@@ -13,9 +13,39 @@ pub enum Weight {
     Semibold,
 }
 
-/// Size (of the letters' box, in pixels) and weight.
+/// What the letters look like.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Face {
+    #[default]
+    Plain,
+    /// Of the look "Cyber": for text, for titles, and for the tags.
+    Narrow,
+    Title,
+    Mono,
+    /// Of the look "Windows 95": without smoothing.
+    Pixel,
+}
+
+/// Size (of the letters' box, in pixels), weight and face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Font(pub i32, pub Weight);
+pub struct Font(pub i32, pub Weight, pub Face);
+
+impl Font {
+    /// The names to try, how heavy, and how smooth.
+    fn names(self) -> (&'static [&'static str], i32, FONT_QUALITY) {
+        let is_plain = self.1 == Weight::Regular;
+        match self.2 {
+            Face::Plain if is_plain => (&["Segoe UI"], 400, DEFAULT_QUALITY),
+            Face::Plain => (&["Segoe UI Semibold"], 600, DEFAULT_QUALITY),
+            Face::Narrow if is_plain => (&["Bahnschrift SemiCondensed", "Segoe UI"], 400, DEFAULT_QUALITY),
+            Face::Narrow => (&["Bahnschrift SemiBold SemiConden", "Segoe UI Semibold"], 600, DEFAULT_QUALITY),
+            Face::Title if is_plain => (&["Bahnschrift Condensed", "Segoe UI"], 400, DEFAULT_QUALITY),
+            Face::Title => (&["Bahnschrift SemiBold Condensed", "Segoe UI Semibold"], 600, DEFAULT_QUALITY),
+            Face::Mono => (&["Cascadia Mono SemiBold", "Cascadia Mono", "Consolas", "Courier New"], 600, DEFAULT_QUALITY),
+            Face::Pixel => (&["MS Sans Serif", "Microsoft Sans Serif", "Arial"], if is_plain { 400 } else { 700 }, NONANTIALIASED_QUALITY),
+        }
+    }
+}
 
 /// How much of each pixel's red, green and blue a text covers.
 pub struct Mask {
@@ -57,16 +87,27 @@ impl Text {
     }
 
     fn choose(&mut self, font: Font) {
+        let dc = self.dc;
         let made = self.fonts.entry(font).or_insert_with(|| {
-            let (name, weight) = match font.1 {
-                Weight::Regular => ("Segoe UI", 400),
-                Weight::Semibold => ("Segoe UI Semibold", 600),
-            };
-            let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
-            // SAFETY: the name ends with a zero and outlives the call.
-            unsafe {
-                CreateFontW(-font.0, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, 0, PCWSTR(name.as_ptr()))
+            let (names, weight, smooth) = font.names();
+            let mut made = HFONT::default();
+            // A name of more than 31 letters is asked for by its first ones.
+            for (i, name) in names.iter().enumerate() {
+                let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+                let mut got = [0u16; 64];
+                // SAFETY: the name ends with a zero and outlives the call; a font that isn't the right one isn't chosen when it goes.
+                unsafe {
+                    made = CreateFontW(-font.0, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, if font.2 == Face::Pixel { OUT_TT_PRECIS } else { OUT_DEFAULT_PRECIS }, CLIP_DEFAULT_PRECIS, smooth, 0, PCWSTR(wide.as_ptr()));
+                    let before = SelectObject(dc, made.into());
+                    let n = GetTextFaceW(dc, Some(&mut got)).max(1) as usize - 1;
+                    if i + 1 == names.len() || String::from_utf16_lossy(&got[..n.min(63)]).to_lowercase().starts_with(&name.to_lowercase()) {
+                        break;
+                    }
+                    SelectObject(dc, before);
+                    let _ = DeleteObject(made.into());
+                }
             }
+            made
         });
         // SAFETY: both handles are ours.
         unsafe { SelectObject(self.dc, (*made).into()) };

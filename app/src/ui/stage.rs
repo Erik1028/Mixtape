@@ -40,7 +40,7 @@ pub struct Stage {
     since: Option<Instant>,
     /// Laid out for this width and size of the letters.
     rows: Vec<Row>,
-    laid: (f32, i32),
+    laid: (f32, Option<Font>),
     scroll: f32,
     /// Where the wheel wants it, and since when.
     free: Option<(f32, Instant)>,
@@ -58,7 +58,7 @@ impl Stage {
     }
 
     fn new() -> Stage {
-        Stage { words: Words::Looking, closing: false, shift: 0.0, others: vec![], sung: None, before: None, since: None, rows: vec![], laid: (0.0, 0), scroll: 0.0, free: None, fresh: true, back: None, old: None }
+        Stage { words: Words::Looking, closing: false, shift: 0.0, others: vec![], sung: None, before: None, since: None, rows: vec![], laid: (0.0, None), scroll: 0.0, free: None, fresh: true, back: None, old: None }
     }
 
     fn sheet(&self) -> Option<&Sheet> {
@@ -76,7 +76,7 @@ impl Stage {
 
     fn set(&mut self, words: Words) {
         self.words = words;
-        (self.sung, self.before, self.since, self.free, self.fresh, self.laid) = (None, None, None, None, true, (0.0, 0));
+        (self.sung, self.before, self.since, self.free, self.fresh, self.laid) = (None, None, None, None, true, (0.0, None));
         self.rows.clear();
     }
 
@@ -343,7 +343,7 @@ impl Ui {
         let timed = stage.is_timed();
         let size = (at.all.h / self.scale / 18.0).clamp(26.0, 40.0) * if at.words.w < 420.0 * self.scale { 0.8 } else { 1.0 };
         let font = self.font(if timed { size } else { (size * 0.62).max(18.0) }, Weight::Semibold);
-        let laid = (at.words.w, font.0);
+        let laid = (at.words.w, Some(font));
         if stage.laid != laid {
             let (high, gap) = (font.0 as f32 * 1.28, font.0 as f32 * if timed { 0.62 } else { 0.3 });
             let mut y = 0.0;
@@ -391,7 +391,8 @@ impl Ui {
         let Some(mut back) = wash(self.look.card, self.cover.as_ref(), w, h, at.cover.is_some()) else { return };
         if let (Some(r), Some(mut on)) = (at.cover, Canvas::new(back.data_mut(), w, h, c.text)) {
             let r = Rect::new(r.x - at.all.x, r.y - at.all.y, r.w, r.h);
-            match self.cover.as_ref().and_then(|cover| picture(cover, r.w as u32, 12.0 * s)) {
+            on.shape = self.look.shape();
+            match self.cover.as_ref().and_then(|cover| picture(cover, r.w as u32, self.look.shape(), 12.0 * s)) {
                 Some(big) => {
                     self.paint_shadow(&mut on, r, 12.0);
                     on.image(&big, r.x, r.y, 1.0);
@@ -420,7 +421,7 @@ impl Ui {
             let second = [song.artist.as_str(), song.album.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  ·  ");
             c.text(self.font(14.0, Weight::Regular), &second, Rect::new(r.x, r.bottom() + 43.0 * s + rise, r.w, 22.0 * s), WHITE.alpha(0.65 * k), Align::Left);
         }
-        c.corners(at.all, 10.0 * s, self.look.top, self.look.bottom);
+        c.corners(at.all, 10.0 * s, self.look.ground(self.scale));
         self.paint_words(c, stage, at, font);
         // The buttons at the top.
         let button = |c: &mut Canvas, hit: Hit, r: Rect, icon: Icon, size: f32| {

@@ -8,6 +8,7 @@ use crate::copy::{self, Copying, Order, Outcome, Piece, Told, Wanted};
 use crate::fetch;
 use crate::ipod::{self, Ask, Ipod, News, Sign};
 use crate::library::{self, Found, Scanner, Track};
+use crate::look::Style;
 use crate::lists::Lists;
 use crate::plays::{Ear, Plays};
 use crate::media::{Media, Wish};
@@ -192,7 +193,8 @@ fn ui(settings: &Settings, library: &[Arc<Track>], lists: &Lists, size: (f32, f3
     ui.side = settings.side;
     ui.online = settings.online.unwrap_or(true);
     (ui.finds_covers, ui.discord) = (settings.covers.unwrap_or(true), settings.discord.clone().unwrap_or_default());
-    ui.set_look(settings.background.as_deref().unwrap_or("Midnight"), settings.accent.as_deref().unwrap_or("Blue"));
+    ui.look.coarse = settings.coarse;
+    ui.set_look(Style::named(settings.look.as_deref().unwrap_or_default()), settings.background.as_deref().unwrap_or("Midnight"), settings.accent.as_deref().unwrap_or("Blue"));
     ui.set_tracks(library.to_vec());
     ui.set_lists(lists.show(library));
     ui
@@ -882,6 +884,7 @@ impl App {
                 (self.settings.compact, self.settings.cards, self.settings.left) = (Some(!self.ui.tall), self.ui.cards, self.ui.left);
                 self.settings.flow = self.ui.flow_mode;
                 [self.settings.background, self.settings.accent] = self.ui.colors.clone().map(Some);
+                (self.settings.look, self.settings.coarse) = (Some(self.ui.look.style.name().into()), self.ui.look.coarse);
                 self.keep();
             }
             Act::Converter => self.choose_converter(),
@@ -1786,7 +1789,7 @@ fn said(o: &Outcome, to: Option<&str>) -> String {
 
 /// The window as a picture, with whatever the settings, the library and the iPods hold.
 pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, size: (f32, f32), scale: f32, page: &str) {
-    // "home@Mocha,Orange": with other colors.
+    // "home@Mocha,Orange": with other colors. "home@cyber": in another look.
     let (page, colors) = page.split_once('@').unwrap_or((page, ""));
     let (tell, found) = std::sync::mpsc::channel();
     Scanner::default().start(settings.folders.clone(), library::load(&data.join("library.json")), move |f| drop(tell.send(f)));
@@ -1796,7 +1799,9 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
     let mut ui = ui(settings, &library, &Lists::load(data, Path::new("")), size, scale);
     ui.smarts = smarts.all;
     if let Some((background, accent)) = colors.split_once(',') {
-        ui.set_look(background, accent);
+        ui.set_look(Style::Modern, background, accent);
+    } else if !colors.is_empty() {
+        ui.set_look(Style::named(colors), "Midnight", "Blue");
     }
     let songs = ui.all_songs();
     if page != "empty" && let Some(track) = songs.get(3) {
@@ -2004,7 +2009,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
         if i == 1 {
             // The small pictures, as they come to the real window a moment later.
             for wish in ui.missing() {
-                let made = cover::find(&wish.song, &wish.others).and_then(|c| crate::draw::picture(&c, wish.key.1, wish.radius));
+                let made = cover::find(&wish.song, &wish.others).and_then(|c| crate::draw::picture(&c, wish.size(), wish.shape, wish.radius));
                 ui.set_thumb(wish.key, made);
             }
         }

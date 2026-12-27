@@ -241,11 +241,10 @@ fn the_queue_at_the_side() {
 }
 
 /// Whatever is clicked, dragged, written and turned, in whatever order: it goes on, and what is asked for makes sense.
-#[test]
-fn whatever_is_done() {
+fn whatever(style: Style, seed: u64) {
     // For a longer run: set MIXTAPE_STEPS.
     let steps = std::env::var("MIXTAPE_STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(6000);
-    let mut random = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut random = 0x9E37_79B9_7F4A_7C15_u64 ^ seed;
     let mut any = move |n: usize| {
         random ^= random << 13;
         random ^= random >> 7;
@@ -253,6 +252,7 @@ fn whatever_is_done() {
         (random >> 20) as usize % n.max(1)
     };
     let mut ui = ui();
+    ui.set_look(style, "Midnight", "Blue");
     // Some of them were heard and have stars, so that the pages have something to say.
     let mut songs = ui.here.tracks.clone();
     for (i, t) in songs.iter_mut().enumerate().filter(|(i, _)| i % 3 > 0) {
@@ -400,4 +400,19 @@ fn whatever_is_done() {
     }
     assert!(cared > steps / 2000, "{cared}");
     assert!(minis > steps / 400 && stages > steps / 100 && sheets > steps / 100 && bars > steps / 200 && carries > steps / 900 && flows > steps / 100, "{minis} {stages} {sheets} {bars} {carries} {flows}");
+}
+
+#[test]
+fn whatever_is_done() {
+    whatever(Style::Modern, 0);
+}
+
+#[test]
+fn whatever_is_done_in_the_old_look() {
+    whatever(Style::Classic, 1 << 40);
+}
+
+#[test]
+fn whatever_is_done_in_cyber() {
+    whatever(Style::Cyber, 1 << 50);
 }

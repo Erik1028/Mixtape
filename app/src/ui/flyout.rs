@@ -120,14 +120,32 @@ impl Ui {
     }
 
     /// What can be switched on and off, and whether it is.
-    pub(super) fn switches(&self) -> [(Hit, bool); 9] {
-        [(Hit::Covers, self.tall), (Hit::EqOn, self.sound.eq), (Hit::FadeOn, self.sound.fade), (Hit::EvenOn, self.sound.even), (Hit::MonoOn, self.sound.mono), (Hit::WordsOn, self.online), (Hit::FindCovers, self.finds_covers), (Hit::OnDiscord, self.discord.on), (Hit::DiscordCover, self.discord.cover)]
+    pub(super) fn switches(&self) -> [(Hit, bool); 10] {
+        [(Hit::Coarse, self.look.coarse), (Hit::Covers, self.tall), (Hit::EqOn, self.sound.eq), (Hit::FadeOn, self.sound.fade), (Hit::EvenOn, self.sound.even), (Hit::MonoOn, self.sound.mono), (Hit::WordsOn, self.online), (Hit::FindCovers, self.finds_covers), (Hit::OnDiscord, self.discord.on), (Hit::DiscordCover, self.discord.cover)]
     }
 
     pub(super) fn switch(&self, c: &mut Canvas, r: Rect, hit: Hit) {
         let on = self.switches().contains(&(hit, true));
-        let (k, warm) = (self.motion.at(Thing::Switch(hit), on as u8 as f32), self.warm(hit));
+        self.paint_switch(c, r, self.motion.at(Thing::Switch(hit), on as u8 as f32), self.warm(hit));
+    }
+
+    /// So far to the right is its knob.
+    pub(super) fn paint_switch(&self, c: &mut Canvas, r: Rect, k: f32, warm: f32) {
         let color = |on: Color, lit: Color| mix(on, lit, warm);
+        if self.look.is_cyber() {
+            // It is filled from the left, and the knob is square.
+            let s = self.scale;
+            c.round(r, 5.0 * s, color(self.look.hover, self.look.edge));
+            let side = r.h - 8.0 * s;
+            let x = r.x + 4.0 * s + (r.w - 8.0 * s - side) * k;
+            let clip = c.clip;
+            c.clip = Rect::new(r.x, r.y, (r.w * k).clamp(0.0, r.w), r.h).common(&clip);
+            c.round(r, 5.0 * s, color(self.look.accent, self.look.bright));
+            c.clip = clip;
+            c.outline(r, 5.0 * s, color(self.look.frame, self.look.accent));
+            c.fill(Rect::new(x, r.y + 4.0 * s, side, side), mix(self.look.subtle, self.look.on_accent, k.clamp(0.0, 1.0)));
+            return;
+        }
         c.round(r, r.h / 2.0, mix(color(self.look.edge, self.look.thumb), color(self.look.accent, self.look.bright), k.clamp(0.0, 1.0)));
         c.circle(r.x + r.h / 2.0 + (r.w - r.h) * k, r.y + r.h / 2.0, r.h / 2.0 - 3.0 * self.scale, rgb(255, 255, 255));
     }
@@ -142,9 +160,9 @@ impl Ui {
         for (i, (name, r)) in names.iter().zip(all).enumerate() {
             let (is, warm) = (chosen == Some(i), self.warm(hit(i as u8)));
             if is || warm > 0.0 {
-                c.round(r.inset(2.0 * s, 2.0 * s), 5.5 * s, if is { self.look.accent.alpha(0.55) } else { self.look.hover.alpha(warm) });
+                c.round(r.inset(2.0 * s, 2.0 * s), 5.5 * s, if is { self.look.accent.alpha(if self.look.is_cyber() { 1.0 } else { 0.55 }) } else { self.look.hover.alpha(warm) });
             }
-            c.text(self.font(13.0, Weight::Regular), name, *r, if is { self.look.text } else { self.look.subtle }, Align::Centre);
+            c.text(self.font(13.0, Weight::Regular), name, *r, if is && self.look.is_cyber() { self.look.on_accent } else if is { self.look.text } else { self.look.subtle }, Align::Centre);
         }
     }
 
@@ -154,13 +172,13 @@ impl Ui {
         let k = self.motion.at(Thing::Flyout, 1.0);
         c.veiled(all.inset(-13.0 * s, -13.0 * s), k, 8.0 * (1.0 - k) * s, |c| {
             self.paint_shadow(c, all, 10.0);
-            c.round(all, 10.0 * s, self.look.menu);
-            c.outline(all, 10.0 * s, self.look.edge);
+            self.floating(c, all, 10.0, self.look.menu, self.look.edge);
             match flyout {
                 Flyout::Sound => self.paint_equalizer(c),
                 Flyout::Wand => self.paint_wand(c),
                 Flyout::Queue => self.paint_queue(c, all),
             }
+            self.paint_scan(c, Thing::Flyout, all);
         });
     }
 

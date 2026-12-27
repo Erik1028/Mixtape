@@ -59,8 +59,44 @@ pub enum Align {
     Right,
 }
 
+/// What corners look like, of a picture too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Shape {
+    #[default]
+    Round,
+    /// Cut off at the lower right, and half as much at the upper left.
+    Cut,
+    Square,
+    /// The same, and pictures have only 256 colors.
+    Coarse,
+}
+
+/// What is behind everything: a color at the window's top, another at its bottom, and a grid with so many pixels from line to line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ground {
+    pub top: Color,
+    pub bottom: Color,
+    pub grid: Option<(Color, f32)>,
+}
+
+impl Ground {
+    /// In the window's row `y`, away from the lines; `high` is the window.
+    fn at(&self, y: f32, high: f32) -> Color {
+        mix(self.top, self.bottom, y / high)
+    }
+
+    /// The first line is half as far from the edge.
+    fn is_line(&self, at: usize) -> bool {
+        self.grid.is_some_and(|(_, step)| {
+            let n = (at as f32 / step - 0.5).round().max(0.0);
+            ((n + 0.5) * step).round() as usize == at
+        })
+    }
+}
+
 pub struct Canvas<'a> {
     pixels: PixmapMut<'a>,
+    pub shape: Shape,
     pub text: &'a mut Text,
     /// Rows and their text stay inside this.
     pub clip: Rect,
@@ -81,8 +117,26 @@ fn paint(c: Color) -> Paint<'static> {
     paint
 }
 
-/// A rectangle with round corners.
-fn rounded(r: Rect, radius: f32) -> Option<Path> {
+/// How much of the lower right corner is cut off instead of so round a one.
+fn cut(r: Rect, radius: f32) -> f32 {
+    let c = (2.0 * (radius * 1.1).min(0.35 * r.w.min(r.h))).round() / 2.0;
+    if c < 1.5 { 0.0 } else { c }
+}
+
+/// A rectangle with such corners.
+fn rounded(shape: Shape, r: Rect, radius: f32) -> Option<Path> {
+    if shape != Shape::Round {
+        let c = if shape == Shape::Cut { cut(r, radius) } else { 0.0 };
+        let mut p = PathBuilder::new();
+        p.move_to(r.x + c / 2.0, r.y);
+        p.line_to(r.right(), r.y);
+        p.line_to(r.right(), r.bottom() - c);
+        p.line_to(r.right() - c, r.bottom());
+        p.line_to(r.x, r.bottom());
+        p.line_to(r.x, r.y + c / 2.0);
+        p.close();
+        return p.finish();
+    }
     let k = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
     let c = k * 0.5523;
     let (l, t, rt, b) = (r.x, r.y, r.right(), r.bottom());
@@ -110,7 +164,7 @@ const SQUARE: usize = 16;
 impl<'a> Canvas<'a> {
     pub fn new(bytes: &'a mut [u8], width: u32, height: u32, text: &'a mut Text) -> Option<Canvas<'a>> {
         let pixels = PixmapMut::from_bytes(bytes, width, height)?;
-        Some(Canvas { pixels, text, clip: Rect::new(0.0, 0.0, width as f32, height as f32), lower: 0.0 })
+        Some(Canvas { pixels, shape: Shape::Round, text, clip: Rect::new(0.0, 0.0, width as f32, height as f32), lower: 0.0 })
     }
 
     /// A picture whose pixels are kept column after column.
@@ -155,35 +209,64 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// The background: one color at the window's top, another at its bottom.
-    pub fn shade(&mut self, r: Rect, top: Color, bottom: Color) {
-        let (across, height) = (self.pixels.width() as usize, self.pixels.height() as usize);
+    /// What is behind everything.
+    pub fn shade(&mut self, r: Rect, ground: Ground) {
+        let (across, height) = (self.pixels.width() as usize, self.pixels.height() as f32);
         let rows = self.pixels.data_mut().chunks_exact_mut(across * 4).enumerate().take(r.bottom() as usize).skip(r.y as usize);
+        let lines: Vec<usize> = (0..across).filter(|x| ground.is_line(*x)).collect();
         for (y, row) in rows {
-            let k = y as f32 / height as f32;
-            let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * k).round() as u8;
-            let color = [mix(top.2, bottom.2), mix(top.1, bottom.1), mix(top.0, bottom.0), 255];
-            row.as_chunks_mut::<4>().0.fill(color);
+            let bytes = |c: Color| [c.2, c.1, c.0, 255];
+            let row = row.as_chunks_mut::<4>().0;
+            match ground.grid {
+                Some((line, _)) if ground.is_line(y) => row.fill(bytes(line)),
+                grid => {
+                    row.fill(bytes(ground.at(y as f32, height)));
+                    lines.iter().for_each(|x| row[*x] = grid.map_or([0; 4], |g| bytes(g.0)));
+                }
+            }
         }
     }
 
     pub fn round(&mut self, r: Rect, radius: f32, c: Color) {
         let r = r.common(&self.clip);
-        if r.w > 0.0 && r.h > 0.0 && let Some(path) = rounded(r, radius) {
+        if r.w > 0.0 && r.h > 0.0 && let Some(path) = rounded(self.shape, r, radius) {
             self.pixels.fill_path(&path, &paint(c), FillRule::Winding, Transform::from_translate(0.0, self.lower), None);
         }
     }
 
     /// The line around a rounded rectangle, one pixel wide, inside it.
     pub fn outline(&mut self, r: Rect, radius: f32, c: Color) {
-        if let Some(path) = rounded(r.inset(0.5, 0.5), radius - 0.5) {
+        if let Some(path) = rounded(self.shape, r.inset(0.5, 0.5), radius - 0.5) {
             self.pixels.stroke_path(&path, &paint(c), &Stroke::default(), Transform::from_translate(0.0, self.lower), None);
+        }
+    }
+
+    /// A color between so many points.
+    pub fn shape_of(&mut self, points: &[(f32, f32)], c: Color) {
+        let mut path = PathBuilder::new();
+        points.iter().enumerate().for_each(|(i, (x, y))| if i == 0 { path.move_to(*x, *y) } else { path.line_to(*x, *y) });
+        path.close();
+        if let Some(path) = path.finish() {
+            self.pixels.fill_path(&path, &paint(c), FillRule::Winding, Transform::from_translate(0.0, self.lower), None);
+        }
+    }
+
+    /// Lines along the two corners that are cut off.
+    pub fn cuts(&mut self, r: Rect, radius: f32, width: f32, c: Color) {
+        let n = cut(r, radius);
+        for (n, x, y, there) in [(n, r.right(), r.bottom(), -1.0), (n / 2.0, r.x, r.y, 1.0)] {
+            let mut line = PathBuilder::new();
+            line.move_to(x, y + there * n);
+            line.line_to(x + there * n, y);
+            if let Some(path) = line.finish().filter(|_| n > 0.0) {
+                self.pixels.stroke_path(&path, &paint(c), &Stroke { width, ..Stroke::default() }, Transform::from_translate(0.0, self.lower), None);
+            }
         }
     }
 
     /// A thicker one, of short pieces.
     pub fn dashed(&mut self, r: Rect, radius: f32, width: f32, c: Color) {
-        if let Some(path) = rounded(r, radius) {
+        if let Some(path) = rounded(self.shape, r, radius) {
             let stroke = Stroke { width, dash: tiny_skia::StrokeDash::new(vec![4.0 * width, 3.0 * width], 0.0), ..Stroke::default() };
             self.pixels.stroke_path(&path, &paint(c), &stroke, Transform::from_translate(0.0, self.lower), None);
         }
@@ -294,9 +377,24 @@ impl<'a> Canvas<'a> {
         self.clip = clip;
     }
 
-    /// The window's background again outside the round corners of something.
-    pub fn corners(&mut self, r: Rect, radius: f32, top: Color, bottom: Color) {
+    /// The window's background again outside the corners of something; if they are round only of the lower ones.
+    pub fn corners(&mut self, r: Rect, radius: f32, ground: Ground) {
         let (across, height) = (self.pixels.width() as usize, self.pixels.height() as f32);
+        if self.shape != Shape::Round {
+            let c = if self.shape == Shape::Cut { cut(r, radius) } else { 0.0 };
+            for (c, x, y, there) in [(c, r.right(), r.bottom(), -1.0), (c / 2.0, r.x, r.y, 1.0)] {
+                let n = c.ceil() as usize;
+                for i in 0..n * n {
+                    let (i, j) = ((i / n) as f32 + 0.5, (i % n) as f32 + 0.5);
+                    let (x, y) = ((x + there * i).floor().max(0.0) as usize, (y + there * j).floor().max(0.0) as usize);
+                    if i + j < c && x < across && y < height as usize {
+                        let color = if ground.is_line(x) || ground.is_line(y) { ground.grid.map_or(ground.top, |g| g.0) } else { ground.at(y as f32, height) };
+                        self.pixels.data_mut()[(y * across + x) * 4..][..3].copy_from_slice(&[color.2, color.1, color.0]);
+                    }
+                }
+            }
+            return;
+        }
         let n = radius.ceil() as usize;
         let (left, right, low) = (r.x as usize, r.right() as usize, r.bottom() as usize);
         for i in 0..n {
@@ -307,7 +405,7 @@ impl<'a> Canvas<'a> {
                 if out == 0.0 || y >= height as usize || right > across {
                     continue;
                 }
-                let back = mix(top, bottom, y as f32 / height);
+                let back = ground.at(y as f32, height);
                 for x in [left + i, right - 1 - i] {
                     let pixel = &mut self.pixels.data_mut()[(y * across + x) * 4..][..3];
                     let part = |to: &mut u8, c: u8| *to = (*to as f32 + (c as f32 - *to as f32) * out).round() as u8;
@@ -354,7 +452,7 @@ impl<'a> Canvas<'a> {
     pub fn icon(&mut self, icon: Icon, r: Rect, size: f32, c: Color) {
         let k = size / 16.0;
         let at = Transform::from_row(k, 0.0, 0.0, k, r.x + (r.w - size) / 2.0, r.y + self.lower + (r.h - size) / 2.0);
-        let (filled, lines) = icon.paths();
+        let (filled, lines) = icon.paths(self.shape);
         if let Some(path) = filled.finish() {
             self.pixels.fill_path(&path, &paint(c), FillRule::EvenOdd, at, None);
         }
@@ -427,7 +525,8 @@ pub enum Icon {
 
 impl Icon {
     /// What is filled and what is drawn as lines, on a field of 16 by 16.
-    fn paths(self) -> (PathBuilder, PathBuilder) {
+    fn paths(self, corners: Shape) -> (PathBuilder, PathBuilder) {
+        let rounded = |r: Rect, radius: f32| rounded(corners, r, radius);
         let (mut f, mut l) = (PathBuilder::new(), PathBuilder::new());
         let shape = |p: &mut PathBuilder, points: &[(f32, f32)], close: bool| {
             points.iter().enumerate().for_each(|(i, (x, y))| if i == 0 { p.move_to(*x, *y) } else { p.line_to(*x, *y) });
@@ -636,14 +735,14 @@ impl Icon {
     }
 }
 
-/// A picture made `size` pixels big, with round corners, ready to be drawn. The middle of one that isn't square.
-pub fn picture(image: &image::RgbaImage, size: u32, radius: f32) -> Option<Pixmap> {
+/// A picture made `size` pixels big, with such corners, ready to be drawn. The middle of one that isn't square.
+pub fn picture(image: &image::RgbaImage, size: u32, shape: Shape, radius: f32) -> Option<Pixmap> {
     let (w, h) = image.dimensions();
     let side = w.min(h);
     let middle = image::imageops::crop_imm(image, (w - side) / 2, (h - side) / 2, side, side);
     let small = if side == size { middle.to_image() } else { image::imageops::resize(&*middle, size, size, image::imageops::FilterType::Triangle) };
     let mut out = Pixmap::new(size, size)?;
-    out.fill_path(&rounded(Rect::new(0.0, 0.0, size as f32, size as f32), radius)?, &paint(rgb(255, 255, 255)), FillRule::Winding, Transform::identity(), None);
+    out.fill_path(&rounded(shape, Rect::new(0.0, 0.0, size as f32, size as f32), radius)?, &paint(rgb(255, 255, 255)), FillRule::Winding, Transform::identity(), None);
     for (to, from) in out.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(small.pixels()) {
         let alpha = to[3] as u32 * from[3] as u32 / 255;
         *to = [from[2], from[1], from[0], 255].map(|c| (c as u32 * alpha / 255) as u8);
@@ -651,8 +750,8 @@ pub fn picture(image: &image::RgbaImage, size: u32, radius: f32) -> Option<Pixma
     Some(out)
 }
 
-/// A square picture in another size, with round corners; `light` lets white shine over it, up to 1.
-pub fn fitted(from: &Pixmap, size: u32, radius: f32, light: f32) -> Option<Pixmap> {
+/// A square picture in another size, with such corners; `light` lets white shine over it, up to 1.
+pub fn fitted(from: &Pixmap, size: u32, shape: Shape, radius: f32, light: f32) -> Option<Pixmap> {
     let (mut out, side) = (Pixmap::new(size, size)?, from.width().min(from.height()) as usize);
     // Between which two pixels each one lies, and how near to the second.
     let step = side as f32 / size as f32;
@@ -672,13 +771,13 @@ pub fn fitted(from: &Pixmap, size: u32, radius: f32, light: f32) -> Option<Pixma
         }
     }
     if radius > 0.0 {
-        round_off(&mut out, radius);
+        round_off(&mut out, shape, radius);
     }
     Some(out)
 }
 
 /// A square that goes from one color to another, from its upper left.
-pub fn tile(size: u32, radius: f32, from: Color, to: Color, light: f32) -> Option<Pixmap> {
+pub fn tile(size: u32, shape: Shape, radius: f32, from: Color, to: Color, light: f32) -> Option<Pixmap> {
     let mut out = Pixmap::new(size, size)?;
     let [from, to] = [from, to].map(|c| mix(c, rgb(255, 255, 255), light));
     // Steeper than from corner to corner.
@@ -691,18 +790,25 @@ pub fn tile(size: u32, radius: f32, from: Color, to: Color, light: f32) -> Optio
         }
     }
     if radius > 0.0 {
-        round_off(&mut out, radius);
+        round_off(&mut out, shape, radius);
     }
     Some(out)
 }
 
-/// Round corners, and a fine line along the edge.
-fn round_off(square: &mut Pixmap, radius: f32) {
+/// Such corners, and a fine line along the edge.
+fn round_off(square: &mut Pixmap, shape: Shape, radius: f32) {
     let size = square.width() as usize;
     let corner = radius.ceil() as usize;
     let edge = Rect::new(0.0, 0.0, size as f32, size as f32);
-    if let Some(path) = rounded(edge.inset(0.5, 0.5), radius - 0.5) {
+    if let Some(path) = rounded(shape, edge.inset(0.5, 0.5), radius - 0.5) {
         square.stroke_path(&path, &paint(rgb(255, 255, 255).alpha(0.09)), &Stroke::default(), Transform::identity(), None);
+    }
+    if shape != Shape::Round {
+        if let (Some(path), Some(mut mask)) = (rounded(shape, edge, radius), tiny_skia::Mask::new(square.width(), square.height())) {
+            mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+            square.apply_mask(&mask);
+        }
+        return;
     }
     let pixels = square.data_mut().as_chunks_mut::<4>().0;
     for i in 0..corner.min(size / 2) {

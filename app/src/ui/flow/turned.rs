@@ -102,9 +102,9 @@ impl Pose {
 }
 
 /// How much a round corner takes off here, at the top as at the bottom.
-fn corner(part: f32) -> f32 {
+fn corner(part: f32, round: bool) -> f32 {
     let into = CORNER - part.min(1.0 - part);
-    if into <= 0.0 { 0.0 } else { CORNER - (CORNER * CORNER - into * into).max(0.0).sqrt() }
+    if into <= 0.0 || !round { 0.0 } else { CORNER - (CORNER * CORNER - into * into).max(0.0).sqrt() }
 }
 
 /// What a cover is painted on.
@@ -115,6 +115,8 @@ pub struct Ground<'a> {
     /// Where the first one is.
     pub left: i32,
     pub floor: Color,
+    /// The covers have round corners.
+    pub round: bool,
     /// What it is darkened with, and how much at a place across.
     pub shadow: Color,
     pub dark: &'a dyn Fn(f32) -> f32,
@@ -199,7 +201,7 @@ pub fn paint(on: &mut Ground, cover: &Cover, pose: &Pose, seen: (f32, f32), k: f
         let top = pose.middle - high / 2.0;
         let line = &mut on.pixels[(x - on.left) as usize * on.high..][..on.high];
         // The corner's edge goes through this column from one height to another.
-        let (one, other) = (corner(at_a) * high, corner(at_b) * high);
+        let (one, other) = (corner(at_a, on.round) * high, corner(at_b, on.round) * high);
         let (cut, slope) = (one.min(other), (one - other).abs() + 1.0);
         let step = side / high;
         let edge = (1.6 - (x as f32 + 0.5 - left).min(right - x as f32 - 0.5)).clamp(0.0, 1.0);
@@ -306,7 +308,7 @@ mod tests {
         let mut pixels = vec![[40; 4]; size * size];
         // In two parts, as it is done to have it faster.
         for (i, part) in pixels.chunks_mut(size * 77).enumerate() {
-            let mut ground = Ground { pixels: part, high: size, left: i as i32 * 77, floor: GRAY, shadow: GRAY, dark: &|_| 0.0 };
+            let mut ground = Ground { pixels: part, high: size, left: i as i32 * 77, floor: GRAY, round: true, shadow: GRAY, dark: &|_| 0.0 };
             paint(&mut ground, cover, &pose, seen, 1.0, &mut vec![]);
         }
         (0..size * size).map(|i| pixels[i % size * size + i / size]).collect()

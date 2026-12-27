@@ -203,7 +203,10 @@ impl Ui {
         let k = self.motion.at(Thing::Tip, 1.0);
         c.veiled(r, k, 0.0, |c| {
             c.round(r, 6.0 * s, self.look.field);
-            c.outline(r, 6.0 * s, self.look.thumb);
+            c.outline(r, 6.0 * s, if self.look.is_cyber() { self.look.frame } else { self.look.thumb });
+            if self.look.is_cyber() {
+                c.fill(Rect::new(r.x, r.y + 6.0 * s, (2.0 * s).round(), r.h - 6.0 * s), self.look.accent);
+            }
             c.text(font, text, r, self.look.text, Align::Centre);
         });
     }
@@ -225,9 +228,10 @@ impl Ui {
     pub fn paint_strip(&mut self, c: &mut Canvas) {
         let l = self.strip();
         let s = self.scale;
-        c.shade(l.all, self.look.top, self.look.bottom);
+        c.shape = self.look.shape();
+        c.shade(l.all, self.look.ground(self.scale));
         if self.logo_picture.is_none() {
-            self.logo_picture = picture(&self.logo, (20.0 * s).round() as u32, 0.0);
+            self.logo_picture = picture(&self.logo, (20.0 * s).round() as u32, Shape::Round, 0.0);
         }
         if let Some(logo) = self.logo_picture.as_ref().filter(|_| !self.mini) {
             c.image(logo, l.logo.x, (l.all.h - logo.height() as f32) / 2.0, 1.0);
@@ -285,12 +289,18 @@ impl Ui {
     /// The big round button: one picture goes while the other comes.
     pub(super) fn paint_play(&self, c: &mut Canvas, hit: Hit, r: Rect) {
         let (s, warm, pressed) = (self.scale, self.warm(hit), self.pressed(hit));
-        c.circle(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0 - pressed * 1.5 * s, mix(self.look.accent, self.look.bright, warm));
+        if self.look.is_cyber() {
+            let color = if self.now.track.is_some() { self.look.tag } else { self.look.hover };
+            c.round(r.inset(pressed * 1.5 * s, pressed * 1.5 * s), 9.0 * s, mix(color, WHITE, 0.25 * warm));
+        } else {
+            c.circle(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0 - pressed * 1.5 * s, mix(self.look.accent, self.look.bright, warm));
+        }
+        let sign = if self.look.is_cyber() && self.now.track.is_none() { self.look.subtle } else { self.look.on_accent };
         let k = self.motion.at(Thing::Plays, self.now.playing as u8 as f32);
         // A triangle's middle is not the middle of its box.
         for (icon, k, r) in [(Icon::Play, 1.0 - k, Rect::new(r.x + 0.8 * s, r.y, r.w, r.h)), (Icon::Pause, k, r)] {
             if k > 0.0 {
-                c.icon(icon, r, 16.0 * (0.7 + 0.3 * k) * (1.0 - 0.1 * pressed) * s, self.look.on_accent.alpha(k));
+                c.icon(icon, r, 16.0 * (0.7 + 0.3 * k) * (1.0 - 0.1 * pressed) * s, sign.alpha(k));
             }
         }
     }
@@ -340,7 +350,16 @@ impl Ui {
         let x = l.seek.x;
         let k = self.motion.at(Thing::Title, 1.0);
         let rise = 7.0 * (1.0 - k) * s;
-        c.text(self.font(14.0, Weight::Semibold), title, Rect::new(x, d.y + 5.0 * s + rise, l.seek.w - wide, 20.0 * s), self.look.text.alpha(k), Align::Left);
+        let line = Rect::new(x, d.y + 5.0 * s + rise, l.seek.w - wide, 20.0 * s);
+        if self.look.is_cyber() && k < 1.0 {
+            // As on a screen that loses its hold for a moment: red at one side, cyan at the other.
+            let step = (k * 6.0) as usize;
+            let aside = [3.0, -2.0, 2.0, -1.0, 1.0, 0.0][step.min(5)] * s;
+            for (by, color) in [(aside, self.look.bad), (-aside, self.look.accent)] {
+                c.text(self.font(14.0, Weight::Semibold), title, Rect::new(line.x + by, line.y - rise, line.w, line.h), color.alpha(0.55), Align::Left);
+            }
+        }
+        c.text(self.font(14.0, Weight::Semibold), title, line, self.look.text.alpha(k), Align::Left);
         let mut at_x = x;
         for (i, (text, hit)) in second.into_iter().zip([Hit::ToArtist, Hit::ToAlbum]).enumerate().filter(|(_, (text, _))| !text.is_empty()) {
             let line = Rect::new(at_x, d.y + 23.0 * s + rise, l.seek.right() - at_x, 18.0 * s);
@@ -367,6 +386,7 @@ impl Ui {
 
     /// The song's picture, with bars that move with the music. Painted alone when only they have moved. Where it is.
     pub fn paint_art(&mut self, c: &mut Canvas) -> Rect {
+        c.shape = self.look.shape();
         self.make_pictures();
         let (s, r) = (self.scale, self.strip().art);
         c.fill(r, self.look.deck);

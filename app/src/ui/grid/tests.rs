@@ -188,7 +188,7 @@ fn what_moves() {
     // Every cover that is seen is wanted once; then they are there.
     let wishes = ui.missing();
     assert!(wishes.len() >= 24 && wishes.iter().all(|w| w.key.1 == 160 && w.radius == 0.0));
-    wishes.into_iter().for_each(|w| ui.set_thumb(w.key, tile(160, 0.0, rgb(42, 130, 246), WHITE, 0.0)));
+    wishes.into_iter().for_each(|w| ui.set_thumb(w.key, tile(160, Shape::Round, 0.0, rgb(42, 130, 246), WHITE, 0.0)));
     step(&mut ui, 300);
     paint(&mut ui);
     assert!(ui.missing().is_empty());
@@ -284,7 +284,7 @@ fn keys_and_the_way_back() {
     }
     // Back before the cover has arrived: it doesn't fly again. What is lifted is what is under the mouse.
     let wishes = { let (mut pixels, mut text) = (vec![0u8; 1180 * 720 * 4], crate::text::Text::new()); ui.paint(&mut Canvas::new(&mut pixels, 1180, 720, &mut text).unwrap()); ui.missing() };
-    wishes.into_iter().for_each(|w| ui.set_thumb(w.key, tile(160, 0.0, rgb(42, 130, 246), WHITE, 0.0)));
+    wishes.into_iter().for_each(|w| ui.set_thumb(w.key, tile(160, Shape::Round, 0.0, rgb(42, 130, 246), WHITE, 0.0)));
     let p = card(&ui, 1);
     click(&mut ui, p);
     ui.step(ui.motion.clock + MS * 40);
