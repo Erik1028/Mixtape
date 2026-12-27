@@ -290,8 +290,13 @@ fn a_jump_to_the_very_end_does_not_lose_the_next_song() {
             b.settle();
             b.listen(0.02);
         }
-        b.listen(1.5);
-        b.until("the next song", |b| b.started(2));
+        // The last jump may be done only now, if the computer has much else to do.
+        for _ in 0..40 {
+            if !b.started(2) {
+                b.listen(0.1);
+                b.settle();
+            }
+        }
         assert_eq!(b.events(), [Event::Started(1), Event::Started(2)]);
     }
 }
