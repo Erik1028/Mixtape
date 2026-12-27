@@ -1,8 +1,10 @@
 //! The engine from the command line. It never writes to an iPod: it reads the database it is given, and all it changes
 //! is a copy in memory. `fuzz`, `edits` and `sign` print what `compare/` prints for the C# app, line for line.
 
+use mixtape_core::artwork::Picture;
 use mixtape_core::device::{Device, System};
 use mixtape_core::edit::{Cover, Database, NewTrack, TrackEdit};
+use mixtape_core::pictures::{Of, Pictures, Whose, fitted};
 use mixtape_core::play_counts::{self, Entry};
 use mixtape_core::read::Library;
 use mixtape_core::{mac_time, sign};
@@ -10,6 +12,7 @@ use sha1::{Digest, Sha1};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::path::Path;
 use std::time::Instant;
 
 fn main() {
@@ -24,8 +27,9 @@ fn main() {
         ["sign", db, seed, count] => signatures(db, number(seed), number(count)),
         ["ipods", folder] => ipods(folder),
         ["bench", db, songs] => bench(db, number(songs)),
+        ["pictures", root, of, what, ref with @ ..] => pictures(Path::new(root), of, what, with),
         _ => {
-            eprintln!("mixtape-cli list|dump|check <iTunesDB>\nmixtape-cli fuzz|edits|sign <iTunesDB> <seed> <count>\nmixtape-cli bench <iTunesDB> <songs>\nmixtape-cli ipods <a folder with folders like iPods, or a drive>");
+            eprintln!("mixtape-cli list|dump|check <iTunesDB>\nmixtape-cli fuzz|edits|sign <iTunesDB> <seed> <count>\nmixtape-cli bench <iTunesDB> <songs>\nmixtape-cli ipods <a folder with folders like iPods, or a drive>\nmixtape-cli pictures <a folder like an iPod> photos|songs add <width>x<height>... | delete <number>... | list");
             std::process::exit(2);
         }
     };
@@ -94,6 +98,41 @@ fn ipods(folder: &str) -> Done {
         let system = System::find(&root).name().unwrap_or("Apple".into());
         writeln!(out, "{name}|{:?}|{}|{}|{}|{}|{}|{:?}|{matches}|{system}", d.generation, text(d.model), text(d.known_by), text(d.model_number.as_deref()),
             text(d.serial.as_deref()), text(d.guid.as_deref()), d.scheme)?;
+    }
+    say(&out)
+}
+
+/// Pictures of one colour onto a folder like an iPod, never a drive; as in compare/pictures/Program.cs.
+fn pictures(root: &Path, of: &str, what: &str, with: &[&str]) -> Done {
+    if std::path::absolute(root)?.parent().is_none() {
+        return Err("a drive".into());
+    }
+    let device = Device::find(root, 0).ok_or("no iPod")?;
+    let of = if of == "photos" { Of::Photos } else { Of::Songs };
+    let mut all = Pictures::open(root, of, device.generation)?;
+    let mut out = String::new();
+    match what {
+        "add" => {
+            for size in with {
+                let (width, height) = size.split_once('x').map(|(w, h)| (number(w) as u32, number(h) as u32)).ok_or("no size")?;
+                let ready: Vec<_> = all.sizes().iter().map(|s| {
+                    let (width, height) = fitted(*s, width, height);
+                    Picture { width, height, rgb: [200, 100, 50].repeat((width * height) as usize) }
+                }).collect();
+                let own = width as u64 * 1000 + height as u64;
+                let (id, bytes) = all.add(&ready, if of == Of::Photos { Whose::Taken(1_800_000_000) } else { Whose::Song(own) }, own)?;
+                if of == Of::Songs {
+                    writeln!(out, "{id} {bytes}")?;
+                }
+            }
+            all.save()?;
+        }
+        "delete" => {
+            all.remove(&with.iter().map(|n| number(n) as u32).collect());
+            all.save()?;
+        }
+        "tidy" => all.tidy()?,
+        _ => all.list().iter().for_each(|p| out += &format!("{}: {}\n", p.id, all.where_is(p.id))),
     }
     say(&out)
 }

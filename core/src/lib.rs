@@ -9,6 +9,7 @@ pub mod device;
 pub mod edit;
 pub mod hash58;
 mod order;
+pub mod pictures;
 pub mod play_counts;
 pub mod put;
 pub mod read;

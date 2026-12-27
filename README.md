@@ -12,8 +12,9 @@ Mixtape's next version. Until it can do all that the C# app can, that one stays 
 | 2e. Copying songs and playlists from it to this computer | done, tried on folders like iPods only |
 | 2f. Playlists by rules, and its own page: the Doctor, tidying of tags, notes, going back to an earlier list, a report | done, tried on folders like iPods only |
 | 3. The player | plays without gaps or fades songs into each other, all equally loud if wished, equalizer; finds its way back when the sound output goes |
-| 4. The window | the music folder, albums, artists, playlists, search, iPods, a menu on the right button, the player and its sound, the queue, lyrics, a sleep timer, settings, a small window, Windows' media buttons, covers as a grid, several songs at once, Home, Listening, stars and counts of plays; what changes moves |
-| 5. Still only in the C# app | Cover Flow, the other looks and colors, Hungarian, covers from the internet, videos and photos, covers for the iPod, Discord, the phone |
+| 4. The window | the music folder, albums, artists, playlists, search, iPods, a menu on the right button, the player and its sound, the queue, lyrics, a sleep timer, settings, a small window, Windows' media buttons, covers as a grid, several songs at once, Home, Listening, stars and counts of plays, Cover Flow, covers from the internet, Discord, three looks, English and Hungarian; what changes moves |
+| 5. Covers and photos in an iPod's own form | the engine only (`core/src/pictures.rs`), the same as the C# app byte for byte; nothing in the window yet |
+| 6. Still only in the C# app | videos and photos, covers for the iPod, Opus and WMA, the phone, what an iPod with Encore OS takes |
 
     cargo build --release                                  target\release\mixtape-cli.exe
     cargo build --release -p mixtape-app                   target\release\mixtape-rust.exe, the window
@@ -24,6 +25,8 @@ Mixtape's next version. Until it can do all that the C# app can, that one stays 
     dotnet build compare\compare.csproj -c Release         the C# side; needs ..\Mixtape-phone built (or -p:AppDir=...)
     python -I compare\run.py <iTunesDB>                    both side by side: random edits, signatures, damaged files
     python -I compare\ipods.py <iTunesDB>                  both on many folders made to look like all kinds of iPods
+    dotnet build compare\pictures -c Release               the C# app's code for photos and covers
+    python -I compare\pictures.py                          both put the same pictures on such folders
 
 `mixtape-cli` only reads: every edit it makes is to a copy in memory.
 
@@ -88,6 +91,13 @@ title and the length of the song that plays go there, and only while the words a
 What changes in the window moves for a moment (`app/src/ui/motion.rs`): what is seen now is compared with what was seen before,
 so whatever changes something needs to know nothing about it. Nothing moves if Windows is told to show no animations. While
 music plays only the bars over the cover are painted 30 times a second, and nothing at all when it is paused.
+
+The looks (`app/src/look.rs`, Settings, Appearance): the modern one in several colors; "Cyber", nearly black with corners cut
+off; and "Windows 95" (`app/src/ui/old.rs`), with menus, a tree and letters without smooth edges, in 256 colors if wished, where
+nothing moves. All three have the same pages and buttons at the same places as far as they can.
+
+What people read is English in the source; `app/src/words/hu.rs` has the Hungarian for each text, and a test sees to it that
+none is missing. The language is that of Windows until another one is chosen (Settings, Music).
 
 The small window (`app/src/ui/mini.rs`) is the strip of the big one, laid out for less room, in a window of its own that stays over
 all others. The big one is hidden meanwhile, and its cross brings that back.

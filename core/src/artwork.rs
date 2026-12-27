@@ -106,13 +106,16 @@ fn picture(pixels: &[u8], t: &Thumb) -> Option<Picture> {
         (pad < end).then_some((pad, end))
     };
     let ((left, right), (top, bottom)) = part(t.pad.0, t.end.0, wide).zip(part(t.pad.1, t.end.1, high))?;
-    let color = |i: u32| {
-        let p = u16::from_le_bytes([pixels[2 * i as usize], pixels[2 * i as usize + 1]]);
-        let (r, g, b) = ((p >> 11) as u8, (p >> 5 & 0x3F) as u8, (p & 0x1F) as u8);
-        [r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2]
-    };
+    let color = |i: u32| color([pixels[2 * i as usize], pixels[2 * i as usize + 1]]);
     let rgb = (top..bottom).flat_map(|y| (left..right).flat_map(move |x| color(y * wide + x))).collect();
     Some(Picture { width: right - left, height: bottom - top, rgb })
+}
+
+/// 5 bits of red, 6 of green and 5 of blue.
+pub(crate) fn color(pixel: [u8; 2]) -> [u8; 3] {
+    let p = u16::from_le_bytes(pixel);
+    let (r, g, b) = ((p >> 11) as u8, (p >> 5 & 0x3F) as u8, (p & 0x1F) as u8);
+    [r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2]
 }
 
 #[cfg(test)]

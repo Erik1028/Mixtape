@@ -1,5 +1,7 @@
 /target
 /compare/bin
 /compare/obj
+/compare/pictures/bin
+/compare/pictures/obj
 /out
 /dist
