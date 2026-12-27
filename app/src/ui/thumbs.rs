@@ -140,13 +140,16 @@ impl Ui {
         } else if !t.missing.iter().any(|m| m.key == key) {
             t.missing.push(Wish { key: key.clone(), shape: self.look.shape(), radius, song: song.clone(), others: vec![] });
         }
-        if shows < 1.0 {
+        if shows < 1.0 && self.look.is_classic() {
+            self.no_cover(c, r);
+        } else if shows < 1.0 {
             c.round(r, radius, self.look.panel);
             c.icon(Icon::Note, r, r.w * 0.45, self.look.faint.alpha(0.8));
         }
         if let Some(picture) = t.have.get(&key).and_then(|t| t.picture.as_ref()) {
             c.image_inside(picture, r.x, r.y, shows);
         }
+        self.deeper(c, r);
         shows > 0.0
     }
 

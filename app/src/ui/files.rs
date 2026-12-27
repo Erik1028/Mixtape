@@ -98,15 +98,25 @@ impl Ui {
         let k = self.motion.at(Thing::Files, 1.0);
         let (w, h) = ((either(440.0, 480.0) * s).min(self.size.0 - 64.0 * s).round(), (210.0 * s).min(self.size.1 - 48.0 * s).round());
         let r = Rect::new(((self.size.0 - w) / 2.0).round(), ((self.size.1 - h) / 2.0).round(), w, h);
-        c.fill(c.whole(), self.look.veil.alpha(0.72 * k));
+        self.dim(c, 0.72 * k);
         c.veiled(r, k, 8.0 * (1.0 - k) * s, |c| {
             let color = if refuses.is_some() { self.look.warn } else { self.look.accent };
-            c.round(r, 22.0 * s, mix(self.look.panel, color, 0.10));
-            c.dashed(r.inset(2.0 * s, 2.0 * s), 20.0 * s, 2.5 * s, color);
+            let (old, icon) = (self.look.is_classic(), if refuses.is_some() { Icon::Close } else { Icon::Down });
+            if old {
+                c.fill(r, self.look.card);
+                self.raised(c, r);
+            } else {
+                c.round(r, 22.0 * s, mix(self.look.panel, color, 0.10));
+                c.dashed(r.inset(2.0 * s, 2.0 * s), 20.0 * s, 2.5 * s, color);
+            }
             let top = r.y + (h - 134.0 * s) / 2.0;
             let round = Rect::new(r.x, top, r.w, 52.0 * s);
-            c.circle(r.x + r.w / 2.0, top + 26.0 * s, 26.0 * s, color);
-            c.icon(if refuses.is_some() { Icon::Close } else { Icon::Down }, round, 26.0 * s, self.look.on_accent);
+            if old {
+                c.sign(icon, round, 34.0 * s, color);
+            } else {
+                c.circle(r.x + r.w / 2.0, top + 26.0 * s, 26.0 * s, color);
+                c.icon(icon, round, 26.0 * s, self.look.on_accent);
+            }
             c.text(self.font(19.0, Weight::Semibold), &title, Rect::new(r.x + 20.0 * s, top + 66.0 * s, r.w - 40.0 * s, 30.0 * s), self.look.text, Align::Centre);
             c.text(self.font(13.5, Weight::Regular), &note, Rect::new(r.x + 20.0 * s, top + 100.0 * s, r.w - 40.0 * s, 24.0 * s), self.look.subtle, Align::Centre);
         });

@@ -197,6 +197,9 @@ impl Ui {
     pub(super) fn paint_side(&self, c: &mut Canvas, l: &Places) {
         let Some(r) = l.side else { return };
         c.round(r, 10.0 * self.scale, self.look.card);
+        if self.look.is_classic() {
+            self.raised(c, r);
+        }
         self.paint_queue(c, r);
         self.frame(c, r, 10.0);
     }
@@ -205,6 +208,11 @@ impl Ui {
         let s = self.scale;
         for (i, (name, r)) in [t("Up next"), t("History")].iter().zip(self.queue_tabs(all)).enumerate() {
             let (is, warm) = (self.past == (i == 1), self.warm(Hit::QueueTab(i as u8)));
+            if self.look.is_classic() {
+                let at = self.plate_of(c, r.inset(1.0 * s, 2.0 * s), self.pressed == Hit::QueueTab(i as u8), is, false);
+                c.text(self.font(13.0, Weight::Regular), name, at, self.look.text, Align::Centre);
+                continue;
+            }
             if is || warm > 0.0 {
                 c.round(r, 7.0 * s, if is { self.look.accent.alpha(0.28) } else { self.look.hover.alpha(warm) });
             }
@@ -214,6 +222,10 @@ impl Ui {
             c.text(self.font(13.0, Weight::Regular), t("Clear"), self.queue_clear(all), mix(self.look.subtle, self.look.text, self.warm(Hit::QueueClear)), Align::Centre);
         }
         let list = self.queue_list(all);
+        if self.look.is_classic() {
+            let r = Rect::new(all.x + 5.0 * s, list.y - 3.0 * s, all.w - 10.0 * s, list.h + 6.0 * s);
+            self.hollow(c, r);
+        }
         c.inside(list, PLAYS * s, |c| self.paint_entries(c, all, list));
         let most = self.most_queue_scroll();
         if most > 0.0 {
@@ -245,13 +257,13 @@ impl Ui {
                     if self.look.is_cyber() { self.caption(c, text, r) } else { c.text(tiny, text, r, self.look.faint, Align::Left); }
                 }
                 Entry::Plays(t) => {
-                    c.round(r.inset(0.0, 1.0 * s), 7.0 * s, self.look.accent.alpha(0.16));
+                    c.round(r.inset(0.0, 1.0 * s), 7.0 * s, if self.look.is_classic() { old::HALF } else { self.look.accent.alpha(0.16) });
                     song(c, t, r, 40.0, self.look.bright, 10.0);
                 }
                 Entry::Song(hit, t) => {
                     let taken = drag.is_some_and(|d| hit == Hit::Waits(d.from as u16));
                     let over = self.hover == hit || matches!((hit, self.hover), (Hit::Waits(a), Hit::QueueDrop(b)) if a == b);
-                    if over && drag.is_none() || taken {
+                    if over && drag.is_none() && !self.look.is_classic() || taken {
                         c.round(r.inset(0.0, 1.0 * s), 7.0 * s, self.look.hover);
                     }
                     let can_go = matches!(hit, Hit::Waits(_)) && over && drag.is_none();

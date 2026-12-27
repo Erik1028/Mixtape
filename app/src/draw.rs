@@ -1,5 +1,6 @@
 //! Drawing into a window's pixels: blue, green, red and a byte for nothing, as Windows wants them.
 
+use crate::pixels::{self, Small};
 use crate::text::{Font, Text};
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Stroke, Transform};
 
@@ -94,6 +95,13 @@ impl Ground {
     }
 }
 
+impl Shape {
+    /// The old look: whole pixels, and nothing between two colors.
+    pub fn is_square(self) -> bool {
+        matches!(self, Shape::Square | Shape::Coarse)
+    }
+}
+
 pub struct Canvas<'a> {
     pixels: PixmapMut<'a>,
     pub shape: Shape,
@@ -115,6 +123,12 @@ fn paint(c: Color) -> Paint<'static> {
     // Red and blue change places: the pixels are the other way round.
     paint.set_color_rgba8(c.2, c.1, c.0, (c.3 * 255.0).round() as u8);
     paint
+}
+
+/// The same with all its edges between two pixels.
+fn whole(r: Rect) -> Rect {
+    let (x, y) = (r.x.round(), r.y.round());
+    Rect::new(x, y, r.right().round() - x, r.bottom().round() - y)
 }
 
 /// How much of the lower right corner is cut off instead of so round a one.
@@ -228,6 +242,9 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn round(&mut self, r: Rect, radius: f32, c: Color) {
+        if self.shape.is_square() {
+            return self.fill(whole(r), c);
+        }
         let r = r.common(&self.clip);
         if r.w > 0.0 && r.h > 0.0 && let Some(path) = rounded(self.shape, r, radius) {
             self.pixels.fill_path(&path, &paint(c), FillRule::Winding, Transform::from_translate(0.0, self.lower), None);
@@ -236,12 +253,56 @@ impl<'a> Canvas<'a> {
 
     /// The line around a rounded rectangle, one pixel wide, inside it.
     pub fn outline(&mut self, r: Rect, radius: f32, c: Color) {
+        if self.shape.is_square() {
+            return self.ring(r, 1.0, c, c);
+        }
         if let Some(path) = rounded(self.shape, r.inset(0.5, 0.5), radius - 0.5) {
             self.pixels.stroke_path(&path, &paint(c), &Stroke::default(), Transform::from_translate(0.0, self.lower), None);
         }
     }
 
     /// A color between so many points.
+    /// A line around it on whole pixels: of one color above and at the left, of another at the right and below.
+    pub fn ring(&mut self, r: Rect, w: f32, light: Color, dark: Color) {
+        let r = whole(r);
+        self.fill(Rect::new(r.x, r.y, r.w - w, w), light);
+        self.fill(Rect::new(r.x, r.y + w, w, r.h - 2.0 * w), light);
+        self.fill(Rect::new(r.x, r.bottom() - w, r.w, w), dark);
+        self.fill(Rect::new(r.right() - w, r.y, w, r.h - w), dark);
+    }
+
+    /// Every other pixel in one color, those between them in the other.
+    pub fn checkered(&mut self, r: Rect, a: Color, b: Color) {
+        let r = whole(r).common(&self.clip).common(&self.whole());
+        let across = self.pixels.width() as usize;
+        let (left, right) = (r.x as usize, r.right().max(r.x) as usize);
+        for y in r.y as usize..r.bottom().max(r.y) as usize {
+            let row = &mut self.pixels.data_mut()[(y * across + left) * 4..(y * across + right) * 4];
+            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let c = if (left + x + y).is_multiple_of(2) { a } else { b };
+                *pixel = [c.2, c.1, c.0, 255];
+            }
+        }
+    }
+
+    /// A picture of letters in the middle of `r`, each pixel of it `k` wide. `alone`: only what is dark of it, in this color.
+    pub fn small(&mut self, rows: &[&str], r: Rect, k: f32, alone: Option<Color>) {
+        let (wide, high) = (rows.first().map_or(0, |r| r.len()) as f32 * k, rows.len() as f32 * k);
+        let (left, top) = ((r.x + (r.w - wide) / 2.0).round(), (r.y + (r.h - high) / 2.0).round());
+        for (y, row) in rows.iter().enumerate() {
+            let mut from = 0;
+            for part in row.as_bytes().chunk_by(|a, b| a == b) {
+                let place = Rect::new(left + from as f32 * k, top + y as f32 * k, part.len() as f32 * k, k);
+                from += part.len();
+                match (pixels::color(part[0]), alone) {
+                    (Some(c), None) => self.fill(place, c),
+                    (Some(c), Some(alone)) if c.0 as u32 + c.1 as u32 + (c.2 as u32) < 390 => self.fill(place, alone),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     pub fn shape_of(&mut self, points: &[(f32, f32)], c: Color) {
         let mut path = PathBuilder::new();
         points.iter().enumerate().for_each(|(i, (x, y))| if i == 0 { path.move_to(*x, *y) } else { path.line_to(*x, *y) });
@@ -274,6 +335,7 @@ impl<'a> Canvas<'a> {
 
     pub fn circle(&mut self, x: f32, y: f32, radius: f32, c: Color) {
         if let Some(path) = PathBuilder::from_circle(x, y, radius) {
+            let paint = |c| Paint { anti_alias: !self.shape.is_square(), ..paint(c) };
             self.pixels.fill_path(&path, &paint(c), FillRule::Winding, Transform::from_translate(0.0, self.lower), None);
         }
     }
@@ -290,6 +352,7 @@ impl<'a> Canvas<'a> {
             if i == 0 { line.move_to(x, y) } else { line.line_to(x, y) }
         }
         if let Some(path) = line.finish().filter(|_| to > from) {
+            let paint = |c| Paint { anti_alias: !self.shape.is_square(), ..paint(c) };
             self.pixels.stroke_path(&path, &paint(c), &Stroke { width, ..Stroke::default() }, Transform::from_translate(0.0, self.lower), None);
         }
     }
@@ -450,9 +513,22 @@ impl<'a> Canvas<'a> {
 
     /// An icon in the middle of `r`, `size` pixels big.
     pub fn icon(&mut self, icon: Icon, r: Rect, size: f32, c: Color) {
+        if self.shape.is_square() && icon == Icon::Star {
+            return self.small(&pixels::STAR, r, (size / 13.0).round().max(1.0), Some(c));
+        }
+        // What is white stands on something dark, and those pictures are for light ground.
+        if self.shape.is_square() && let Some(small) = icon.small().filter(|_| (c.0, c.1, c.2) != (255, 255, 255)) {
+            return self.small(small.rows(), r, (size / 16.0).round().max(1.0), None);
+        }
+        self.sign(icon, r, size, c);
+    }
+
+    /// The same, but never as one of the small pictures.
+    pub fn sign(&mut self, icon: Icon, r: Rect, size: f32, c: Color) {
         let k = size / 16.0;
         let at = Transform::from_row(k, 0.0, 0.0, k, r.x + (r.w - size) / 2.0, r.y + self.lower + (r.h - size) / 2.0);
         let (filled, lines) = icon.paths(self.shape);
+        let paint = |c| Paint { anti_alias: !self.shape.is_square(), ..paint(c) };
         if let Some(path) = filled.finish() {
             self.pixels.fill_path(&path, &paint(c), FillRule::EvenOdd, at, None);
         }
@@ -524,6 +600,31 @@ pub enum Icon {
 }
 
 impl Icon {
+    /// What it is in the old look, if somebody drew it.
+    fn small(self) -> Option<Small> {
+        Some(match self {
+            Icon::Home => Small::Home,
+            Icon::Ipod => Small::Ipod,
+            Icon::Note => Small::Songs,
+            Icon::Disc => Small::Album,
+            Icon::Person => Small::Artist,
+            Icon::Bars => Small::Chart,
+            Icon::List => Small::List,
+            Icon::Lyrics => Small::Lyrics,
+            Icon::Queue => Small::Queue,
+            Icon::Wand => Small::Wand,
+            Icon::Sound => Small::Sliders,
+            Icon::Speaker => Small::Speaker,
+            Icon::Muted => Small::Muted,
+            Icon::Flow => Small::Flow,
+            Icon::Gear => Small::Gear,
+            Icon::Shuffle => Small::Shuffle,
+            Icon::Repeat => Small::Repeat,
+            Icon::RepeatOne => Small::RepeatOne,
+            _ => return None,
+        })
+    }
+
     /// What is filled and what is drawn as lines, on a field of 16 by 16.
     fn paths(self, corners: Shape) -> (PathBuilder, PathBuilder) {
         let rounded = |r: Rect, radius: f32| rounded(corners, r, radius);
@@ -747,7 +848,55 @@ pub fn picture(image: &image::RgbaImage, size: u32, shape: Shape, radius: f32) -
         let alpha = to[3] as u32 * from[3] as u32 / 255;
         *to = [from[2], from[1], from[0], 255].map(|c| (c as u32 * alpha / 255) as u8);
     }
+    if shape == Shape::Coarse {
+        coarsen(&mut out);
+    }
     Some(out)
+}
+
+/// As a screen with 256 colors showed a picture: six steps of red, green and blue, rounded differently from pixel to pixel.
+fn coarsen(picture: &mut Pixmap) {
+    let wide = picture.width() as usize;
+    for (y, row) in picture.data_mut().chunks_exact_mut(wide * 4).enumerate() {
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            coarse(pixel, x, y);
+        }
+    }
+}
+
+/// The same for columns, the first of which is the `left`th.
+pub fn coarsen_columns(pixels: &mut [[u8; 4]], high: usize, left: usize) {
+    for (x, column) in pixels.chunks_exact_mut(high).enumerate() {
+        for (y, pixel) in column.iter_mut().enumerate() {
+            coarse(pixel, left + x, y);
+        }
+    }
+}
+
+fn coarse(pixel: &mut [u8; 4], x: usize, y: usize) {
+    /// Those that such a screen had besides.
+    const OWN: [[u8; 3]; 6] = [[128, 128, 128], [192, 192, 192], [192, 220, 192], [240, 202, 166], [240, 251, 255], [164, 160, 160]];
+    const STEPS: [[u32; 8]; 8] = {
+        let mut steps = [[0; 8]; 8];
+        let mut i = 0;
+        while i < 64 {
+            let (x, y, mut bit) = (i % 8, i / 8, 0);
+            while bit < 3 {
+                steps[y][x] = steps[y][x] << 2 | (((x ^ y) >> bit & 1) << 1 | (y >> bit & 1)) as u32;
+                bit += 1;
+            }
+            i += 1;
+        }
+        steps
+    };
+    let [b, g, r, alpha] = *pixel;
+    let is_dark = [b, g, r].iter().all(|c| matches!(c, 0 | 128));
+    if alpha < 255 || is_dark || OWN.contains(&[b, g, r]) {
+        return;
+    }
+    let up = (2 * STEPS[y % 8][x % 8] + 1) * 51;
+    let step = |c: u8| (((c as u32 * 128 + up) / 6528).min(5) * 51) as u8;
+    *pixel = [step(b), step(g), step(r), 255];
 }
 
 /// A square picture in another size, with such corners; `light` lets white shine over it, up to 1.
@@ -770,8 +919,11 @@ pub fn fitted(from: &Pixmap, size: u32, shape: Shape, radius: f32, light: f32) -
             }
         }
     }
-    if radius > 0.0 {
-        round_off(&mut out, shape, radius);
+    match shape {
+        Shape::Square => {}
+        Shape::Coarse => coarsen(&mut out),
+        _ if radius > 0.0 => round_off(&mut out, shape, radius),
+        _ => {}
     }
     Some(out)
 }

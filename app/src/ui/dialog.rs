@@ -417,7 +417,7 @@ impl Ui {
         let field = at.lines.iter().map(|l| l.1).chain(at.pad).position(|r| r.has(p)).map(|i| Hit::Field(i as u8));
         let star = at.stars.iter().flatten().position(|r| r.has(p)).map(|i| Hit::Star(i as u8 + 1));
         at.all.has(p).then(|| match () {
-            () if at.cancel.has(p) => Hit::Cancel,
+            () if at.cancel.has(p) || d.buttons().0.is_some() && self.close_box(at.all).has(p) => Hit::Cancel,
             () if at.go.has(p) => Hit::Go,
             () if at.other.is_some_and(|r| r.has(p)) => Hit::Other,
             () => field.or(star).or_else(|| self.rule_hit(at.rules.as_ref()?, p)).or_else(|| self.choice_hit(d.choices.as_ref()?, at.choices.as_ref()?, p)).unwrap_or(Hit::Question),
@@ -652,7 +652,7 @@ impl Ui {
         let Some(mut d) = self.dialog.take() else { return };
         let (s, at) = (self.scale, self.spots(&d));
         let k = self.motion.at(Thing::Dialog, 1.0);
-        c.fill(c.whole(), self.look.veil.alpha(0.55 * k));
+        self.dim(c, 0.55 * k);
         if let What::Looking(_, since, before) = &mut d.what && since.elapsed() < SOON {
             if let Some(before) = before {
                 let at = self.spots(before);
@@ -670,7 +670,9 @@ impl Ui {
         self.floating(c, at.all, 12.0, self.look.panel, self.look.thumb);
         let line = |y: f32| Rect::new(at.all.x + 20.0 * s, at.all.y + y * s, at.all.w - 40.0 * s, 24.0 * s);
         let (title, note) = d.choices.as_ref().and_then(|c| c.about()).unwrap_or((&d.title, &d.note));
-        c.text(self.font(17.0, Weight::Semibold), title, line(15.0), self.look.text, Align::Left);
+        if !self.titled(c, at.all, title, d.buttons().0.map(|_| Hit::Cancel)) {
+            c.text(self.font(17.0, Weight::Semibold), title, line(15.0), self.look.text, Align::Left);
+        }
         c.text(self.font(14.0, Weight::Regular), note, line(42.0), if d.warns { self.look.warn } else { self.look.subtle }, Align::Left);
         let ready = d.is_ready();
         self.paint_rules(c, d, at);
@@ -725,8 +727,7 @@ impl Ui {
 
     fn paint_field(&self, c: &mut Canvas, line: &mut Line, r: Rect, on: bool) {
         let s = self.scale;
-        c.round(r, 7.0 * s, self.look.card);
-        c.outline(r, 7.0 * s, if on { self.look.accent } else { self.look.frame });
+        self.ink_field(c, r, on);
         let (inner, font, field) = (self.inner(r), self.font(14.0, Weight::Regular), &mut line.field);
         let text = field.text();
         if field.stops.is_empty() {

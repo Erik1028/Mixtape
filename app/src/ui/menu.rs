@@ -55,6 +55,11 @@ pub(super) enum Pick {
     Sort(smart::Sort),
     Field(u8, smart::Field),
     Is(u8, smart::How),
+    /// In the menus of the old look: the same as a click on something, or as a key; a page of the settings; and the end.
+    Click(Hit),
+    Press(Key),
+    Page(u8),
+    Exit,
 }
 
 struct Item {
@@ -91,11 +96,13 @@ pub(super) struct Menu {
     pub(super) wide: f32,
     /// The first item that is seen, if there are more than fit.
     first: usize,
+    /// The how manyth of the old look's menus it is.
+    pub(super) top: Option<u8>,
 }
 
 impl Menu {
     fn new(at: (f32, f32), about: About, songs: Vec<Arc<Track>>) -> Menu {
-        Menu { at, items: vec![], about, songs, whiches: vec![], up: false, wide: WIDTH, first: 0 }
+        Menu { at, items: vec![], about, songs, whiches: vec![], up: false, wide: WIDTH, first: 0, top: None }
     }
 
     /// Under a button.
@@ -486,26 +493,39 @@ impl Ui {
         self.ipods.iter().position(|(i, _)| track.path.starts_with(&i.root))
     }
 
+    /// How high an item is, a line between two, and the edge.
+    fn menu_sizes(&self) -> (f32, f32, f32) {
+        let (item, gap, edge) = if self.look.is_classic() { (20.0, 8.0, 3.0) } else { (ITEM, GAP, EDGE) };
+        ((item * self.scale).round(), (gap * self.scale).round(), (edge * self.scale).round())
+    }
+
+    /// The first item that can be chosen is under the hand of who came by a key.
+    pub(super) fn first_item(&mut self) {
+        self.hover = Hit::None;
+        self.walk(1);
+    }
+
     /// All of it, and each item, the line above it not included. If there are more than fit, those that aren't seen
     /// have no size.
     pub(super) fn menu_places(&self, menu: &Menu) -> (Rect, Vec<Rect>) {
         let s = |v: f32| (v * self.scale).round();
         let gaps = menu.items.iter().filter(|i| i.line).count();
         let (room, near) = (self.size, s(8.0));
-        let (w, h) = (s(menu.wide), s(ITEM) * menu.items.len() as f32 + s(GAP) * gaps as f32 + 2.0 * s(EDGE));
+        let (item, gap, edge) = self.menu_sizes();
+        let (w, h) = (s(menu.wide), item * menu.items.len() as f32 + gap * gaps as f32 + 2.0 * edge);
         let h = h.min(room.1 - 2.0 * near);
-        let x = menu.at.0.min(room.0 - w - near).max(near);
+        let x = menu.at.0.min(room.0 - w - near).max(if menu.top.is_some() { 0.0 } else { near });
         // Above the mouse if there is no room under it.
         let y = if menu.at.1 + h + near <= room.1 && !menu.up { menu.at.1 } else { menu.at.1 - h }.min(room.1 - h - near).max(near);
         let all = Rect::new(x.round(), y.round(), w, h);
-        let mut top = all.y + s(EDGE);
-        let items = menu.items.iter().enumerate().map(|(i, item)| {
+        let mut top = all.y + edge;
+        let items = menu.items.iter().enumerate().map(|(i, one)| {
             if i < menu.first {
                 return Rect::default();
             }
-            top += s(ITEM) + if item.line && i > menu.first { s(GAP) } else { 0.0 };
-            let r = Rect::new(all.x + s(EDGE), top - s(ITEM), w - 2.0 * s(EDGE), s(ITEM));
-            if r.bottom() <= all.bottom() - s(EDGE) + 0.5 { r } else { Rect::default() }
+            top += item + if one.line && i > menu.first { gap } else { 0.0 };
+            let r = Rect::new(all.x + edge, top - item, w - 2.0 * edge, item);
+            if r.bottom() <= all.bottom() - edge + 0.5 { r } else { Rect::default() }
         });
         let items = items.collect();
         (all, items)
@@ -555,6 +575,8 @@ impl Ui {
                     self.walk(1); // if it is another one now
                 }
             }
+            Key::Left if self.menu.as_ref().is_some_and(|m| m.top.is_some()) => self.turn_top(-1),
+            Key::Right => self.turn_top(1),
             Key::Escape | Key::Backspace | Key::Left | Key::Menu => drop(self.close_menu()),
             _ => {}
         }
@@ -594,6 +616,13 @@ impl Ui {
             songs.retain(|t| !t.gone);
         }
         match (item.pick, menu.about) {
+            (Pick::Click(hit), _) => self.click(hit, self.mouse, false, acts),
+            (Pick::Press(key), _) => self.key(key, acts),
+            (Pick::Page(page), _) => {
+                self.open_prefs();
+                self.prefs = Some(page);
+            }
+            (Pick::Exit, _) => acts.push(Act::Close),
             (Pick::WordsAgain, _) => {
                 self.no_words();
                 acts.push(Act::Words(true));
@@ -703,6 +732,24 @@ impl Ui {
         c.veiled(all.inset(-13.0 * s, -13.0 * s), k, -6.0 * (1.0 - k) * s, |c| self.paint_items(c, menu, all, &items));
     }
 
+    fn paint_old_item(&self, c: &mut Canvas, item: &Item, r: Rect, lit: bool) {
+        let (s, font) = (self.scale, self.font(13.0, Weight::Regular));
+        if lit {
+            c.fill(r, self.look.accent);
+        }
+        let color = if lit { self.look.on_accent } else { self.look.text };
+        let (text, key) = item.text.split_once('\t').unwrap_or((&item.text, ""));
+        let inner = Rect::new(r.x + 20.0 * s, r.y, r.w - 32.0 * s, r.h);
+        let wide = if key.is_empty() { 0.0 } else { self.label(c, font, key, inner, color, Align::Right, !item.on) + 8.0 * s };
+        self.label(c, font, text, Rect::new(inner.x, inner.y, inner.w - wide, inner.h), color, Align::Left, !item.on);
+        if item.now {
+            c.sign(Icon::Tick, Rect::new(r.x + 3.0 * s, r.y, 14.0 * s, r.h), 11.0 * s, color);
+        }
+        if item.pick == Pick::AddTo {
+            c.sign(Icon::More, Rect::new(r.right() - 16.0 * s, r.y, 14.0 * s, r.h), 9.0 * s, color);
+        }
+    }
+
     fn paint_items(&self, c: &mut Canvas, menu: &Menu, all: Rect, items: &[Rect]) {
         let s = self.scale;
         self.paint_shadow(c, all, 9.0);
@@ -714,10 +761,16 @@ impl Ui {
             c.round(Rect::new(all.right() - 5.0 * s, line.y + line.h * menu.first as f32 / n, 3.0 * s, line.h * seen / n), 1.5 * s, self.look.thumb);
         }
         for (i, (item, r)) in menu.items.iter().zip(items.iter().copied()).enumerate().filter(|(_, (_, r))| r.w > 0.0) {
-            if item.line && i > menu.first {
+            if item.line && i > menu.first && self.look.is_classic() {
+                self.rule(c, r.x + s, r.y - 5.0 * s, r.w - 2.0 * s);
+            } else if item.line && i > menu.first {
                 c.fill(Rect::new(r.x + 6.0 * s, (r.y - GAP * s / 2.0).round(), r.w - 12.0 * s, s.round().max(1.0)), self.look.edge);
             }
             let lit = self.hover == Hit::Menu(i as u16);
+            if self.look.is_classic() {
+                self.paint_old_item(c, item, r, lit);
+                continue;
+            }
             if lit {
                 if self.look.is_cyber() {
                     c.fill(r, self.look.hover);

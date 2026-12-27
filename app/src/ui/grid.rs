@@ -195,7 +195,8 @@ impl Ui {
     pub(super) fn paint_card(&self, c: &mut Canvas, hit: Hit, marked: bool, g: &Group, second: &str, card: Rect) {
         let s = self.scale;
         let (r, lift) = (self.cover_of(card), self.warm(hit));
-        if marked {
+        let old = self.look.is_classic();
+        if marked && !old {
             c.round(card.inset(-6.0 * s, -6.0 * s), 10.0 * s, self.look.accent.alpha(0.30));
         }
         let by = (5.0 * lift * s).round();
@@ -212,13 +213,22 @@ impl Ui {
             self.paint_tile(c, color_of(&g.key), r, radius, light);
             self.paint_letters(c, if g.key.is_empty() { "" } else { &g.name }, r, card.w);
         });
+        self.deeper(c, r);
         let y = card.y + card.w;
-        c.text(self.font(13.0, Weight::Semibold), &g.name, Rect::new(card.x, y + 6.0 * s, card.w, 18.0 * s), self.look.text, Align::Left);
+        let (font, name) = (self.font(13.0, Weight::Semibold), Rect::new(card.x, y + 6.0 * s, card.w, 18.0 * s));
+        if marked && old {
+            let wide = (c.text.width(font, &g.name) as f32 + 4.0 * s).min(name.w + 2.0 * s);
+            c.round(Rect::new(name.x - 2.0 * s, name.y + s, wide, name.h - 2.0 * s), 0.0, self.look.accent);
+        }
+        c.text(font, &g.name, name, if marked && old { WHITE } else { self.look.text }, Align::Left);
         c.text(self.font(12.0, Weight::Regular), second, Rect::new(card.x, y + 24.0 * s, card.w, 16.0 * s), self.look.subtle, Align::Left);
     }
 
     /// The cards go softly under the head.
     pub(super) fn paint_fade(&self, c: &mut Canvas, l: &Places) {
+        if self.look.is_classic() {
+            return;
+        }
         let (high, k) = ((28.0 * self.scale).round(), (self.scroll / (24.0 * self.scale)).min(1.0));
         if k > 0.0 {
             for i in 0..high as usize {
@@ -229,6 +239,10 @@ impl Ui {
 
     /// The first letters of a name on its tile, or a note.
     pub(super) fn paint_letters(&self, c: &mut Canvas, name: &str, r: Rect, wide: f32) {
+        // There a missing cover is a disc, whatever its name is.
+        if self.look.is_classic() {
+            return;
+        }
         let letters = letters(name);
         if letters.is_empty() {
             c.icon(Icon::Note, r, r.w * 0.5, if self.look.is_cyber() { self.look.accent.alpha(0.6) } else { WHITE.alpha(0.3) });
@@ -262,12 +276,14 @@ impl Ui {
             if let Some(four) = self.four(&faces, r.w as u32, radius) {
                 c.image(&four, r.x, r.y, 1.0);
             }
+            self.deeper(c, r);
             return true;
         }
         self.paint_cover(c, *song, r, radius, 0.0, |c| {
             self.paint_tile(c, color_of(key), r, radius, 0.0);
             self.paint_letters(c, name, r, r.w);
         });
+        self.deeper(c, r);
         true
     }
 
@@ -300,6 +316,9 @@ impl Ui {
         if self.look.is_cyber() {
             return self.paint_plate(c, r, radius, light);
         }
+        if self.look.is_classic() {
+            return self.no_cover(c, r);
+        }
         let (from, to) = colors(self.look.accent, which);
         if light > 0.0 {
             if let Some(tile) = tile(r.w as u32, self.look.shape(), radius, from, to, light) {
@@ -319,7 +338,8 @@ impl Ui {
         let mut picture = Pixmap::new(size, size)?;
         let mut text = crate::text::Text::new();
         let r = Rect::new(0.0, 0.0, size as f32, size as f32);
-        self.paint_plate(&mut Canvas::new(picture.data_mut(), size, size, &mut text)?, r, 0.0, 0.0);
+        let mut c = Canvas::new(picture.data_mut(), size, size, &mut text)?;
+        if self.look.is_classic() { self.no_cover(&mut c, r) } else { self.paint_plate(&mut c, r, 0.0, 0.0) }
         Some(picture)
     }
 
@@ -330,7 +350,7 @@ impl Ui {
         for (i, Face(song, key, _)) in faces.iter().enumerate() {
             let (from, to) = colors(self.look.accent, color_of(key));
             let there = song.and_then(|t| self.with_cover(t, |p| fitted(p, size - part, Shape::Round, 0.0, 0.0))).flatten();
-            let there = there.or_else(|| self.look.is_cyber().then(|| self.plate(size - part)).flatten());
+            let there = there.or_else(|| (self.look.style != Style::Modern).then(|| self.plate(size - part)).flatten());
             let one = there.or_else(|| tile(size - part, Shape::Round, 0.0, from, to, 0.0))?;
             let (x, y) = ((i % 2) as u32 * part, (i / 2) as u32 * part);
             all.draw_pixmap(x as i32, y as i32, one.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);

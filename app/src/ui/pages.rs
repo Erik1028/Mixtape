@@ -407,12 +407,16 @@ impl Ui {
             (Spot::Song(i, n, k), Rows::Home(parts)) if let Part::Lists(lists) = &parts[i] => self.paint_song(c, &lists[n].songs[k], &lists[n].said[k], k > 0, r, hit),
             (Spot::Figure(i), Rows::Heard(heard)) => {
                 let (what, value) = &heard.figures[i];
-                c.round(r, 10.0 * s, self.look.panel);
+                if self.look.is_classic() { self.board(c, r, what) } else { c.round(r, 10.0 * s, self.look.panel) }
                 let mut size = 28.0;
                 while size > 16.0 && c.text.width(self.font(size, Weight::Semibold), value) as f32 > r.w - 28.0 * s {
                     size -= 2.0;
                 }
                 let color = if i == 0 { self.look.bright } else { self.look.text };
+                if self.look.is_classic() {
+                    c.text(self.font(size, Weight::Semibold), value, Rect::new(r.x + 14.0 * s, r.y + 22.0 * s, r.w - 24.0 * s, 40.0 * s), color, Align::Left);
+                    return;
+                }
                 if self.look.is_cyber() {
                     self.caption(c, &what.to_uppercase(), Rect::new(r.x + 14.0 * s, r.y + 9.0 * s, r.w - 24.0 * s, 22.0 * s));
                     let value = counted(value, self.motion.at(Thing::Grow, 1.0));
@@ -423,8 +427,7 @@ impl Ui {
                 c.text(self.font(12.5, Weight::Regular), what, Rect::new(r.x + 14.0 * s, r.bottom() - 30.0 * s, r.w - 24.0 * s, 18.0 * s), self.look.subtle, Align::Left);
             }
             (Spot::Card(i), Rows::Heard(heard)) => {
-                c.round(r, 10.0 * s, self.look.panel);
-                name(c, &heard.cards[i].name, Rect::new(r.x + 16.0 * s, r.y + 10.0 * s, r.w - 32.0 * s, 24.0 * s));
+                self.board(c, r, &heard.cards[i].name.to_uppercase());
             }
             (Spot::Bar(i, n), Rows::Heard(heard)) => self.paint_bar_of(c, &heard.cards[i], n, r, hit),
             (Spot::Note, Rows::Heard(heard)) => {

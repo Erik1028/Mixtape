@@ -36,6 +36,7 @@ mod looks;
 mod menu;
 pub mod mini;
 mod motion;
+mod old;
 mod pad;
 mod pages;
 mod prefs;
@@ -244,6 +245,8 @@ pub enum Hit {
     None,
     /// The strip where there is nothing else: the window hangs on it.
     Strip,
+    /// A menu of the old look.
+    Top(u8),
     Shuffle,
     Previous,
     Play,
@@ -570,6 +573,8 @@ pub struct Ui {
     anchor: Option<usize>,
     /// Where the bar for them and its buttons were painted.
     bar_spots: RefCell<Vec<(u8, Rect)>>,
+    /// The names of the menus in the old look, as they were last painted.
+    tops: [Rect; 5],
     /// Songs that are dragged, or may be soon.
     carry: Option<Carry>,
     /// Files of another program are held over the window.
@@ -670,7 +675,7 @@ impl Ui {
         let look = Look::new("Midnight", "Blue");
         Ui {
             colors: ["Midnight".into(), "Blue".into()], moves: false, finish: true, look, scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, flow: None, flow_mode: 1, online: true, finds_covers: true, discord: OnDiscord::default(), discord_is: Default::default(), motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
-            query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), carry: None, files_over: false, waits: vec![], taken: false, rests: None, top: None, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, over_star: None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
+            query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), tops: Default::default(), carry: None, files_over: false, waits: vec![], taken: false, rests: None, top: None, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, over_star: None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo: strip::logo(look.accent), logo_picture: None, scanning: None, folders: vec![], message: None,
         }
     }
@@ -1071,8 +1076,9 @@ impl Ui {
         let s = |v: f32| (v * self.scale).round();
         let (w, h) = self.size;
         let m = s(14.0);
-        let strip = Rect::new(0.0, 0.0, w, s(STRIP));
-        let rail = Rect::new(m, strip.bottom(), s(222.0), h - strip.bottom() - m);
+        let old = self.look.is_classic();
+        let (m, top, low) = if old { (s(4.0), self.above(), self.status().h + s(3.0)) } else { (m, self.above(), m) };
+        let rail = Rect::new(m, top, s(222.0), h - top - low);
         let inside = rail.inset(s(12.0), s(12.0));
         let search = Rect::new(inside.x, inside.y, inside.w, s(34.0));
         // The rows come nearer to each other for the picture of the song; if it has no room even so, for as many iPods as can be.
@@ -1093,6 +1099,12 @@ impl Ui {
         let cover = Rect::new(inside.x, rescan.y - s(12.0) - inside.w, inside.w, inside.w);
         let ipods: Vec<Rect> = (0..self.ipods.len()).map(ipod).take_while(|r| r.bottom() < rescan.y).collect();
         let cover = (cover.y > ipods.last().unwrap_or(&nav[5]).bottom() + s(13.0)).then_some(cover);
+        let (search, nav, ipods, cover, rescan, folder) = if old {
+            let t = self.tree(rail);
+            (t.search, t.nav, t.ipods, t.cover, t.rescan, t.folder)
+        } else {
+            (search, nav, ipods, cover, rescan, folder)
+        };
 
         // It comes in from the right, and the list makes room for it.
         let aside = (s(320.0) + m) * self.motion.at(Thing::Side, self.has_side() as u8 as f32);
@@ -1138,6 +1150,16 @@ impl Ui {
         let tabs = tabs.collect();
         let captions = Rect::new(line.x, line.bottom(), line.w, if self.is_grid() || self.is_page() { 0.0 } else { s(34.0) });
         let list = Rect::new(captions.x, captions.bottom(), captions.w, card.bottom() - s(if self.copying.is_some() { 62.0 } else { 10.0 }) - if self.has_bar() { s(chosen::ROOM) } else { 0.0 } - captions.bottom());
+        // In the old look they lie in a field of their own, with a scrollbar in it.
+        let (captions, list) = if old {
+            let low = card.bottom() - s(if self.copying.is_some() { 60.0 } else { 3.0 }) - if self.has_bar() { s(chosen::ROOM) } else { 0.0 };
+            let edge = 2.0 * self.scale.floor().max(1.0);
+            let field = Rect::new(card.x + s(2.0), line.bottom(), card.w - s(4.0), low - line.bottom()).inset(edge, edge);
+            let captions = Rect::new(field.x, field.y, field.w - s(old::BAR), if captions.h > 0.0 { s(26.0) } else { 0.0 });
+            (captions, Rect::new(captions.x, captions.bottom(), captions.w, field.bottom() - captions.bottom()))
+        } else {
+            (captions, list)
+        };
         let copying = self.copying.as_ref().map(|_| Rect::new(card.x + s(16.0), card.bottom() - s(54.0), card.w - s(32.0), s(44.0)));
         let stop = Rect::new(card.right() - s(96.0), card.bottom() - s(47.0), s(74.0), s(30.0));
         let lead = s(if self.tall { 58.0 } else { 34.0 });
@@ -1201,6 +1223,11 @@ impl Ui {
     fn handle(&self, list: Rect) -> Option<Rect> {
         let all = self.content(list);
         let s = self.scale;
+        if self.look.is_classic() {
+            let track = self.track(list);
+            let long = (track.h * list.h / all).max(10.0 * s).round();
+            return (all > list.h && track.h > long).then(|| Rect::new(list.right(), (track.y + (track.h - long) * self.scroll / self.most_scroll()).round(), old::BAR * s, long));
+        }
         let long = (list.h * list.h / all).max(36.0 * s);
         (all > list.h).then(|| Rect::new(list.right() + 3.0 * s, list.y + (list.h - long) * self.scroll / self.most_scroll(), 7.0 * s, long))
     }
@@ -1215,7 +1242,7 @@ impl Ui {
             return self.menu_hit(menu, p).unwrap_or(Hit::None);
         }
         // The strip works all the same, as far as it can be seen.
-        let on_strip = p.1 < (STRIP * s).round();
+        let on_strip = p.1 < self.above();
         if let Some(d) = &self.dialog && let Some(hit) = self.dialog_hit(d, p).or((!on_strip).then_some(Hit::None)) {
             return hit;
         }
@@ -1225,7 +1252,7 @@ impl Ui {
         if let Some(q) = &self.question {
             let a = self.asked(q);
             return match () {
-                () if a.cancel.has(p) => Hit::Cancel,
+                () if a.cancel.has(p) || self.close_box(a.all).has(p) => Hit::Cancel,
                 () if a.every.has(p) => Hit::CopyAll,
                 () if a.one.is_some_and(|r| r.has(p)) => Hit::CopyOne,
                 () if a.all.has(p) => Hit::Question,
@@ -1330,6 +1357,11 @@ impl Ui {
         if self.held != Hit::None {
             return self.dragged(p, acts);
         }
+        // Another name in the row of menus: that one opens.
+        if let Some(open) = self.menu.as_ref().and_then(|m| m.top) && let Some(i) = self.top_at(p).filter(|i| *i != open) {
+            self.open_top(i);
+            return true;
+        }
         let was = (self.hover, self.over_star);
         self.look_under(p);
         was != (self.hover, self.over_star)
@@ -1385,7 +1417,8 @@ impl Ui {
             Hit::Row(_) => return self.drag_songs(p),
             Hit::Scrollbar => {
                 if let Some(handle) = self.handle(l.list) {
-                    let part = (p.1 - self.grip - l.list.y) / (l.list.h - handle.h);
+                    let track = self.track(l.list);
+                    let part = (p.1 - self.grip - track.y) / (track.h - handle.h);
                     self.scroll = part.clamp(0.0, 1.0) * self.most_scroll();
                     self.target = self.scroll;
                 }
@@ -1424,6 +1457,9 @@ impl Ui {
     pub fn mouse_down(&mut self, p: (f32, f32), double: bool, acts: &mut Vec<Act>) {
         if self.menu.is_some() {
             return self.click_menu(p, acts);
+        }
+        if let Some(i) = self.top_at(p) {
+            return self.open_top(i);
         }
         let hit = self.hit(p);
         self.hover = hit;
@@ -1468,7 +1504,13 @@ impl Ui {
             return;
         }
         self.typing = matches!(hit, Hit::Search | Hit::ClearSearch) || self.typing && matches!(hit, Hit::Strip);
+        self.click(hit, p, double, acts);
+    }
+
+    /// What a click there does. A menu may want the same.
+    pub(super) fn click(&mut self, hit: Hit, p: (f32, f32), double: bool, acts: &mut Vec<Act>) {
         match hit {
+            Hit::Top(i) => self.open_top(i),
             Hit::Sound => self.open_flyout(Flyout::Sound),
             Hit::Wand => self.open_flyout(Flyout::Wand),
             Hit::Queue if self.is_wide() => {
@@ -1524,7 +1566,12 @@ impl Ui {
             }
             Hit::Scrollbar => {
                 let list = self.places().list;
-                if let Some(handle) = self.handle(list) {
+                let track = self.track(list);
+                if p.1 < track.y || p.1 >= track.bottom() {
+                    // An arrow of the old look: one row.
+                    let by = if self.is_grid() || self.is_page() { 60.0 * self.scale } else { self.row_height() };
+                    self.target = (self.target + if p.1 < track.y { -by } else { by }).clamp(0.0, self.most_scroll());
+                } else if let Some(handle) = self.handle(list) {
                     // Beside the handle: it comes to the mouse.
                     self.grip = if p.1 >= handle.y && p.1 < handle.bottom() { p.1 - handle.y } else { handle.h / 2.0 };
                     self.held = hit;
@@ -1964,6 +2011,9 @@ impl Ui {
         self.picture_page(c);
         let l = self.places();
         c.shade(c.whole(), self.look.ground(self.scale));
+        if self.look.is_classic() {
+            self.raised(c, c.whole());
+        }
         if self.stage.is_none() || self.motion.moves(Thing::Stage) {
             if self.flow.is_none() || self.motion.moves(Thing::Flow) {
                 self.paint_list(c, &l);
@@ -1980,6 +2030,7 @@ impl Ui {
         self.paint_rail(c, &l);
         self.paint_side(c, &l);
         self.paint_strip(c);
+        self.paint_status(c);
         self.paint_copying(c, &l);
         if self.dialog.is_some() {
             self.paint_dialog(c);
@@ -2001,7 +2052,7 @@ impl Ui {
         let (Some(r), Some(p)) = (l.copying, &self.copying) else { return };
         let s = self.scale;
         c.round(r, 9.0 * s, self.look.panel);
-        c.outline(r, 9.0 * s, self.look.border);
+        if self.look.is_classic() { self.raised(c, r) } else { c.outline(r, 9.0 * s, self.look.border) }
         let room = Rect::new(r.x + 14.0 * s, r.y + 6.0 * s, l.stop.x - r.x - 28.0 * s, 20.0 * s);
         let what = match () {
             () if p.stopping => t("Stopping…").to_string(),
@@ -2013,7 +2064,7 @@ impl Ui {
         };
         c.text(self.font(13.5, Weight::Regular), &what, room, self.look.text, Align::Left);
         let part = p.done as f32 / p.of.max(1) as f32;
-        if self.look.is_cyber() {
+        if self.look.style != Style::Modern {
             self.amount(c, Rect::new(room.x, r.y + 29.0 * s, room.w, (7.0 * s).round()), part, self.look.groove, self.look.tag);
         } else {
             self.slider(c, Rect::new(room.x, r.y + 27.0 * s, room.w, 10.0 * s), part, 0.0, self.look.accent);
@@ -2024,6 +2075,13 @@ impl Ui {
     fn paint_list(&self, c: &mut Canvas, l: &Places) {
         let s = self.scale;
         c.round(l.card, 10.0 * s, self.look.card);
+        let old = self.look.is_classic();
+        let songs = old && !self.is_page() && !self.is_grid();
+        if songs {
+            let edge = -2.0 * s.floor().max(1.0);
+            let field = Rect::new(l.captions.x, l.captions.y, l.captions.w + (old::BAR * s).round(), l.list.bottom() - l.captions.y);
+            self.hollow(c, field.inset(edge, edge));
+        }
         let all = c.clip;
         c.clip = l.list;
         if self.is_page() {
@@ -2038,7 +2096,9 @@ impl Ui {
         c.clip = all;
         self.paint_empty(c, l);
         self.paint_bar(c, l);
-        if let Some(handle) = self.handle(l.list) {
+        if old {
+            self.paint_scrollbar(c, l.list);
+        } else if let Some(handle) = self.handle(l.list) {
             let on = self.held == Hit::Scrollbar || self.hover == Hit::Scrollbar;
             c.round(handle, 3.5 * s, if on { self.look.faint } else { self.look.edge });
         }
@@ -2065,7 +2125,12 @@ impl Ui {
             };
             // With corners cut off, several rows wouldn't look like one piece.
             let round = if self.look.style == Style::Modern { 5.0 * s } else { 0.0 };
-            if self.is_chosen(i) {
+            let marked = self.is_chosen(i);
+            if self.look.is_classic() {
+                if marked {
+                    c.fill(row, self.look.accent);
+                }
+            } else if marked {
                 c.round(row, round, self.look.accent.alpha(0.22));
                 c.round(Rect::new(row.x, row.y + 2.0 * s, 4.0 * s, h - 4.0 * s), 2.0 * s, self.look.bright);
             } else if self.hover == Hit::Row(i) {
@@ -2086,13 +2151,14 @@ impl Ui {
                 }
                 if current {
                     c.round(r, 5.0 * s, self.look.veil.alpha(0.62));
-                    c.icon(plays, r, 17.0 * s, self.look.bright);
+                    c.icon(plays, r, 17.0 * s, if self.look.is_classic() { WHITE } else { self.look.bright });
                 }
             } else if current && row.y >= l.list.y - h / 2.0 {
-                c.icon(plays, Rect::new(row.x + 8.0 * s, row.y, 20.0 * s, h), 13.0 * s, self.look.bright);
+                c.sign(plays, Rect::new(row.x + 8.0 * s, row.y, 20.0 * s, h), 13.0 * s, if marked && self.look.is_classic() { WHITE } else { self.look.bright });
             }
             let gone = matches!(&self.rows, Rows::Songs(songs) if songs[i].gone);
             let (strong, weak) = if gone { (self.look.faint.alpha(0.75), self.look.faint.alpha(0.6)) } else { (if current { self.look.bright } else { self.look.text }, self.look.subtle) };
+            let (strong, weak) = if marked && self.look.is_classic() { (WHITE, self.look.line) } else { (strong, weak) };
             c.text(bold, one, cell(0), strong, Align::Left);
             c.text(plain, two, cell(1), weak, Align::Left);
             c.text(plain, &three, cell(2), weak, Align::Left);
@@ -2100,7 +2166,7 @@ impl Ui {
             if let Rows::Songs(songs) = &self.rows && l.columns[4].w > 0.0 {
                 self.paint_stars(c, i, &songs[i], Rect::new(l.columns[4].x, row.y, STAR * s, h));
                 if songs[i].plays > 0 && l.columns[5].w > 0.0 {
-                    c.text(plain, &songs[i].plays.to_string(), Rect::new(l.columns[5].x, row.y, l.columns[5].w - 10.0 * s, h), weak, Align::Right);
+                    c.text(plain, &songs[i].plays.to_string(), Rect::new(l.columns[5].x, row.y, l.columns[5].w - if self.look.is_classic() { 14.0 } else { 10.0 } * s, h), weak, Align::Right);
                 }
             }
         }
@@ -2114,7 +2180,8 @@ impl Ui {
             return;
         }
         for k in 0..5 {
-            let color = if over > k { self.look.glow } else if n > k { self.look.bright.alpha(if over > 0 { 0.6 } else { 1.0 }) } else { self.look.edge };
+            let marked = self.look.is_classic() && self.is_chosen(i);
+            let color = if marked { if over.max(n) > k { WHITE } else { self.look.empty } } else if over > k { self.look.glow } else if n > k { self.look.bright.alpha(if over > 0 { 0.6 } else { 1.0 }) } else { self.look.edge };
             c.icon(Icon::Star, Rect::new(first.x + k as f32 * first.w, first.y, first.w, first.h), 12.5 * self.scale, color);
         }
     }
@@ -2154,6 +2221,30 @@ impl Ui {
         }
     }
 
+    /// The line under the title of a page.
+    fn page_says(&self) -> String {
+        let device = self.ipod().filter(|_| !self.is_inside());
+        let (n, seconds) = match &self.rows {
+            Rows::Songs(songs) => (count(songs.len(), "song"), songs.iter().map(|t| t.seconds).sum::<f64>()),
+            Rows::Groups(g) => (count(g.iter().filter(|g| !g.key.is_empty()).count(), match self.view { View::Albums => "album", View::Playlists => "playlist", _ => "artist" }), 0.0),
+            _ => (self.page_line(), 0.0),
+        };
+        let long = match (seconds / 60.0).round() as u64 {
+            0 => String::new(),
+            m if m < 60 => format!("  ·  {}", say!("{} min", m)),
+            m => format!("  ·  {}", say!("{} hr", (m + 30) / 60)),
+        };
+        let reading = self.scanning.filter(|_| self.on.is_none()).map(|(n, of)| format!("  ·  {}", if of == 0 { t("reading…").into() } else { say!("reading, {} of {}", n, of) }));
+        if self.has_bar() {
+            let songs = self.chosen_songs();
+            let minutes = (songs.iter().map(|t| t.seconds).sum::<f64>() / 60.0).round().max(1.0) as u64;
+            let long = if minutes < 60 { say!("{} min", minutes) } else { say!("{} hr {} min", minutes / 60, minutes % 60) };
+            say!("{} selected  ·  {}  ·  {}", songs.len(), long, bytes(songs.iter().map(|t| t.size()).sum::<u64>().max(1_000_000)))
+        } else {
+            device.map_or(n + &reading.unwrap_or(long) + &self.smart_here().map(|s| format!("  ·  {}", s.said())).unwrap_or_default(), |d| about(d))
+        }
+    }
+
     /// Over the top of the list: the rows go under it.
     fn paint_head(&self, c: &mut Canvas, l: &Places) {
         let s = self.scale;
@@ -2178,12 +2269,16 @@ impl Ui {
         };
         if let Some(r) = l.back {
             let warm = self.warm(Hit::Back);
-            c.round(self.pushed(r, Hit::Back), 7.0 * s, mix(self.look.panel, self.look.border, warm).alpha(0.55 + 0.45 * warm));
-            c.icon(Icon::Back, r, 15.0 * s, self.look.text);
+            if self.look.is_classic() {
+                self.old_tool(c, r.inset(2.0 * s, 8.0 * s), Icon::Back, 13.0, Hit::Back, false, false);
+            } else {
+                c.round(self.pushed(r, Hit::Back), 7.0 * s, mix(self.look.panel, self.look.border, warm).alpha(0.55 + 0.45 * warm));
+                c.icon(Icon::Back, r, 15.0 * s, self.look.text);
+            }
         }
         if !self.paint_faces(c, l.art, 5.0 * s) {
             if self.look.is_cyber() { self.paint_plate(c, l.art, 6.0 * s, 0.0) } else { c.round(l.art, 6.0 * s, self.look.panel) }
-            c.icon(icon, l.art, 20.0 * s, self.look.bright);
+            c.icon(icon, l.art, if self.look.is_classic() { 32.0 } else { 20.0 } * s, self.look.bright);
         }
         let x = l.art.right() + 14.0 * s;
         let buttons = if matches!(self.rows, Rows::Songs(_)) { l.play_all.x } else { l.new_list.or(l.look).map_or(l.captions.right(), |r| r.x) };
@@ -2191,25 +2286,7 @@ impl Ui {
         let k = self.motion.at(Thing::Head, 1.0);
         let rise = 7.0 * (1.0 - k) * s;
         c.text(self.font(20.0, Weight::Semibold), &title, Rect::new(x, l.card.y + 6.0 * s + rise, room, 28.0 * s), self.look.text.alpha(k), Align::Left);
-        let (n, seconds) = match &self.rows {
-            Rows::Songs(songs) => (count(songs.len(), "song"), songs.iter().map(|t| t.seconds).sum::<f64>()),
-            Rows::Groups(g) => (count(g.iter().filter(|g| !g.key.is_empty()).count(), match self.view { View::Albums => "album", View::Playlists => "playlist", _ => "artist" }), 0.0),
-            _ => (self.page_line(), 0.0),
-        };
-        let long = match (seconds / 60.0).round() as u64 {
-            0 => String::new(),
-            m if m < 60 => format!("  ·  {}", say!("{} min", m)),
-            m => format!("  ·  {}", say!("{} hr", (m + 30) / 60)),
-        };
-        let reading = self.scanning.filter(|_| self.on.is_none()).map(|(n, of)| format!("  ·  {}", if of == 0 { t("reading…").into() } else { say!("reading, {} of {}", n, of) }));
-        let second = if self.has_bar() {
-            let songs = self.chosen_songs();
-            let minutes = (songs.iter().map(|t| t.seconds).sum::<f64>() / 60.0).round().max(1.0) as u64;
-            let long = if minutes < 60 { say!("{} min", minutes) } else { say!("{} hr {} min", minutes / 60, minutes % 60) };
-            say!("{} selected  ·  {}  ·  {}", songs.len(), long, bytes(songs.iter().map(|t| t.size()).sum::<u64>().max(1_000_000)))
-        } else {
-            device.map_or(n + &reading.unwrap_or(long) + &self.smart_here().map(|s| format!("  ·  {}", s.said())).unwrap_or_default(), |d| about(d))
-        };
+        let second = self.page_says();
         c.text(self.font(13.0, Weight::Regular), &second, Rect::new(x, l.card.y + 33.0 * s + rise, room, 20.0 * s), self.look.subtle.alpha(k), Align::Left);
         if let Rows::Songs(songs) = &self.rows {
             let off = songs.iter().all(|t| t.gone);
@@ -2244,17 +2321,30 @@ impl Ui {
             None => {}
         }
         self.paint_tabs(c, l);
-        c.fill(Rect::new(l.card.x, l.captions.y - 1.0, l.card.w, 1.0), self.look.line);
+        if self.look.is_classic() && (self.is_grid() || self.is_page()) {
+            if l.tabs.is_empty() {
+                self.rule(c, l.card.x, l.captions.y - 4.0 * s, l.card.w);
+            }
+            return;
+        }
+        if !self.look.is_classic() {
+            c.fill(Rect::new(l.card.x, l.captions.y - 1.0, l.card.w, 1.0), self.look.line);
+        }
         if self.is_grid() || self.is_page() {
             return self.paint_fade(c, l);
         }
-        c.fill(Rect::new(l.captions.x, l.captions.bottom() - 1.0, l.captions.w, 1.0), self.look.border);
+        if !self.look.is_classic() {
+            c.fill(Rect::new(l.captions.x, l.captions.bottom() - 1.0, l.captions.w, 1.0), self.look.border);
+        }
         let captions = match (&self.rows, &self.view) {
             (Rows::Songs(_), _) => [t("SONG"), t("ARTIST"), t("ALBUM"), t("TIME"), t("STARS"), t("PLAYS")],
             (_, View::Albums) => [t("ALBUM"), t("ARTIST"), t("SONGS"), t("TIME"), "", ""],
             (_, View::Playlists) => [t("PLAYLIST"), "", t("SONGS"), t("TIME"), "", ""],
             _ => [t("ARTIST"), t("ALBUMS"), t("SONGS"), t("TIME"), "", ""],
         };
+        if self.look.is_classic() {
+            return self.paint_heads(c, l, &captions);
+        }
         for (i, caption) in captions.iter().enumerate().filter(|(i, _)| l.columns[*i].w > 0.0) {
             let mut caption = caption.to_string();
             if self.is_sorted() && self.sort.0 as usize == i {
@@ -2274,7 +2364,16 @@ impl Ui {
         let font = self.font(13.0, Weight::Regular);
         let tabs = self.tabs();
         if let Some(r) = tabs.iter().position(|t| *t == now).and_then(|i| l.tabs.get(i)) {
-            c.round(Rect::new(self.motion.at(Thing::Tab, r.x), r.y, r.w, r.h), 7.0 * s, self.look.accent.alpha(0.28));
+            if self.look.is_classic() {
+                let low = (l.captions.y - 4.0 * s).round();
+                self.rule(c, l.card.x, low - self.scale.floor().max(1.0), l.card.w);
+                for (i, other) in l.tabs.iter().enumerate().filter(|(_, o)| *o != r) {
+                    self.old_tab(c, *other, low, self.pressed == Hit::Tab(i as u8));
+                }
+                self.old_tab(c, *r, low, true);
+            } else {
+                c.round(Rect::new(self.motion.at(Thing::Tab, r.x), r.y, r.w, r.h), 7.0 * s, self.look.accent.alpha(0.28));
+            }
         }
         for (i, (view, r)) in tabs.iter().zip(&l.tabs).enumerate() {
             let (name, _, n, _) = self.tab_text(view);
@@ -2310,8 +2409,12 @@ impl Ui {
     fn paint_rail(&mut self, c: &mut Canvas, l: &Places) {
         let s = self.scale;
         c.round(l.rail, 10.0 * s, self.look.rail);
-        c.round(l.search, 8.0 * s, self.look.card);
-        c.outline(l.search, 8.0 * s, if self.typing { self.look.accent } else { self.look.border });
+        if self.look.is_classic() {
+            self.hollow(c, l.search);
+        } else {
+            c.round(l.search, 8.0 * s, self.look.card);
+            c.outline(l.search, 8.0 * s, if self.typing { self.look.accent } else { self.look.border });
+        }
         c.icon(Icon::Search, Rect::new(l.search.x, l.search.y, l.search.h, l.search.h), 14.0 * s, self.look.subtle);
         let field = Rect::new(l.search.x + l.search.h, l.search.y, l.search.w - 2.0 * l.search.h + 6.0 * s, l.search.h);
         let font = self.font(14.0, Weight::Regular);
@@ -2328,13 +2431,36 @@ impl Ui {
             let wide = if shown.is_empty() { 0.0 } else { c.text.width(font, shown) as f32 };
             c.text(font, shown, field, self.look.text, Align::Left);
             if self.typing {
-                c.fill(Rect::new((field.x + wide + 1.0 * s).round(), field.y + 9.0 * s, s.max(1.0).round(), field.h - 18.0 * s), self.look.bright);
+                let up = if self.look.is_classic() { 6.0 } else { 9.0 } * s;
+                c.fill(Rect::new((field.x + wide + 1.0 * s).round(), field.y + up, s.max(1.0).round(), field.h - 2.0 * up), self.look.bright);
             }
         }
         if !self.query.is_empty() {
             let r = Rect::new(l.search.right() - l.search.h, l.search.y, l.search.h, l.search.h);
             c.icon(Icon::Clear, r, 14.0 * s, mix(self.look.subtle, self.look.text, self.warm(Hit::ClearSearch)));
         }
+        if self.look.is_classic() { self.paint_tree(c, l) } else { self.paint_nav(c, l) }
+        self.make_pictures();
+        if let Some(r) = l.cover {
+            let k = self.motion.at(Thing::Cover, 1.0);
+            for (pictures, k) in [(&self.old_pictures, 1.0 - k), (&self.pictures, k)] {
+                if let Some((_, big)) = pictures.as_ref().filter(|_| k > 0.0) {
+                    c.image(big, r.x, r.y, k);
+                    self.deeper(c, r);
+                }
+            }
+        }
+        self.frame(c, l.rail, 10.0);
+        if self.look.is_classic() {
+            self.rule(c, l.rail.x, l.rescan.y - 5.0 * s, l.rail.w);
+        }
+        self.button(c, l.rescan, None, t("Rescan"), Hit::Rescan, false, self.folders.is_empty());
+        self.button(c, l.folder, None, t("Folder…"), Hit::Folder, self.folders.is_empty(), false);
+    }
+
+    /// The names of the pages, and of the iPods.
+    fn paint_nav(&self, c: &mut Canvas, l: &Places) {
+        let (s, font) = (self.scale, self.font(14.0, Weight::Regular));
         // A little nearer where there is less room.
         let gap = l.nav[1].y - l.nav[0].bottom();
         let above = |r: &Rect| Rect::new(r.x + 8.0 * s, r.y - 20.0 * s - (gap - 26.0 * s) * 0.4, 120.0 * s, 20.0 * s);
@@ -2386,26 +2512,19 @@ impl Ui {
                 c.text(self.font(12.5, Weight::Regular), &n.to_string(), Rect::new(r.right() - 60.0 * s, r.y, 50.0 * s, r.h), self.look.faint, Align::Right);
             }
         }
-        self.make_pictures();
-        if let Some(r) = l.cover {
-            let k = self.motion.at(Thing::Cover, 1.0);
-            for (pictures, k) in [(&self.old_pictures, 1.0 - k), (&self.pictures, k)] {
-                if let Some((_, big)) = pictures.as_ref().filter(|_| k > 0.0) {
-                    c.image(big, r.x, r.y, k);
-                }
-            }
-        }
-        self.frame(c, l.rail, 10.0);
-        self.button(c, l.rescan, None, t("Rescan"), Hit::Rescan, false, self.folders.is_empty());
-        self.button(c, l.folder, None, t("Folder…"), Hit::Folder, self.folders.is_empty(), false);
     }
 
     fn make_pictures(&mut self) {
         let s = self.scale;
+        let l = self.places();
+        let size = l.cover.map_or(l.search.w, |r| r.w) as u32;
+        // In the old look it is as big as the tree lets it be.
+        if self.look.is_classic() && self.pictures.as_ref().is_some_and(|p| p.1.width() != size) {
+            self.pictures = None;
+        }
         if let (None, Some(cover)) = (&self.pictures, &self.cover) {
-            let l = self.places();
-            let make = |size: f32, radius| picture(cover, size as u32, self.look.shape(), radius);
-            self.pictures = make(44.0 * s, 5.0 * s).zip(make(l.search.w, 8.0 * s));
+            let make = |size: u32, radius| picture(cover, size, self.look.shape(), radius);
+            self.pictures = make((44.0 * s) as u32, 5.0 * s).zip(make(size, 8.0 * s));
         }
     }
 

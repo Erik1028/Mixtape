@@ -1236,7 +1236,7 @@ impl App {
         }
         let Ok(mut buffer) = surface.buffer_mut() else { return };
         let what = if buffer.age() == 1 && (what == Dirty::Art || !self.ui.is_covered()) { what } else { Dirty::All };
-        let strip = (STRIP * self.ui.scale).round();
+        let strip = self.ui.above();
         let mut part = crate::draw::Rect::new(0.0, 0.0, size.width as f32, if what == Dirty::Strip { strip } else { size.height as f32 });
         if let Some(mut canvas) = Canvas::new(bytemuck::cast_slice_mut(&mut buffer), size.width, size.height, &mut self.text) {
             match what {
@@ -1263,6 +1263,9 @@ impl App {
             return None;
         }
         let (left, right, top, bottom) = (x < e, x >= w - e, y < e, y >= h - e);
+        if self.ui.is_grip((x, y)) {
+            return Some(SouthEast);
+        }
         if self.mini.is_some() {
             return (left || right).then_some(if left { West } else { East });
         }
@@ -1284,6 +1287,7 @@ impl App {
         let key = match key {
             WinitKey::Named(NamedKey::ArrowLeft) if control && !self.ui.is_writing() => return self.act(Act::Step(false), events),
             WinitKey::Named(NamedKey::ArrowRight) if control && !self.ui.is_writing() => return self.act(Act::Step(true), events),
+            WinitKey::Character(c) if self.keys.alt_key() && !control && self.ui.open_by_letter(c) => return,
             WinitKey::Named(NamedKey::MediaPlayPause) => return self.act(Act::Toggle, events),
             WinitKey::Named(NamedKey::MediaTrackNext) => return self.act(Act::Step(true), events),
             WinitKey::Named(NamedKey::MediaTrackPrevious) => return self.act(Act::Step(false), events),
@@ -1831,7 +1835,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
         }
         "smart" | "rules" | "rules-new" | "new-menu" => {
             ui.open_tab(3);
-            let at = (size.0 - 60.0 * scale, if page == "new-menu" || page == "rules-new" { (STRIP + 30.0) * scale } else { 0.0 });
+            let at = (size.0 - 60.0 * scale, if page == "new-menu" || page == "rules-new" { ui.above() + 30.0 * scale } else { 0.0 });
             ui.mouse_down(at, false, &mut acts);
             if page == "rules-new" {
                 (0..2).for_each(|_| ui.key(Key::Down, &mut acts));

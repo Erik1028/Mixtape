@@ -31,6 +31,10 @@ impl Ui {
 
     /// Something that lies over the page.
     pub(super) fn floating(&self, c: &mut Canvas, r: Rect, radius: f32, color: Color, line: Color) {
+        if self.look.is_classic() {
+            c.round(r, 0.0, color);
+            return self.raised(c, r);
+        }
         c.round(r, radius * self.scale, color);
         if self.look.is_cyber() {
             return self.frame(c, r, radius);
@@ -38,8 +42,32 @@ impl Ui {
         c.outline(r, radius * self.scale, line);
     }
 
+    /// While something is asked, what is under it gets darker. Not in the old look.
+    pub(super) fn dim(&self, c: &mut Canvas, k: f32) {
+        if !self.look.is_classic() {
+            c.fill(c.whole(), self.look.veil.alpha(k));
+        }
+    }
+
+    /// A few things on a page that belong together.
+    pub(super) fn board(&self, c: &mut Canvas, r: Rect, name: &str) {
+        if self.look.is_classic() {
+            return self.group(c, r, name);
+        }
+        let s = self.scale;
+        c.round(r, 10.0 * s, self.look.panel);
+        if !name.is_empty() {
+            self.caption(c, name, Rect::new(r.x + 16.0 * s, r.y + 10.0 * s, r.w - 32.0 * s, 24.0 * s));
+        }
+    }
+
     /// The name over a few things.
     pub(super) fn caption(&self, c: &mut Canvas, text: &str, r: Rect) {
+        if self.look.is_classic() {
+            let wide = c.text(self.font(12.0, Weight::Regular), &old::quiet(text), r, self.look.text, Align::Left);
+            let from = r.x + wide + 8.0 * self.scale;
+            return self.rule(c, from, r.y + r.h / 2.0, (r.right() - from).max(0.0));
+        }
         if !self.look.is_cyber() {
             c.text(self.font(12.0, Weight::Regular), text, r, self.look.faint, Align::Left);
             return;
@@ -64,8 +92,20 @@ impl Ui {
         }
     }
 
+    /// Something is written there, and `on` says that what is typed goes there.
+    pub(super) fn ink_field(&self, c: &mut Canvas, r: Rect, on: bool) {
+        if self.look.is_classic() {
+            return self.hollow(c, r);
+        }
+        c.round(r, 7.0 * self.scale, self.look.card);
+        c.outline(r, 7.0 * self.scale, if on { self.look.accent } else { self.look.frame });
+    }
+
     /// How much of something there is: in one piece, or in several that lean.
     pub(super) fn amount(&self, c: &mut Canvas, r: Rect, part: f32, back: Color, color: Color) {
+        if self.look.is_classic() {
+            return self.blocks(c, r, part);
+        }
         if !self.look.is_cyber() {
             c.round(r, r.h / 2.0, back);
             if part > 0.0 {
@@ -87,6 +127,9 @@ impl Ui {
     /// What is chosen in a list of pages.
     pub(super) fn chosen_mark(&self, c: &mut Canvas, r: Rect, radius: f32, short: f32) {
         let s = self.scale;
+        if self.look.is_classic() {
+            return c.fill(r, self.look.accent);
+        }
         c.round(r, radius * s, self.look.accent.alpha(0.22));
         c.round(Rect::new(r.x, r.y + short * s, 3.0 * s, r.h - 2.0 * short * s), 1.5 * s, self.look.bright);
     }
@@ -137,17 +180,18 @@ impl Ui {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn button(&self, c: &mut Canvas, r: Rect, icon: Option<Icon>, text: &str, hit: Hit, strong: bool, off: bool) {
-        let s = self.scale;
-        let r = if off { r } else { self.pushed(r, hit) };
-        let front = self.paint_button(c, r, hit, strong, off);
-        let font = self.font(13.5, Weight::Semibold);
+        let (s, old) = (self.scale, self.look.is_classic());
+        let r = if off || old { r } else { self.pushed(r, hit) };
+        let (r, front) = if old { (self.plate_of(c, r, self.pressed == hit && !off, false, strong && !off), self.look.text) } else { (r, self.paint_button(c, r, hit, strong, off)) };
+        let font = self.font(13.5, if old { Weight::Regular } else { Weight::Semibold });
         let gap = if icon.is_some() { 20.0 * s } else { 0.0 };
         let wide = c.text.width(font, text) as f32 + gap;
         let x = r.x + ((r.w - wide) / 2.0).max(4.0 * s);
         if let Some(icon) = icon {
-            c.icon(icon, Rect::new(x, r.y, 13.0 * s, r.h), 12.0 * s, front);
+            let front = if old && off { self.look.empty } else { front };
+            c.sign(icon, Rect::new(x, r.y, 13.0 * s, r.h), 12.0 * s, front);
         }
-        c.text(font, text, Rect::new(x + gap, r.y, r.right() - x - gap - 2.0 * s, r.h), front, Align::Left);
+        self.label(c, font, text, Rect::new(x + gap, r.y, r.right() - x - gap - 2.0 * s, r.h), front, Align::Left, old && off);
     }
 
     /// A button gets a little smaller under a click.
@@ -157,6 +201,9 @@ impl Ui {
     }
 
     pub(super) fn icon_button(&self, c: &mut Canvas, r: Rect, icon: Icon, hit: Hit, off: bool) {
+        if self.look.is_classic() {
+            return self.old_tool(c, r, icon, 15.0, hit, false, off);
+        }
         let r = self.pushed(r, hit);
         self.paint_button(c, r, hit, false, false);
         c.icon(icon, r, 15.0 * self.scale, if off { self.look.faint } else { self.look.text });

@@ -197,6 +197,12 @@ impl Ui {
         Spots { all, cover, words, close: top(44.0, 30.0), more: top(78.0, 30.0), shift: [top(204.0, 30.0), top(174.0, 60.0), top(114.0, 30.0)], look }
     }
 
+    /// In the old look the words are in a white field.
+    fn white_field(&self, at: &Spots) -> Rect {
+        let s = |v: f32| (v * self.scale).round();
+        Rect::new(at.words.x - s(14.0), at.all.y + s(50.0), at.words.w + s(28.0), at.all.h - s(66.0))
+    }
+
     /// Where a button of it is.
     pub(super) fn stage_spot(&self, hit: Hit) -> Rect {
         let at = self.spots_on_stage();
@@ -388,7 +394,14 @@ impl Ui {
         }
         let old = stage.back.take();
         stage.old = old.filter(|o| o.0.0 != made.0 && self.motion.moves(Thing::Cover)).map(|o| o.1);
-        let Some(mut back) = wash(self.look.card, self.cover.as_ref(), w, h, at.cover.is_some()) else { return };
+        let old = self.look.is_classic();
+        let plain = || {
+            let mut plain = Pixmap::new(w, h)?;
+            let gray = self.look.card;
+            plain.fill(tiny_skia::Color::from_rgba8(gray.2, gray.1, gray.0, 255));
+            Some(plain)
+        };
+        let Some(mut back) = (if old { plain() } else { wash(self.look.card, self.cover.as_ref(), w, h, at.cover.is_some()) }) else { return };
         if let (Some(r), Some(mut on)) = (at.cover, Canvas::new(back.data_mut(), w, h, c.text)) {
             let r = Rect::new(r.x - at.all.x, r.y - at.all.y, r.w, r.h);
             on.shape = self.look.shape();
@@ -397,17 +410,24 @@ impl Ui {
                     self.paint_shadow(&mut on, r, 12.0);
                     on.image(&big, r.x, r.y, 1.0);
                 }
+                None if old => self.no_cover(&mut on, r),
                 None => {
                     on.round(r, 12.0 * s, self.look.panel.alpha(0.8));
                     on.icon(Icon::Note, r, r.w * 0.36, self.look.faint);
                 }
             }
+            self.deeper(&mut on, r);
         }
         stage.back = Some((made, back));
     }
 
+    /// What is written there.
+    fn stage_ink(&self) -> Color {
+        if self.look.is_classic() { self.look.text } else { WHITE }
+    }
+
     fn paint_all_of_stage(&self, c: &mut Canvas, stage: &Stage, at: &Spots, font: Font) {
-        let s = self.scale;
+        let (s, ink, old) = (self.scale, self.stage_ink(), self.look.is_classic());
         if let Some(old) = &stage.old {
             c.put(old, at.all.x, at.all.y);
         }
@@ -417,17 +437,20 @@ impl Ui {
         if let (Some(r), Some(song)) = (at.cover, &self.now.track) {
             let k = self.motion.at(Thing::Title, 1.0);
             let rise = 7.0 * (1.0 - k) * s;
-            c.text(self.font(19.0, Weight::Semibold), &song.title, Rect::new(r.x, r.bottom() + 16.0 * s + rise, r.w, 28.0 * s), WHITE.alpha(k), Align::Left);
+            c.text(self.font(19.0, Weight::Semibold), &song.title, Rect::new(r.x, r.bottom() + 16.0 * s + rise, r.w, 28.0 * s), ink.alpha(k), Align::Left);
             let second = [song.artist.as_str(), song.album.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  ·  ");
-            c.text(self.font(14.0, Weight::Regular), &second, Rect::new(r.x, r.bottom() + 43.0 * s + rise, r.w, 22.0 * s), WHITE.alpha(0.65 * k), Align::Left);
+            c.text(self.font(14.0, Weight::Regular), &second, Rect::new(r.x, r.bottom() + 43.0 * s + rise, r.w, 22.0 * s), ink.alpha(0.65 * k), Align::Left);
         }
         c.corners(at.all, 10.0 * s, self.look.ground(self.scale));
         self.paint_words(c, stage, at, font);
         // The buttons at the top.
         let button = |c: &mut Canvas, hit: Hit, r: Rect, icon: Icon, size: f32| {
+            if old {
+                return self.old_tool(c, r.inset(2.0 * s, 2.0 * s), icon, size - 2.0, hit, false, false);
+            }
             let r = self.pushed(r, hit);
-            c.round(r, 8.0 * s, WHITE.alpha(0.07 + 0.11 * self.warm(hit)));
-            c.icon(icon, r, size * s, WHITE.alpha(0.7 + 0.3 * self.warm(hit)));
+            c.round(r, 8.0 * s, ink.alpha(0.07 + 0.11 * self.warm(hit)));
+            c.icon(icon, r, size * s, ink.alpha(0.7 + 0.3 * self.warm(hit)));
         };
         button(c, Hit::StageClose, at.close, Icon::Clear, 15.0);
         if self.now.track.is_some() {
@@ -435,26 +458,35 @@ impl Ui {
         }
         if stage.is_timed() {
             let all = Rect::new(at.shift[0].x, at.shift[0].y, at.shift[2].right() - at.shift[0].x, at.shift[0].h);
-            c.round(all, 8.0 * s, WHITE.alpha(0.07));
+            if !old {
+                c.round(all, 8.0 * s, ink.alpha(0.07));
+            }
             for (i, r) in at.shift.iter().enumerate() {
                 let warm = self.warm(Hit::Shift(i as u8));
-                c.round(*r, 8.0 * s, WHITE.alpha(0.11 * warm));
+                let r = &if old { self.plate_of(c, r.inset(0.0, 2.0 * s), self.pressed == Hit::Shift(i as u8), false, false) } else { *r };
+                if !old {
+                    c.round(*r, 8.0 * s, ink.alpha(0.11 * warm));
+                }
                 let text = match i {
                     0 => "−".to_string(),
                     1 if stage.shift == 0.0 => t("0 s").into(),
                     1 => say!("{} s", if stage.shift > 0.0 { "+" } else { "" }.to_string() + &dec(stage.shift, 1).replace('-', "−")),
                     _ => "+".into(),
                 };
-                c.text(self.font(if i == 1 { 12.5 } else { 17.0 }, Weight::Regular), &text, *r, WHITE.alpha(0.7 + 0.3 * warm), Align::Centre);
+                c.text(self.font(if i == 1 { 12.5 } else { 17.0 }, Weight::Regular), &text, *r, ink.alpha(if old { 1.0 } else { 0.7 + 0.3 * warm }), Align::Centre);
             }
         }
     }
 
     fn paint_words(&self, c: &mut Canvas, stage: &Stage, at: &Spots, font: Font) {
-        let s = self.scale;
+        let (s, ink, old) = (self.scale, self.stage_ink(), self.look.is_classic());
+        let field = self.white_field(at);
+        if old {
+            self.hollow(c, field);
+        }
         let say = |c: &mut Canvas, text: &str| {
             let r = Rect::new(at.words.x, (at.all.y + at.all.h * HEIGHT - 20.0 * s).round(), at.words.w, 40.0 * s);
-            c.text(self.font(if at.words.w < 420.0 * s { 15.0 } else { 18.0 }, Weight::Semibold), text, r, WHITE.alpha(0.6), Align::Left);
+            c.text(self.font(if at.words.w < 420.0 * s { 15.0 } else { 18.0 }, Weight::Semibold), text, r, ink.alpha(0.6), Align::Left);
         };
         let sheet = match &stage.words {
             Words::Looking => return say(c, t("Looking for lyrics…")),
@@ -470,7 +502,7 @@ impl Ui {
         let top = self.words_top(at, stage);
         let high = font.0 as f32 * 1.28;
         let handed = stage.since.map_or(1.0, |since| soft((self.motion.clock.saturating_duration_since(since).as_secs_f32() / HANDS_OVER.as_secs_f32()).min(1.0)));
-        let clip = std::mem::replace(&mut c.clip, Rect::new(at.all.x, at.all.y + 2.0 * s, at.all.w, at.all.h - 4.0 * s));
+        let clip = std::mem::replace(&mut c.clip, if old { field.inset(2.0 * s, 2.0 * s) } else { Rect::new(at.all.x, at.all.y + 2.0 * s, at.all.w, at.all.h - 4.0 * s) });
         // All that begin with the one that is sung are sung with it.
         let with = |i: usize, sung: Option<usize>| sung.is_some_and(|n| i >= n && sheet.lines[i].at == sheet.lines[n].at);
         for (i, row) in stage.rows.iter().enumerate() {
@@ -491,15 +523,26 @@ impl Ui {
                     alpha = alpha.max(0.82);
                 }
             }
+            // What is sung stands in a bar there.
+            let is_sung = old && sheet.timed && with(i, stage.sung) && !row.parts.is_empty();
+            if is_sung {
+                let bar = Rect::new(field.x, y - 2.0 * s, field.w, row.h + 4.0 * s);
+                c.round(bar, 0.0, if self.now.playing { self.look.accent } else { self.look.card });
+            }
             // It fades towards the edges.
             let middle = y + row.h / 2.0;
             let edge = ((middle - at.all.y - 44.0 * s).min(at.all.bottom() - 14.0 * s - middle) / (70.0 * s)).clamp(0.0, 1.0);
             if row.parts.is_empty() && sheet.timed && with(i, stage.sung) {
                 // Only music.
-                c.icon(Icon::Note, Rect::new(at.words.x, y, font.0 as f32, row.h), font.0 as f32 * 0.8, WHITE.alpha(0.7 * handed * edge));
+                c.icon(Icon::Note, Rect::new(at.words.x, y, font.0 as f32, row.h), font.0 as f32 * 0.8, ink.alpha(0.7 * handed * edge));
             }
             for (n, part) in row.parts.iter().enumerate() {
-                c.text(font, part, Rect::new(at.words.x, y + n as f32 * high, at.words.w + 4.0, high), WHITE.alpha(alpha * edge), Align::Left);
+                let color = match () {
+                    () if is_sung && self.now.playing => WHITE,
+                    () if old => ink,
+                    () => ink.alpha(alpha * edge),
+                };
+                c.text(font, part, Rect::new(at.words.x, y + n as f32 * high, at.words.w + 4.0, high), color, Align::Left);
             }
         }
         c.clip = clip;

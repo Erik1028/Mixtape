@@ -649,6 +649,9 @@ impl Ui {
 
     /// Dark, with a soft light behind the covers.
     fn flow_back(&self, (wide, high): (usize, usize)) -> Vec<[u8; 4]> {
+        if self.look.is_classic() {
+            return vec![[0, 0, 0, 255]; wide * high];
+        }
         let parts = |c: Color| [c.2, c.1, c.0].map(f32::from);
         let (top, floor, light, shadow) = (parts(mix(self.look.card, WHITE, 0.04)), parts(self.flow_floor()), parts(mix(self.look.card, WHITE, 0.10)), parts(self.flow_shadow()));
         let mut out = Vec::with_capacity(wide * high);
@@ -673,7 +676,7 @@ impl Ui {
     }
 
     fn flow_shadow(&self) -> Color {
-        mix(self.look.card, rgb(0, 0, 0), 0.6)
+        mix(self.look.card, rgb(0, 0, 0), if self.look.is_classic() { 1.0 } else { 0.6 })
     }
 
     fn paint_covers(&self, flow: &mut Flow, at: &Spots, range: std::ops::Range<usize>, grown: f32) {
@@ -703,19 +706,23 @@ impl Ui {
         for (n, parts) in flow.all.chunks_mut(part * high).zip(flow.back.0.chunks(part * high)).enumerate() {
             shares[n % hands()].push((n * part, parts));
         }
-        let (covers, round) = (&covers, self.look.style == Style::Modern);
+        let is_coarse = self.look.shape() == Shape::Coarse;
+        let (covers, round, mirror) = (&covers, self.look.style == Style::Modern, !self.look.is_classic());
         std::thread::scope(|scope| {
             for share in shares {
                 scope.spawn(move || {
                     let mut column = vec![];
                     for (left, (pixels, back)) in share {
                         pixels.copy_from_slice(back);
-                        let mut on = Ground { pixels, high, left: left as i32, floor, round, shadow, dark: &|x| dark_at(wide, x) };
+                        let mut on = Ground { pixels, high, left: left as i32, floor, mirror, round, shadow, dark: &|x| dark_at(wide, x) };
                         for (before, cover, pose, seen, shows) in covers {
                             if let Some(before) = before {
                                 turned::paint(&mut on, before, pose, *seen, 1.0, &mut column);
                             }
                             turned::paint(&mut on, cover, pose, *seen, *shows, &mut column);
+                        }
+                        if is_coarse {
+                            crate::draw::coarsen_columns(on.pixels, high, left);
                         }
                     }
                 });
@@ -730,7 +737,15 @@ impl Ui {
             // Between two it is gone, and comes again as the other one.
             let k = (1.0 - 2.0 * (flow.pos - i as f32).abs()).clamp(0.0, 1.0);
             c.text(self.font(19.0, Weight::Semibold), &item.title, at.title, WHITE.alpha(k), Align::Centre);
-            c.text(self.font(14.0, Weight::Regular), &item.second, Rect::new(at.title.x, at.title.bottom(), at.title.w, 22.0 * s), self.look.subtle.alpha(k), Align::Centre);
+            c.text(self.font(14.0, Weight::Regular), &item.second, Rect::new(at.title.x, at.title.bottom(), at.title.w, 22.0 * s), if self.look.is_classic() { self.look.card } else { self.look.subtle }.alpha(k), Align::Centre);
+        }
+        if self.look.is_classic() {
+            self.sunken(c, at.all);
+            self.choice(c, &at.modes, &MODES.map(t), Some(self.flow_mode as usize), Hit::FlowMode);
+            if self.flow_playing(flow).is_some() {
+                self.button(c, at.playing.inset(0.0, 3.0 * s), None, t("Now playing"), Hit::FlowPlaying, false, false);
+            }
+            return self.old_tool(c, at.close.inset(3.0 * s, 3.0 * s), Icon::Close, 12.0, Hit::FlowClose, false, false);
         }
         let font = self.font(13.0, Weight::Semibold);
         let row = Rect::new(at.modes[0].x, at.modes[0].y, at.modes[2].right() - at.modes[0].x, at.modes[0].h);

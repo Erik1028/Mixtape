@@ -499,6 +499,10 @@ impl Ui {
 
     /// How much a button is lit by the mouse, from 0 to 1.
     pub(super) fn warm(&self, hit: Hit) -> f32 {
+        // In the old look nothing happens before a click.
+        if self.look.is_classic() {
+            return 0.0;
+        }
         self.motion.at(Thing::Hover(hit), (self.hover == hit) as u8 as f32)
     }
 

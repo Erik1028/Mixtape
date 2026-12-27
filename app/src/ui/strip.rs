@@ -83,27 +83,29 @@ impl Ui {
             return self.mini_strip();
         }
         let s = |v: f32| (v * self.scale).round();
-        let all = Rect::new(0.0, 0.0, self.size.0, s(STRIP));
-        let middle = all.h / 2.0;
+        let old = self.look.is_classic();
+        let all = if old { self.old_strip() } else { Rect::new(0.0, 0.0, self.size.0, s(STRIP)) };
+        let middle = all.y + all.h / 2.0;
         let square = |x: f32, d: f32| Rect::new(x, (middle - s(d) / 2.0).round(), s(d), s(d));
         let close = all.w - s(14.0) - s(38.0);
         let window = [(Hit::Minimize, 2.0), (Hit::Maximize, 1.0), (Hit::Close, 0.0)].map(|(hit, n)| (hit, Rect::new(close - n * s(38.0), middle - s(17.0), s(38.0), s(34.0)))).to_vec();
+        let window = if old { self.title_buttons() } else { window };
         // The song needs its room most; then the volume, then the name.
         let (word, volume) = match () {
             () if all.w >= s(1060.0) => (true, true),
             () if all.w >= s(980.0) => (false, true),
             () => (false, false),
         };
-        let logo = Rect::new(s(24.0), 0.0, s(if word { 116.0 } else { 22.0 }), all.h);
-        let mut x = logo.right() + s(12.0);
-        let buttons = transport(|d| {
+        let (word, logo) = if old { (false, Rect::new(s(6.0), s(5.0), s(16.0), s(16.0))) } else { (word, Rect::new(s(24.0), 0.0, s(if word { 116.0 } else { 22.0 }), all.h)) };
+        let mut x = if old { all.x + s(6.0) } else { logo.right() + s(12.0) };
+        let mut buttons = transport(|d| {
             let r = square(x, d);
             x += r.w + s(3.0);
             r
         });
-        let mut right = window[0].1.x - s(4.0);
+        let mut right = if old { all.right() - s(6.0) } else { window[0].1.x - s(4.0) };
         let mut slider = None;
-        let mut tools = [Hit::Mini, Hit::Settings, Hit::Mute, Hit::Sound, Hit::Wand, Hit::Queue, Hit::Flows, Hit::Lyrics].into_iter().filter(|hit| *hit != Hit::Flows || all.w >= s(1160.0)).map(|hit| {
+        let mut tools = [Hit::Mini, Hit::Settings, Hit::Mute, Hit::Sound, Hit::Wand, Hit::Queue, Hit::Flows, Hit::Lyrics].into_iter().filter(|hit| (*hit != Hit::Flows || all.w >= s(1160.0)) && !(old && *hit == Hit::Mini)).map(|hit| {
             if hit == Hit::Mute {
                 right -= s(8.0);
                 if volume {
@@ -117,9 +119,14 @@ impl Ui {
             (hit, r)
         }).collect::<Vec<_>>();
         tools.reverse();
+        if old {
+            // There is always something between two buttons.
+            buttons.iter_mut().chain(&mut tools).for_each(|(_, r)| *r = r.inset(s(3.0), s(3.0)));
+        }
         let (left, right) = (x + s(13.0), right - s(13.0));
         let wide = (right - left).min(s(620.0));
-        let deck = Rect::new(((left + right - wide) / 2.0).round(), s(11.0), wide, all.h - s(22.0));
+        let deck = if old { s(5.0) } else { s(11.0) };
+        let deck = Rect::new(((left + right - wide) / 2.0).round(), all.y + deck, wide, all.h - 2.0 * deck);
         Strip::new(self, all, logo, word, buttons, deck, tools, slider, window)
     }
 
@@ -129,6 +136,7 @@ impl Ui {
             return *hit;
         }
         match () {
+            () if let Some(i) = self.top_at(p) => Hit::Top(i),
             () if self.links[0].has(p) => Hit::ToArtist,
             () if self.links[1].has(p) => Hit::ToAlbum,
             () if self.links[2].has(p) => Hit::Time,
@@ -191,7 +199,7 @@ impl Ui {
             Hit::OpenFlow => l.flow.unwrap_or_default(),
             Hit::FlowClose => self.flow_close(),
             Hit::Rules => l.rules.unwrap_or_default(),
-            hit => strip.buttons.iter().chain(&strip.tools).find(|b| b.0 == hit).map(|b| b.1).unwrap_or_default(),
+            hit => strip.buttons.iter().chain(&strip.tools).chain(&strip.window).find(|b| b.0 == hit).map(|b| b.1).unwrap_or_default(),
         };
         if button.w <= 0.0 {
             return;
@@ -201,6 +209,12 @@ impl Ui {
         let x = (button.x + (button.w - wide) / 2.0).clamp(6.0 * s, (self.size.0 - wide - 6.0 * s).max(6.0 * s));
         let r = Rect::new(x.round(), (button.bottom() + 7.0 * s).round(), wide.round(), (27.0 * s).round());
         let k = self.motion.at(Thing::Tip, 1.0);
+        if self.look.is_classic() {
+            c.fill(r, rgb(255, 255, 225));
+            c.outline(r, 0.0, self.look.text);
+            c.text(font, text, r, self.look.text, Align::Centre);
+            return;
+        }
         c.veiled(r, k, 0.0, |c| {
             c.round(r, 6.0 * s, self.look.field);
             c.outline(r, 6.0 * s, if self.look.is_cyber() { self.look.frame } else { self.look.thumb });
@@ -226,6 +240,9 @@ impl Ui {
 
     /// It is painted alone when only the time has moved.
     pub fn paint_strip(&mut self, c: &mut Canvas) {
+        if self.look.is_classic() {
+            return self.paint_old_strip(c);
+        }
         let l = self.strip();
         let s = self.scale;
         c.shape = self.look.shape();
@@ -305,10 +322,15 @@ impl Ui {
         }
     }
 
-    fn paint_deck(&mut self, c: &mut Canvas, l: &Strip) {
+    pub(super) fn paint_deck(&mut self, c: &mut Canvas, l: &Strip) {
         let (s, d) = (self.scale, l.deck);
-        c.round(d, 9.0 * s, self.look.deck);
-        c.outline(d, 9.0 * s, self.look.border);
+        let old = self.look.is_classic();
+        if old {
+            self.hollow(c, d);
+        } else {
+            c.round(d, 9.0 * s, self.look.deck);
+            c.outline(d, 9.0 * s, self.look.border);
+        }
         self.paint_art(c);
         self.links = Default::default();
         // In the small window there is no other place for a message.
@@ -334,7 +356,11 @@ impl Ui {
         let at = self.seeking.unwrap_or(self.now.at);
         let small = self.font(12.5, Weight::Regular);
         let mut wide = 0.0;
-        if self.now.track.is_some() {
+        if old {
+            let r = self.clock_box(d);
+            self.paint_clock(c, r, at);
+            (links[2], wide) = (r, r.w + 4.0 * s);
+        } else if self.now.track.is_some() {
             // In a narrow window the title needs the room more than the song's length does.
             let end = if self.left { format!("-{}", clock((self.now.seconds - at).max(0.0))) } else { clock(self.now.seconds) };
             let time = match () {
@@ -381,6 +407,9 @@ impl Ui {
             self.links = links;
         }
         let part = if self.now.seconds > 0.0 { (at / self.now.seconds).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        if old {
+            return self.old_slider(c, l.seek, part, self.now.track.is_some());
+        }
         self.slider(c, l.seek, part, 5.0 * self.warm(Hit::Seek), self.look.tint);
     }
 
@@ -395,12 +424,14 @@ impl Ui {
             match pictures {
                 _ if k <= 0.0 => {}
                 Some((small, _)) => c.image(small, r.x, r.y, k),
+                None if self.look.is_classic() => self.no_cover(c, r),
                 None => {
                     c.round(r, 5.0 * s, self.look.panel.alpha(k));
                     c.icon(Icon::Note, r, 22.0 * s, self.look.faint.alpha(k));
                 }
             }
         }
+        self.deeper(c, r);
         let shows = self.motion.at(Thing::Plays, self.now.playing as u8 as f32);
         if shows > 0.0 && !self.motion.calm && self.now.track.is_some() {
             self.paint_bars(c, r, 5.0, shows);
@@ -439,6 +470,9 @@ impl Ui {
 
     pub(super) fn slider(&self, c: &mut Canvas, r: Rect, part: f32, knob: f32, color: Color) {
         let s = self.scale;
+        if self.look.is_classic() {
+            return self.old_slider(c, r, part, true);
+        }
         let h = (3.0 * s).round();
         let line = Rect::new(r.x, (r.y + (r.h - h) / 2.0).round(), r.w, h);
         c.round(line, h / 2.0, self.look.groove);

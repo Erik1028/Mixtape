@@ -544,7 +544,7 @@ impl Ui {
             return;
         }
         if all.open.is_some() || matches!(all.kind, Kind::Tidy | Kind::Notes) {
-            c.round(at.list.inset(-6.0 * s, -4.0 * s), 9.0 * s, self.look.card);
+            if self.look.is_classic() { self.hollow(c, at.list.inset(-6.0 * s, -4.0 * s)) } else { c.round(at.list.inset(-6.0 * s, -4.0 * s), 9.0 * s, self.look.card) }
         }
         let n = all.size().0;
         if n > at.rows.len() {
@@ -639,6 +639,9 @@ impl Ui {
 
     fn tick(&self, c: &mut Canvas, r: Rect, on: bool) {
         let s = self.scale;
+        if self.look.is_classic() {
+            return self.tick_box(c, r, on);
+        }
         if on {
             c.round(r, 5.0 * s, self.look.accent);
             c.icon(Icon::Tick, r, 12.0 * s, self.look.on_accent);

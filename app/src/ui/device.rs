@@ -56,10 +56,11 @@ impl Ui {
         let known = music + folder + videos + photos;
         let colors = match self.look.style {
             Style::Modern => [rgb(236, 130, 190), rgb(240, 190, 90), rgb(110, 122, 160)],
-            Style::Classic => [rgb(128, 0, 128), rgb(128, 128, 0), rgb(0, 128, 128)],
+            Style::Classic => [rgb(0, 128, 128), rgb(128, 128, 0), rgb(128, 128, 128)],
             Style::Cyber => [self.look.tag, self.look.bad, rgb(134, 129, 122)],
         };
-        let room = [(t("Music"), music + folder, self.look.accent), (t("Videos"), videos, colors[0]), (t("Photos"), photos, colors[1]), (t("Other"), all.saturating_sub(free + known), colors[2])];
+        let first = if self.look.is_classic() { rgb(0, 0, 255) } else { self.look.accent };
+        let room = [(t("Music"), music + folder, first), (t("Videos"), videos, colors[0]), (t("Photos"), photos, colors[1]), (t("Other"), all.saturating_sub(free + known), colors[2])];
 
         let said = |s: &Option<String>| s.clone().filter(|s| !s.is_empty());
         let songs = count(ipod.songs.len(), "song") + &if ipod.videos > 0 { format!(", {}", count(ipod.videos, "video")) } else { String::new() };
@@ -153,8 +154,7 @@ impl Ui {
         let (name, small_font) = (self.font(14.5, Weight::Semibold), self.font(13.0, Weight::Regular));
         match spot {
             Spot::Card(i) => {
-                c.round(r, 10.0 * s, self.look.panel);
-                self.caption(c, [t("STORAGE"), t("THIS IPOD"), t("CARE")][i], Rect::new(r.x + 16.0 * s, r.y + 10.0 * s, r.w - 32.0 * s, 24.0 * s));
+                self.board(c, r, [t("STORAGE"), t("THIS IPOD"), t("CARE")][i]);
                 if i == 0 {
                     self.paint_ring(c, page, r);
                 }
@@ -198,10 +198,20 @@ impl Ui {
         let text = 172.0 * s;
         let x = card.x + ((card.w - 2.0 * r - 26.0 * s - text) / 2.0).max(16.0 * s) + r;
         let y = card.y + 34.0 * s + (card.h - 34.0 * s - 12.0 * s) / 2.0;
-        let free = self.look.edge;
-        c.arc((x, y), r, thick, 0.0, 1.0, free);
+        let old = self.look.is_classic();
+        let free = if old { rgb(255, 0, 255) } else { self.look.edge };
+        if old {
+            let mut to = 0.0;
+            let parts: Vec<_> = page.room.iter().filter(|p| p.1 > 0 && page.all > 0).map(|p| {
+                to += (p.1 as f64 / page.all as f64) as f32;
+                (to, p.2)
+            }).collect();
+            self.cake(c, (x, y - 6.0 * s), r + 6.0 * s, &parts.into_iter().chain([(1.0, free)]).collect::<Vec<_>>());
+        } else {
+            c.arc((x, y), r, thick, 0.0, 1.0, free);
+        }
         let mut at = 0.0;
-        for (_, n, color) in page.room.iter().filter(|p| p.1 > 0 && page.all > 0) {
+        for (_, n, color) in page.room.iter().filter(|p| p.1 > 0 && page.all > 0 && !old) {
             let part = (*n as f64 / page.all as f64) as f32 * grown;
             c.arc((x, y), r, thick, at, (at + part).min(1.0), *color);
             at = (at + part).min(1.0);
@@ -211,7 +221,7 @@ impl Ui {
             (0..60).for_each(|i| c.arc((x, y), r + 1.0, thick + 2.0, (i as f32 - 0.15) / 60.0, (i as f32 + 0.15) / 60.0, self.look.panel));
         }
         let middle = |y: f32, h: f32| Rect::new(x - r + thick, y, 2.0 * (r - thick), h);
-        if page.all > 0 {
+        if page.all > 0 && !old {
             c.text(self.font(17.0, Weight::Semibold), &small(page.free), middle(y - 21.0 * s, 24.0 * s), self.look.text, Align::Centre);
             c.text(self.font(12.0, Weight::Regular), t("free\u{4}ring"), middle(y + 2.0 * s, 17.0 * s), self.look.subtle, Align::Centre);
         }
@@ -222,7 +232,13 @@ impl Ui {
         for (i, (what, n, color)) in lines.iter().enumerate() {
             let line = Rect::new(left, y + (i as f32 - lines.len() as f32 / 2.0) * high, wide, high);
             let half = 4.5 * s;
-            if self.look.is_cyber() { c.fill(Rect::new(line.x, (line.y + line.h / 2.0 - half).round(), 2.0 * half, 2.0 * half), *color) } else { c.circle(line.x + 5.0 * s, line.y + line.h / 2.0, half, *color) }
+            if self.look.style != Style::Modern {
+                let square = Rect::new(line.x, (line.y + line.h / 2.0 - half).round(), 2.0 * half, 2.0 * half);
+                c.fill(square, *color);
+                if old {
+                    c.outline(square, 0.0, self.look.text);
+                }
+            } else { c.circle(line.x + 5.0 * s, line.y + line.h / 2.0, half, *color) }
             c.text(self.font(13.0, Weight::Regular), what, Rect::new(line.x + 18.0 * s, line.y, line.w, line.h), self.look.subtle, Align::Left);
             c.text(self.font(13.0, Weight::Semibold), &small(*n), line, self.look.text, Align::Right);
         }

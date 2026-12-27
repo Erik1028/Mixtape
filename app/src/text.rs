@@ -24,6 +24,8 @@ pub enum Face {
     Mono,
     /// Of the look "Windows 95": without smoothing.
     Pixel,
+    /// The same, but made of lines: for big letters, and for a text with arrows.
+    Wide,
 }
 
 /// Size (of the letters' box, in pixels), weight and face.
@@ -42,6 +44,7 @@ impl Font {
             Face::Title if is_plain => (&["Bahnschrift Condensed", "Segoe UI"], 400, DEFAULT_QUALITY),
             Face::Title => (&["Bahnschrift SemiBold Condensed", "Segoe UI Semibold"], 600, DEFAULT_QUALITY),
             Face::Mono => (&["Cascadia Mono SemiBold", "Cascadia Mono", "Consolas", "Courier New"], 600, DEFAULT_QUALITY),
+            Face::Wide => (&["Microsoft Sans Serif", "Arial"], if is_plain { 400 } else { 700 }, NONANTIALIASED_QUALITY),
             Face::Pixel => (&["MS Sans Serif", "Microsoft Sans Serif", "Arial"], if is_plain { 400 } else { 700 }, NONANTIALIASED_QUALITY),
         }
     }
@@ -113,17 +116,30 @@ impl Text {
         unsafe { SelectObject(self.dc, (*made).into()) };
     }
 
-    pub fn width(&mut self, font: Font, text: &str) -> i32 {
-        self.choose(font);
-        let wide: Vec<u16> = text.encode_utf16().collect();
+    /// Of the chosen font. The old one has letters that it takes from others, and only the drawing knows how wide those are.
+    fn size(&self, font: Font, wide: &mut [u16]) -> SIZE {
         let mut size = SIZE::default();
-        // SAFETY: `size` is written during the call only.
-        let _ = unsafe { GetTextExtentPoint32W(self.dc, &wide, &mut size) };
-        size.cx
+        // SAFETY: both numbers are written during the calls only, and the text isn't changed without DT_MODIFYSTRING.
+        unsafe {
+            let _ = GetTextExtentPoint32W(self.dc, wide, &mut size);
+            if font.2 == Face::Pixel && !wide.is_empty() {
+                let mut all = RECT::default();
+                DrawTextW(self.dc, wide, &mut all, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+                size.cx = all.right;
+            }
+        }
+        size
+    }
+
+    pub fn width(&mut self, font: Font, text: &str) -> i32 {
+        let font = faced(font, text);
+        self.choose(font);
+        self.size(font, &mut letters(font, text)).cx
     }
 
     /// How far from the left each place between letters is, the one before the first and the one after the last too.
     pub fn stops(&mut self, font: Font, text: &str) -> Vec<f32> {
+        let font = faced(font, text);
         self.choose(font);
         // As it is drawn: a tab is a space.
         let wide: Vec<u16> = text.encode_utf16().map(|c| if c < 32 { 32 } else { c }).collect();
@@ -132,6 +148,14 @@ impl Text {
         if !wide.is_empty() {
             // SAFETY: there is one number for each letter that is passed.
             let _ = unsafe { GetTextExtentExPointW(self.dc, PCWSTR(wide.as_ptr()), wide.len() as i32, 0, None, Some(ends.as_mut_ptr()), &mut size) };
+        }
+        if font.2 == Face::Pixel && !wide.is_empty() {
+            // Letters from another font are counted wrong: one after the other then.
+            let (mut end, mut wides) = (0, HashMap::new());
+            for (to, letter) in ends.iter_mut().zip(&wide) {
+                end += *wides.entry(*letter).or_insert_with(|| self.size(font, &mut [*letter]).cx);
+                *to = end;
+            }
         }
         let mut n = 0;
         let after = |c: char| {
@@ -155,13 +179,13 @@ impl Text {
     }
 
     fn draw(&mut self, font: Font, text: &str, max: i32) -> Mask {
+        let font = faced(font, text);
         self.choose(font);
         // Nothing longer fits; a line's end inside a title is a space.
-        let mut wide: Vec<u16> = text.encode_utf16().take(1000).map(|c| if c < 32 { 32 } else { c }).collect();
-        let mut size = SIZE::default();
+        let mut wide = letters(font, text);
+        let size = self.size(font, &mut wide);
         // SAFETY: GDI draws inside the bitmap, whose size the rectangle keeps to; it is read after GdiFlush.
         unsafe {
-            let _ = GetTextExtentPoint32W(self.dc, &wide, &mut size);
             // Slanted ends may reach out a little.
             let (width, height) = ((size.cx + 2).min(max), size.cy.min(HEIGHT));
             let mut all = RECT { left: 0, top: 0, right: width, bottom: height };
@@ -187,6 +211,27 @@ impl Text {
         }
         self.frame += 1;
     }
+}
+
+/// The old font has no arrows, and in bigger sizes no "ő": another one like it has them.
+fn faced(font: Font, text: &str) -> Font {
+    let is = font.2 == Face::Pixel && (font.0 > 16 || text.contains(['←', '↑', '→', '↓']));
+    if is { Font(font.0, font.1, Face::Wide) } else { font }
+}
+
+/// What is drawn for a text. The old font has no "…", and no quotation marks but the plain ones.
+fn letters(font: Font, text: &str) -> Vec<u16> {
+    let all = text.encode_utf16().take(1000).map(|c| if c < 32 { 32 } else { c });
+    if !matches!(font.2, Face::Pixel | Face::Wide) {
+        return all.collect();
+    }
+    let plain = |c: u16| match c {
+        0x2026 => (0x2E, 3),
+        0x201C..=0x201E => (0x22, 1),
+        0x2018 | 0x2019 => (0x27, 1),
+        c => (c, 1),
+    };
+    all.flat_map(|c| std::iter::repeat_n(plain(c).0, plain(c).1)).collect()
 }
 
 impl Drop for Text {

@@ -218,6 +218,15 @@ impl Ui {
         spots.push((NONE, Rect::new((line + 8.0 * s).round(), all.y + (8.0 * s).round(), (26.0 * s).round(), (26.0 * s).round())));
         let k = self.motion.at(Thing::Bar, 1.0);
         c.veiled(all.inset(-13.0 * s, -13.0 * s), k, 14.0 * (1.0 - k) * s, |c| {
+            if self.look.is_classic() {
+                c.fill(all, self.look.card);
+                self.raised(c, all);
+                c.text(font, &label, Rect::new(all.x + 18.0 * s, all.y, all.w, all.h), self.look.text, Align::Left);
+                for (which, r) in &spots[1..] {
+                    self.paint_bar_button(c, font, *which, buttons.iter().find(|b| b.0 == *which).map_or("", |b| b.1), *r);
+                }
+                return;
+            }
             for i in [3.0, 2.0, 1.0] {
                 let i: f32 = i * s;
                 c.round(Rect::new(all.x - i, all.y + s, all.w + 2.0 * i, all.h + i), all.h / 2.0 + i, rgb(0, 0, 0).alpha(0.09));
@@ -235,6 +244,19 @@ impl Ui {
 
     fn paint_bar_button(&self, c: &mut Canvas, font: Font, which: u8, text: &str, r: Rect) {
         let (s, hit) = (self.scale, Hit::Bar(which));
+        if self.look.is_classic() {
+            let at = self.plate_of(c, r, self.pressed == hit, false, false);
+            let front = if which == OUT { self.look.bad } else { self.look.text };
+            match which {
+                NONE => c.small(&old::CLOSE, at, s.round().max(1.0), None),
+                TO_LIST => {
+                    c.text(font, text, Rect::new(at.x, at.y, at.w - 16.0 * s, at.h), front, Align::Centre);
+                    c.sign(Icon::Unfold, Rect::new(at.right() - 24.0 * s, at.y, 16.0 * s, at.h), 10.0 * s, front);
+                }
+                _ => drop(c.text(font, text, at, front, Align::Centre)),
+            }
+            return;
+        }
         let (warm, r) = (self.warm(hit), self.pushed(r, hit));
         if which == NONE {
             c.circle(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0, WHITE.alpha(0.16 * warm));

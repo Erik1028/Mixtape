@@ -115,6 +115,8 @@ pub struct Ground<'a> {
     /// Where the first one is.
     pub left: i32,
     pub floor: Color,
+    /// It is seen in the floor.
+    pub mirror: bool,
     /// The covers have round corners.
     pub round: bool,
     /// What it is darkened with, and how much at a place across.
@@ -247,7 +249,7 @@ pub fn paint(on: &mut Ground, cover: &Cover, pose: &Pose, seen: (f32, f32), k: f
         }
         // The other way round, from the floor on, and less and less of it.
         let (begin2, plain2, slows2, end2) = rows(below + cut, below + high - cut);
-        let last = ((floor + long).ceil() as i32).min(bottom);
+        let last = if on.mirror { ((floor + long).ceil() as i32).min(bottom) } else { 0 };
         for y in (begin2..plain2.min(last)).chain(slows2..end2.min(last)) {
             let down = y as f32 + 0.5 - below;
             let ((is, _), (t, k)) = (inside(high - down), under(y));
@@ -308,7 +310,7 @@ mod tests {
         let mut pixels = vec![[40; 4]; size * size];
         // In two parts, as it is done to have it faster.
         for (i, part) in pixels.chunks_mut(size * 77).enumerate() {
-            let mut ground = Ground { pixels: part, high: size, left: i as i32 * 77, floor: GRAY, round: true, shadow: GRAY, dark: &|_| 0.0 };
+            let mut ground = Ground { pixels: part, high: size, left: i as i32 * 77, floor: GRAY, mirror: true, round: true, shadow: GRAY, dark: &|_| 0.0 };
             paint(&mut ground, cover, &pose, seen, 1.0, &mut vec![]);
         }
         (0..size * size).map(|i| pixels[i % size * size + i / size]).collect()

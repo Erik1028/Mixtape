@@ -23,6 +23,7 @@ mod lyrics;
 mod media;
 mod notes;
 mod once;
+mod pixels;
 mod plays;
 mod queue;
 mod settings;

@@ -436,7 +436,7 @@ impl Ui {
         let Some(q) = &self.question else { return };
         let (s, a) = (self.scale, self.asked(q));
         let k = self.motion.at(Thing::Dialog, 1.0);
-        c.fill(c.whole(), self.look.veil.alpha(0.55 * k));
+        self.dim(c, 0.55 * k);
         c.veiled(a.all, k, 10.0 * (1.0 - k) * s, |c| self.paint_asked(c, q, &a));
     }
 
@@ -446,7 +446,9 @@ impl Ui {
         let line = |n: f32| Rect::new(a.all.x + 20.0 * s, a.all.y + n * s, a.all.w - 40.0 * s, 22.0 * s);
         let which = if self.ipods.len() > 1 { format!("  ({})", q.ipod.root.display()) } else { String::new() };
         let title = if q.home.is_some() { say!("Copy to this computer from “{}”", q.ipod.name) } else { say!("Copy to “{}”", q.ipod.name) } + &which;
-        c.text(self.font(17.0, Weight::Semibold), &title, line(16.0), self.look.text, Align::Left);
+        if !self.titled(c, a.all, &title, Some(Hit::Cancel)) {
+            c.text(self.font(17.0, Weight::Semibold), &title, line(16.0), self.look.text, Align::Left);
+        }
         for (i, (text, warns)) in q.lines.iter().enumerate() {
             let color = if *warns { self.look.warn } else if i == 0 { self.look.text } else { self.look.subtle };
             c.text(self.font(14.0, Weight::Regular), text, line(50.0 + 24.0 * i as f32), color, Align::Left);

@@ -10,8 +10,8 @@ const MUSIC: u8 = 0;
 pub(super) const LOOKS: u8 = 1;
 const IPOD: u8 = 2;
 pub(super) const NET: u8 = 3;
-const HELP: u8 = 4;
-const ABOUT: u8 = 5;
+pub(super) const HELP: u8 = 4;
+pub(super) const ABOUT: u8 = 5;
 
 const KEYS: [(&str, &str); 14] = [
     ("Space", "Play or pause"),
@@ -51,7 +51,7 @@ type Button = (Hit, Rect);
 
 pub(super) struct Sheet {
     all: Rect,
-    close: Rect,
+    pub close: Rect,
     pages: [Rect; 6],
     /// Right of the pages' names, under the title.
     pub body: Rect,
@@ -69,7 +69,8 @@ impl Ui {
         let pages = std::array::from_fn(|i| Rect::new(all.x + s(12.0), all.y + s(58.0) + i as f32 * s(36.0), s(168.0), s(32.0)));
         let left = all.x + s(192.0) + s(24.0);
         let body = Rect::new(left, all.y + s(58.0), all.right() - s(24.0) - left, all.h - s(70.0));
-        Sheet { all, close: Rect::new(all.right() - s(46.0), all.y + s(12.0), s(34.0), s(34.0)), pages, body }
+        let close = if self.look.is_classic() { self.close_box(all) } else { Rect::new(all.right() - s(46.0), all.y + s(12.0), s(34.0), s(34.0)) };
+        Sheet { all, close, pages, body }
     }
 
     fn prefs_on(&self, page: u8) -> Vec<Pref> {
@@ -240,8 +241,11 @@ impl Ui {
         let Some(page) = self.prefs else { return };
         let (s, at) = (self.scale, self.sheet());
         let k = self.motion.at(Thing::Dialog, 1.0);
-        c.fill(c.whole(), self.look.veil.alpha(0.55 * k));
+        self.dim(c, 0.55 * k);
         c.veiled(at.all.inset(-13.0 * s, -13.0 * s), k, 10.0 * (1.0 - k) * s, |c| {
+            if self.look.is_classic() {
+                return self.paint_old_prefs(c, page, &at);
+            }
             self.paint_shadow(c, at.all, 12.0);
             c.round(at.all, 12.0 * s, self.look.card);
             // The pages' names stand on something darker.
@@ -269,6 +273,27 @@ impl Ui {
             c.veiled(at.body.inset(-4.0 * s, 0.0), k, 8.0 * (1.0 - k) * s, |c| self.paint_page(c, page, at.body));
             self.paint_scan(c, Thing::Dialog, at.all);
         });
+    }
+
+    fn paint_old_prefs(&self, c: &mut Canvas, page: u8, at: &Sheet) {
+        let s = self.scale;
+        self.floating(c, at.all, 0.0, self.look.card, self.look.edge);
+        self.titled(c, at.all, t("Settings"), Some(Hit::PrefsClose));
+        let (first, last) = (at.pages[0], at.pages[PAGES.len() - 1]);
+        let list = Rect::new(first.x - 2.0 * s, at.all.y + 34.0 * s, first.w + 4.0 * s, (at.all.bottom() - 12.0 * s).max(last.bottom()) - at.all.y - 34.0 * s);
+        self.hollow(c, list);
+        for (i, ((name, icon), r)) in PAGES.into_iter().zip(at.pages).enumerate() {
+            let is = i as u8 == page;
+            if is {
+                c.round(Rect::new(list.x + 2.0 * s, r.y + 3.0 * s, list.w - 4.0 * s, r.h - 6.0 * s), 0.0, self.look.accent);
+            }
+            let color = if is { WHITE } else { self.look.text };
+            let place = Rect::new(r.x + 8.0 * s, r.y, 20.0 * s, r.h);
+            if is { c.sign(icon, place, 14.0 * s, color) } else { c.icon(icon, place, 15.0 * s, color) }
+            c.text(self.font(13.0, Weight::Regular), t(name), Rect::new(r.x + 38.0 * s, r.y, r.w - 42.0 * s, r.h), color, Align::Left);
+        }
+        c.text(self.font(18.0, Weight::Semibold), t(PAGES[page as usize].0), Rect::new(at.body.x, at.all.y + 26.0 * s, 300.0 * s, 26.0 * s), self.look.text, Align::Left);
+        self.paint_page(c, page, at.body);
     }
 
     fn paint_page(&self, c: &mut Canvas, page: u8, body: Rect) {

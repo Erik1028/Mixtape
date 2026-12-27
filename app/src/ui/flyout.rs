@@ -53,8 +53,9 @@ impl Ui {
         let button = self.strip().tool(Ui::button_of(flyout));
         let (w, h) = self.panel_size(flyout);
         // The small window becomes as high as it takes.
-        let h = if self.mini { h } else { h.min(self.size.1 - s(STRIP) - s(16.0)) };
-        Rect::new((button.right() + s(60.0)).min(self.size.0 - s(14.0)) - w, s(STRIP) + if self.mini { 0.0 } else { s(2.0) }, w, h)
+        let top = self.above();
+        let h = if self.mini { h } else { h.min(self.size.1 - top - s(16.0)) };
+        Rect::new((button.right() + s(60.0)).min(self.size.0 - s(14.0)) - w, top + if self.mini { 0.0 } else { s(2.0) }, w, h)
     }
 
     pub(super) fn panel_size(&self, flyout: Flyout) -> (f32, f32) {
@@ -131,6 +132,9 @@ impl Ui {
 
     /// So far to the right is its knob.
     pub(super) fn paint_switch(&self, c: &mut Canvas, r: Rect, k: f32, warm: f32) {
+        if self.look.is_classic() {
+            return self.tick_box(c, r, k > 0.5);
+        }
         let color = |on: Color, lit: Color| mix(on, lit, warm);
         if self.look.is_cyber() {
             // It is filled from the left, and the knob is square.
@@ -154,6 +158,15 @@ impl Ui {
     pub(super) fn choice(&self, c: &mut Canvas, all: &[Rect], names: &[&str], chosen: Option<usize>, hit: fn(u8) -> Hit) {
         let s = self.scale;
         let (Some(first), Some(last)) = (all.first(), all.last()) else { return };
+        if self.look.is_classic() {
+            for (i, (name, r)) in names.iter().zip(all).enumerate() {
+                let high = r.h.min(24.0 * s).round();
+                let r = Rect::new(r.x, (r.y + (r.h - high) / 2.0).round(), r.w, high);
+                let at = self.plate_of(c, r, self.pressed == hit(i as u8), chosen == Some(i), false);
+                c.text(self.font(13.0, Weight::Regular), name, at, self.look.text, Align::Centre);
+            }
+            return;
+        }
         let row = Rect::new(first.x, first.y, last.right() - first.x, first.h);
         c.round(row, 7.0 * s, self.look.card);
         c.outline(row, 7.0 * s, self.look.border);
@@ -199,11 +212,15 @@ impl Ui {
             let y = l.bottom - (db + 12.0) / 24.0 * (l.bottom - l.top);
             let hit = Hit::Band(i as u8);
             let on = self.held == hit || self.held == Hit::None && self.hover == hit;
-            let w = (3.0 * s).round();
-            c.round(Rect::new(x - (w / 2.0).floor(), l.top, w, l.bottom - l.top), w / 2.0, self.look.field);
-            let color = if sound.eq { self.look.accent } else { self.look.faint };
-            c.round(Rect::new(x - (w / 2.0).floor(), y.min(middle), w, (y - middle).abs().max(1.0)), w / 2.0, color);
-            c.circle(x + 0.5, y, (6.0 + self.warm(hit)) * s, if sound.eq { rgb(255, 255, 255) } else { self.look.subtle });
+            if self.look.is_classic() {
+                self.old_upright(c, x, (l.top, l.bottom), y);
+            } else {
+                let w = (3.0 * s).round();
+                c.round(Rect::new(x - (w / 2.0).floor(), l.top, w, l.bottom - l.top), w / 2.0, self.look.field);
+                let color = if sound.eq { self.look.accent } else { self.look.faint };
+                c.round(Rect::new(x - (w / 2.0).floor(), y.min(middle), w, (y - middle).abs().max(1.0)), w / 2.0, color);
+                c.circle(x + 0.5, y, (6.0 + self.warm(hit)) * s, if sound.eq { rgb(255, 255, 255) } else { self.look.subtle });
+            }
             let name = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"][i];
             let label = if on { format!("{db:+}").replace("+0", "0") } else { name.into() };
             c.text(small, &label, Rect::new(r.x, l.bottom + 9.0 * s, r.w, 18.0 * s), if on { self.look.text } else { self.look.subtle }, Align::Centre);
