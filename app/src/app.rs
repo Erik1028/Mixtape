@@ -237,6 +237,9 @@ pub fn run(settings: Settings, lists: Lists, smarts: Smarts, plays: Plays, data:
         if media {
             let proxy = app.proxy.clone();
             app.media = Media::new(move |w| drop(proxy.send_event(Msg::Wish(w))));
+            if let (Some(media), Some(track)) = (&app.media, &app.ui.now.track) {
+                media.show_song(track, None);
+            }
         }
     }
     let _ = events.run_app(&mut app);
@@ -1025,8 +1028,8 @@ impl App {
         self.ui.copying = Some(Progress { kind, to: Some(ipod.name.clone()), root: root.clone(), ..Progress::default() });
         let (proxy, data, ffmpeg, sharp) = (self.proxy.clone(), self.data.clone(), self.ui.converter.clone(), self.ui.sharp);
         let add = move |stop: &AtomicBool, tell: &dyn Fn(Told)| match kind {
-            Kind::Photos => album::add(&root, &paths, stop, tell),
-            _ => films::add(&root, &paths, sharp, ffmpeg.as_deref(), &data, stop, tell),
+            Kind::Photos => settled(&root, album::add(&root, &paths, stop, tell)),
+            _ => settled(&root, films::add(&root, &paths, sharp, ffmpeg.as_deref(), &data, stop, tell)),
         };
         self.copying = Some(Copying::run(add, move |t| drop(proxy.send_event(Msg::Copy(t)))));
     }
@@ -1036,7 +1039,7 @@ impl App {
         let Some(ipod) = self.ipods.iter().find(|i| i.root == root).filter(|_| self.copying.is_none()) else { return };
         self.ui.copying = Some(Progress { kind, to: Some(ipod.name.clone()), root: root.clone(), ..Progress::default() });
         let (proxy, kept, online) = (self.proxy.clone(), self.kept.clone(), self.ui.online);
-        let renew = move |stop: &AtomicBool, tell: &dyn Fn(Told)| if kind == Kind::Covers { renew::covers(&root, stop, tell) } else { renew::words(&root, &kept, online, stop, tell) };
+        let renew = move |stop: &AtomicBool, tell: &dyn Fn(Told)| settled(&root, if kind == Kind::Covers { renew::covers(&root, stop, tell) } else { renew::words(&root, &kept, online, stop, tell) });
         self.copying = Some(Copying::run(renew, move |t| drop(proxy.send_event(Msg::Copy(t)))));
     }
 
@@ -1405,7 +1408,8 @@ impl App {
                 }
             }
             Act::Explore(root) => {
-                if !self.away && let Err(e) = std::process::Command::new(explorer()).arg(&root).spawn() {
+                let start = || crate::outside::program(explorer()).arg(&root).spawn().map(|mut c| drop(std::thread::spawn(move || c.wait())));
+                if !self.away && let Err(e) = start() {
                     self.ui.say(if cfg!(windows) { say!("The Explorer doesn't start: {}", e) } else { say!("The file manager doesn't start: {}", e) });
                 }
             }
@@ -2252,6 +2256,12 @@ impl ApplicationHandler<Msg> for App {
     }
 }
 
+/// The outcome, once all of it is on the iPod's drive.
+fn settled<T>(root: &Path, outcome: T) -> T {
+    let _ = ipod::settle(root);
+    outcome
+}
+
 /// What shows a folder.
 fn explorer() -> PathBuf {
     if cfg!(not(windows)) {
@@ -2271,11 +2281,11 @@ fn reveal(path: &Path) {
     {
         let path = path.to_path_buf();
         std::thread::spawn(move || {
-            let mut ask = std::process::Command::new("dbus-send");
+            let mut ask = crate::outside::program("dbus-send");
             ask.args(["--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"]);
             ask.arg(format!("array:string:{}", address(&path))).arg("string:");
             if !ask.output().is_ok_and(|o| o.status.success()) && let Some(folder) = path.parent() {
-                let _ = std::process::Command::new("xdg-open").arg(folder).status();
+                let _ = crate::outside::program("xdg-open").arg(folder).status();
             }
         });
     }
@@ -2491,6 +2501,8 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
                 ui.mouse_moved((120.0 * scale, 284.0 * scale), &mut acts);
             }
         }
+        // The pointer on one of the window's buttons, from the right.
+        "over0" | "over1" | "over2" | "over3" => drop(ui.mouse_moved((size.0 - (33.0 + 38.0 * (page.as_bytes()[4] - b'0') as f32) * scale, 39.0 * scale), &mut acts)),
         "files" => ui.hold_files(true),
         "files-dialog" => ui.drop_files(vec![data.join("Új album/one.mp3")], &mut acts),
         "folders" => {

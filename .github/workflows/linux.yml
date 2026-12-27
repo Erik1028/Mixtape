@@ -87,7 +87,7 @@ jobs:
           path: target/tried
 
   tests:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
@@ -108,7 +108,7 @@ jobs:
           key: tests-${{ hashFiles('Cargo.lock') }}
 
       - name: Tests
-        run: cargo test --profile quick --locked --workspace --no-fail-fast
+        run: dbus-run-session -- cargo test --profile quick --locked --workspace --no-fail-fast
 
       - uses: actions/cache/save@v4
         if: always()

@@ -32,6 +32,7 @@ struct Shared {
     latest: Mutex<Shown>,
     /// It was told that there is a new one, and nobody has looked yet.
     told: AtomicBool,
+    help: film::Help,
 }
 
 pub struct Reel {
@@ -52,7 +53,7 @@ impl Reel {
             }
         };
         let theirs = shared.clone();
-        let run = move || match film::Film::open(&path) {
+        let run = move || match film::Film::open(&path, &theirs.help) {
             Some(mut film) => go_on(&mut film, &clock, &|| theirs.gone.load(Relaxed), &|f| show(f.map_or(Shown::Broken, |f| Shown::Frame(Arc::new(f)))), std::thread::sleep),
             None => show(Shown::Broken),
         };
@@ -69,7 +70,10 @@ impl Drop for Reel {
     /// The file is let go of: the iPod it is on may be about to leave.
     fn drop(&mut self) {
         self.shared.gone.store(true, Relaxed);
-        if let Some(thread) = self.thread.take() {
+        self.shared.help.end();
+        // Where another program reads the file it is ended by now. It may take a moment to be gone, and the window doesn't
+        // wait for that.
+        if let Some(thread) = self.thread.take().filter(|_| cfg!(windows)) {
             let _ = thread.join();
         }
     }
@@ -155,11 +159,74 @@ mod film {
     use std::io::{BufRead, BufReader, Read};
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdout, Command, Stdio};
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
 
-    /// The desktop has a program for that.
+    /// The desktop is asked to leave the screen on, until this wasn't called for a while.
     pub fn stay_awake() {
-        let ask = || Command::new("xdg-screensaver").arg("reset").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-        std::thread::spawn(ask);
+        static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+        if ASKED.lock().unwrap_or_else(PoisonError::into_inner).replace(Instant::now()).is_none() {
+            std::thread::spawn(|| keep_awake(&ASKED, Duration::from_secs(30)));
+        }
+    }
+
+    fn keep_awake(asked: &Mutex<Option<Instant>>, long: Duration) {
+        const WHO: &str = "org.freedesktop.ScreenSaver";
+        const PLACE: &str = "/org/freedesktop/ScreenSaver";
+        let ask = async {
+            let line = zbus::Connection::session().await?;
+            let number: u32 = line.call_method(Some(WHO), PLACE, Some(WHO), "Inhibit", &("Mixtape", "A video plays")).await?.body().deserialize()?;
+            zbus::Result::Ok((line, number))
+        };
+        let Ok((line, number)) = zbus::block_on(ask) else {
+            // Others have a program for it, which has to be started again and again.
+            let _ = crate::outside::program("xdg-screensaver").arg("reset").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            *asked.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            return;
+        };
+        loop {
+            std::thread::sleep(long / 30);
+            let mut asked = asked.lock().unwrap_or_else(PoisonError::into_inner);
+            if asked.is_none_or(|a| a.elapsed() > long) {
+                *asked = None;
+                break;
+            }
+        }
+        let _ = zbus::block_on(line.call_method(Some(WHO), PLACE, Some(WHO), "UnInhibit", &(number,)));
+    }
+
+    /// The ffmpeg that runs, if one does. Whoever closes the film ends it, also while it is still looking for its place.
+    #[derive(Default)]
+    pub struct Help(Mutex<(bool, Option<Child>)>);
+
+    impl Help {
+        /// No more from now on.
+        pub fn end(&self) {
+            let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            now.0 = true;
+            now.1.as_mut().map(Child::kill);
+        }
+
+        /// This one instead of the one before.
+        fn start(&self, command: &mut Command) -> Option<ChildStdout> {
+            self.stop();
+            let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if now.0 {
+                return None;
+            }
+            let mut ffmpeg = command.spawn().ok()?;
+            let from = ffmpeg.stdout.take();
+            now.1 = Some(ffmpeg);
+            from
+        }
+
+        fn stop(&self) {
+            let one = self.0.lock().unwrap_or_else(PoisonError::into_inner).1.take();
+            if let Some(mut ffmpeg) = one {
+                let _ = ffmpeg.kill();
+                let _ = ffmpeg.wait();
+            }
+        }
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -172,19 +239,12 @@ mod film {
     }
 
     struct Run {
-        ffmpeg: Child,
         from: BufReader<ChildStdout>,
         form: Form,
     }
 
-    impl Drop for Run {
-        fn drop(&mut self) {
-            let _ = self.ffmpeg.kill();
-            let _ = self.ffmpeg.wait();
-        }
-    }
-
-    pub struct Film {
+    pub struct Film<'a> {
+        help: &'a Help,
         program: PathBuf,
         path: PathBuf,
         run: Run,
@@ -192,6 +252,12 @@ mod film {
         begun: f64,
         count: u32,
         is_over: bool,
+    }
+
+    impl Drop for Film<'_> {
+        fn drop(&mut self) {
+            self.help.stop();
+        }
     }
 
     /// Its first line: "YUV4MPEG2 W640 H480 F30:1 Ip A1:1 C420jpeg".
@@ -213,31 +279,33 @@ mod film {
         ((1..=8192).contains(&form.width) && (1..=8192).contains(&form.height) && form.rate > 0.0).then_some(form)
     }
 
-    fn run(program: &Path, path: &Path, at: f64) -> Option<Run> {
-        // Not more than a screen can show; and always the same kind of colors.
-        let look = "fps=fps='min(source_fps,60)':start_time=0,scale=w='min(iw,1920)':h=-2:out_color_matrix=bt709:out_range=tv,format=yuv420p";
-        let mut ask = Command::new(program);
+    fn run(help: &Help, program: &Path, path: &Path, at: f64) -> Option<Run> {
+        // Not more than a screen can show; and always the same kind of colors. All of it has to be known to ffmpeg 4.4, too.
+        let look = "scale=w='min(iw,1920)':h=-2:out_color_matrix=bt709:out_range=tv,format=yuv420p";
+        let mut ask = crate::outside::program(program);
         ask.args(["-v", "quiet", "-nostdin", "-ss", &format!("{:.6}", at.max(0.0)), "-i"]).arg(path);
-        ask.args(["-map", "0:v:0", "-an", "-sn", "-vf", look, "-f", "yuv4mpegpipe", "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut ffmpeg = ask.spawn().ok()?;
-        let from = BufReader::with_capacity(1 << 20, ffmpeg.stdout.take()?);
-        let mut run = Run { ffmpeg, from, form: Form { width: 0, height: 0, rate: 0.0, pixel: 1.0 } };
+        ask.args(["-map", "0:v:0", "-an", "-sn", "-vf", look, "-fpsmax", "60", "-f", "yuv4mpegpipe", "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let from = BufReader::with_capacity(1 << 20, help.start(&mut ask)?);
+        let mut run = Run { from, form: Form { width: 0, height: 0, rate: 0.0, pixel: 1.0 } };
         let mut line = vec![];
         (&mut run.from).take(1000).read_until(b'\n', &mut line).ok()?;
         run.form = form(std::str::from_utf8(&line).ok()?)?;
         Some(run)
     }
 
-    impl Film {
-        pub fn open(path: &Path) -> Option<Film> {
+    impl Film<'_> {
+        pub fn open<'a>(path: &Path, help: &'a Help) -> Option<Film<'a>> {
             let program = crate::copy::ffmpeg(crate::copy::CHOSEN.get().map(|c| c.as_path()))?;
             let path = std::path::absolute(path).ok()?;
-            let run = run(&program, &path, 0.0)?;
-            Some(Film { program, path, run, begun: 0.0, count: 0, is_over: false })
+            let Some(run) = run(help, &program, &path, 0.0) else {
+                help.stop();
+                return None;
+            };
+            Some(Film { help, program, path, run, begun: 0.0, count: 0, is_over: false })
         }
     }
 
-    impl super::Pictures for Film {
+    impl super::Pictures for Film<'_> {
         /// How bright each pixel is, then how blue and how red each four of them are.
         type One = Vec<u8>;
 
@@ -261,7 +329,7 @@ mod film {
 
         fn seek(&mut self, at: f64) -> Result<(), ()> {
             // After the end nothing comes, not even what it is like.
-            let new = run(&self.program, &self.path, at);
+            let new = run(self.help, &self.program, &self.path, at);
             self.is_over = new.is_none();
             if let Some(run) = new {
                 (self.run, self.begun, self.count) = (run, at.max(0.0), 0);
@@ -291,6 +359,59 @@ mod film {
         }
     }
 
+    /// A desktop that is only made up, if there is a line to talk to one on.
+    #[test]
+    fn the_screen_stays_on_until_the_film_ends() {
+        use std::sync::Arc;
+        #[derive(Clone, Default)]
+        struct Screen(Arc<Mutex<Vec<String>>>);
+        #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
+        impl Screen {
+            fn inhibit(&self, who: String, _why: String) -> u32 {
+                self.0.lock().unwrap().push(who);
+                7
+            }
+            fn un_inhibit(&self, number: u32) {
+                self.0.lock().unwrap().push(number.to_string());
+            }
+        }
+        let screen = Screen::default();
+        let begin = zbus::connection::Builder::session().name("org.freedesktop.ScreenSaver").serve_at("/org/freedesktop/ScreenSaver", screen.clone()).build();
+        let (is_over, seen) = (std::sync::atomic::AtomicBool::new(false), || screen.0.lock().unwrap().clone());
+        let (there, ready) = std::sync::mpsc::channel();
+        let asked = Mutex::new(None);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                zbus::block_on(async {
+                    let line = begin.await;
+                    let _ = there.send(line.is_ok());
+                    let mut many = 0;
+                    // It answers as long as this waits.
+                    while line.is_ok() && !is_over.load(std::sync::atomic::Ordering::Relaxed) && many < 1000 {
+                        let line = line.as_ref().unwrap();
+                        let _ = line.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "GetId", &()).await;
+                        std::thread::sleep(Duration::from_millis(5));
+                        many += 1;
+                    }
+                })
+            });
+            if ready.recv() != Ok(true) {
+                return;
+            }
+            *asked.lock().unwrap() = Some(Instant::now());
+            s.spawn(|| {
+                keep_awake(&asked, Duration::from_millis(600));
+                is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            std::thread::sleep(Duration::from_millis(400));
+            assert_eq!(seen(), ["Mixtape"]);
+            *asked.lock().unwrap() = Some(Instant::now());
+            std::thread::sleep(Duration::from_millis(400));
+            assert_eq!(seen(), ["Mixtape"]);
+        });
+        assert!(seen().is_empty() || seen() == ["Mixtape", "7"], "{:?}", seen());
+    }
+
     #[test]
     fn what_it_says_first() {
         let is = |width, height, rate, pixel| Some(Form { width, height, rate, pixel });
@@ -315,6 +436,14 @@ pub mod film {
     pub fn stay_awake() {
         // SAFETY: a plain call; it counts from now until the screen would go dark.
         unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED) };
+    }
+
+    /// It is all in this program.
+    #[derive(Default)]
+    pub struct Help;
+
+    impl Help {
+        pub fn end(&self) {}
     }
 
     const PICTURE: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -368,7 +497,7 @@ pub mod film {
     }
 
     impl Film {
-        pub fn open(path: &std::path::Path) -> Option<Film> {
+        pub fn open(path: &std::path::Path, _: &Help) -> Option<Film> {
             let begun = Begun::new()?;
             // SAFETY: all of it stays on this thread, and what is given is there until it has answered.
             unsafe {

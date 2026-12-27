@@ -109,6 +109,18 @@ fn swap_in(new: &Path, database: &Path) -> Result<()> {
         File::options().write(true).open(database)?.sync_all()?;
         let _ = fs::remove_file(new);
     }
+    settle(database)
+}
+
+/// A file that was given its name just now: also the name is to be on the drive, not only on its way there. Windows does
+/// that by itself with drives that can be pulled out.
+pub fn settle(file: &Path) -> Result<()> {
+    if cfg!(not(windows)) {
+        File::open(file)?.sync_all()?;
+        if let Some(folder) = file.parent() {
+            File::open(folder)?.sync_all()?;
+        }
+    }
     Ok(())
 }
 

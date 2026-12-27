@@ -73,7 +73,7 @@ fn one(song: &Track, folder: &Path, [part, told]: &[Temp; 2], go_on: &dyn Fn() -
     take(&song.path, &part.0, go_on)?;
     let ending = song.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let (names, is_told) = tell_it(song, &ending, &part.0, &told.0);
-    let (file, is_new) = put(if is_told { &told.0 } else { &part.0 }, folder, &names, &ending).map_err(write_error)?;
+    let (file, is_new) = put(if is_told { &told.0 } else { &part.0 }, folder, &names, &ending).map_err(|e| if e.kind() == ErrorKind::InvalidFilename { Why::Song(e.to_string()) } else { write_error(e) })?;
     Ok((as_written(&file, folder), is_new))
 }
 
@@ -274,10 +274,11 @@ fn are_same(a: &Path, b: &Path) -> std::io::Result<bool> {
 
 /// As the name of a file or a folder, no longer than so many letters.
 fn safe(name: &str, most: usize) -> String {
-    let mut long = 0;
+    let (mut long, mut bytes) = (0, 0);
     let fits = |c: &char| {
-        long += c.len_utf16();
-        long <= most
+        (long, bytes) = (long + c.len_utf16(), bytes + c.len_utf8());
+        // Linux counts bytes, and has room for 255 of them.
+        long <= most && (cfg!(windows) || bytes <= 2 * most)
     };
     let letters = name.trim().chars().map(|c| if c < ' ' || c == '\u{7f}' || "<>:\"/\\|?*".contains(c) { '_' } else { c });
     let name: String = letters.take_while(fits).collect();
@@ -306,6 +307,8 @@ mod tests {
         all.iter().for_each(|(name, good)| assert_eq!(safe(name, 60), *good));
         // Long ones, cut between two letters; what is left may end in a space.
         assert_eq!((safe(&"á".repeat(200), 60).chars().count(), safe("🎵🎵🎵", 5).as_str(), safe("abc def", 4).as_str()), (60, "🎵🎵", "abc"));
+        // The longest name still has room on Linux for a number and an ending.
+        assert!(cfg!(windows) || safe(&"語".repeat(200), 120).len() == 240);
     }
 
     #[test]

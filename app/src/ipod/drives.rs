@@ -22,6 +22,16 @@ pub fn begin() {
     unsafe { SetErrorMode(SEM_FAILCRITICALERRORS) };
 }
 
+/// Windows writes at once to drives that can be pulled out.
+pub fn settle(_: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// Windows says it with each file that it can't write.
+pub fn is_locked(_: &Path) -> bool {
+    false
+}
+
 /// A drive, and not a folder that was given a letter.
 pub fn is_real(root: &Path) -> bool {
     let mut to = [0u16; 512];

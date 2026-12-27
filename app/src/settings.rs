@@ -278,10 +278,19 @@ impl Settings {
         if self.is_held {
             return;
         }
-        if let Ok(json) = serde_json::to_vec_pretty(self) {
+        let mut plain = self.clone();
+        plain.folders.retain(|f| is_plain(f));
+        plain.last = plain.last.filter(|(song, _)| is_plain(song));
+        if let Ok(json) = serde_json::to_vec_pretty(&plain) {
             write(&folder.join("settings.json"), &json);
         }
     }
+}
+
+/// Can it be written in a file of ours? On Linux a name may be of bytes that are no letters. One such song must not keep
+/// all the others from being remembered.
+pub fn is_plain(path: &Path) -> bool {
+    path.to_str().is_some()
 }
 
 /// A file of ours, which another program may hold for a moment.

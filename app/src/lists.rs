@@ -62,7 +62,8 @@ impl Lists {
     }
 
     fn save(&self) -> bool {
-        serde_json::to_vec_pretty(&self.all).is_ok_and(|json| settings::write(&self.file, &json))
+        let plain = |l: &Saved| Saved { songs: l.songs.iter().filter(|s| settings::is_plain(s)).cloned().collect(), ..l.clone() };
+        serde_json::to_vec_pretty(&self.all.iter().map(plain).collect::<Vec<_>>()).is_ok_and(|json| settings::write(&self.file, &json))
     }
 
     fn free_id(&self) -> u64 {

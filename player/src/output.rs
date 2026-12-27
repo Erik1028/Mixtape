@@ -31,7 +31,12 @@ impl Running for Open {}
 impl Output for Speakers {
     fn find(&mut self) -> Result<u32, String> {
         self.0 = None;
-        let device = cpal::default_host().default_output_device().ok_or("there is no sound output")?;
+        // The short way to it ends the program if the computer's own settings for sound are damaged.
+        #[cfg(target_os = "linux")]
+        let host = cpal::host_from_id(cpal::HostId::Alsa).map_err(|e| e.to_string())?;
+        #[cfg(not(target_os = "linux"))]
+        let host = cpal::default_host();
+        let device = host.default_output_device().ok_or("there is no sound output")?;
         let config = device.default_output_config().map_err(|e| e.to_string())?;
         let rate = config.sample_rate();
         self.0 = Some((device, rate, config.channels()));

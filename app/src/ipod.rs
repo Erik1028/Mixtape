@@ -8,8 +8,8 @@ use crate::album::{self, Album};
 use crate::library::{self, Found, Track};
 use crate::words::{say, t};
 #[cfg(not(windows))]
-pub use drives::hold_endings;
-pub use drives::{listen, space};
+pub use drives::{hold_endings, let_endings_through};
+pub use drives::{listen, settle, space};
 use mixtape_core::device::{Device, System};
 use mixtape_core::edit::Database;
 use mixtape_core::pictures::{Of, sizes};
@@ -329,9 +329,12 @@ fn read(root: &Path, stamp: Vec<Stamp>) -> Option<Ipod> {
     let kept = put::copies(root).map(|copy| age(&copy));
     let is_there = device.database().is_file();
     let mut refuses = put::refusal(&device, &system);
-    let writable = may_write(root) && put::may_go_back(&device, &system);
+    let locked = drives::is_locked(root);
+    let writable = may_write(root) && !locked && put::may_go_back(&device, &system);
     if !may_write(root) {
         refuses = Some(t("This is a test: a real iPod is only read").into());
+    } else if locked {
+        refuses = Some(t("This computer can only read this iPod: it was formatted by a Mac, or its drive has errors that have to be repaired first").into());
     } else if writable && kept != [None, None] && (refuses.is_some() || !is_there) {
         refuses = Some(t(if is_there { "This iPod's song list is damaged. “Go back…” on its page brings an earlier one back" } else { "This iPod's song list is gone. “Go back…” on its page brings an earlier one back" }).into());
     } else if !is_there {

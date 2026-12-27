@@ -10,6 +10,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("it is cut short", "hiányzik a vége"),
     ("there is no sound output", "nincs hangkimenet"),
     // app: album.rs
+    ("This computer can only read this iPod: it was formatted by a Mac, or its drive has errors that have to be repaired first", "Ez a gép csak olvasni tudja ezt az iPodot: Mac formázta, vagy hibás a lemeze, és azt előbb ki kell javítani"),
     ("This is a test: a real iPod is only read", "Ez egy próba: a valódi iPod csak olvasható"),
     ("The iPod isn't there", "Az iPod nincs csatlakoztatva"),
     ("the file is not there", "a fájl nincs meg"),

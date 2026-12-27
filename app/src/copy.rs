@@ -7,6 +7,7 @@ use crate::ipod;
 use crate::left::Left;
 use crate::library::Track;
 use crate::lyrics::Kept;
+use crate::outside::program;
 use crate::renew;
 use crate::smart::{self, Smart};
 use crate::words::{count, say, t};
@@ -128,7 +129,12 @@ pub struct Copying {
 impl Copying {
     /// `data` is where it is remembered what was copied, until the iPod's list is written.
     pub fn start(root: PathBuf, order: Order, ffmpeg: Option<PathBuf>, data: PathBuf, tell: impl Fn(Told) + Send + 'static) -> Copying {
-        Copying::run(move |stop, tell| copy(&root, &order, ffmpeg.as_deref(), &data, stop, tell), tell)
+        let copy = move |stop: &AtomicBool, tell: &dyn Fn(Told)| {
+            let outcome = copy(&root, &order, ffmpeg.as_deref(), &data, stop, tell);
+            let _ = ipod::settle(&root);
+            outcome
+        };
+        Copying::run(copy, tell)
     }
 
     /// Whatever is copied, and wherever to.
@@ -425,7 +431,7 @@ fn fits(path: &Path, song: &mut Song) -> bool {
 }
 
 fn convert(ffmpeg: &Path, from: &Path, to: &Path, picture: bool, go_on: &dyn Fn() -> bool) -> Result<(), String> {
-    let mut command = Command::new(ffmpeg);
+    let mut command = program(ffmpeg);
     command.args(["-nostdin", "-v", "error", "-y", "-i"]).arg(from).args(["-map", "0:a:0"]);
     if picture {
         command.args(["-map", "0:v:0?", "-c:v", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj420p", "-vf", "scale=w='min(600,iw)':h=-2", "-disposition:v:0", "attached_pic"]);

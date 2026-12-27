@@ -2,12 +2,13 @@
 #![allow(unsafe_code)]
 
 use super::Sign;
+use crate::outside::program;
 use crate::words::t;
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -16,6 +17,8 @@ use std::time::Duration;
 struct Mount {
     device: PathBuf,
     place: PathBuf,
+    /// It can only be read: one that a Mac formatted, or one with errors in it.
+    is_locked: bool,
 }
 
 pub fn begin() {}
@@ -25,7 +28,7 @@ fn mounts() -> Vec<Mount> {
     read(&std::fs::read("/proc/self/mounts").unwrap_or_default())
 }
 
-/// Each line: the device, the folder, what kind it is, and more. A space in a name is written "\040".
+/// Each line: the device, the folder, what kind it is, how it is opened, and more. A space in a name is written "\040".
 fn read(table: &[u8]) -> Vec<Mount> {
     let plain = |word: &[u8]| {
         let (mut out, mut i) = (vec![], 0);
@@ -42,7 +45,8 @@ fn read(table: &[u8]) -> Vec<Mount> {
         let mut words = line.split(|b| *b == b' ');
         let (device, place, kind) = (words.next()?, words.next()?, words.next()?);
         let is_one = device.starts_with(b"/dev/") && [&b"vfat"[..], b"msdos", b"exfat", b"hfs", b"hfsplus", b"fuseblk"].contains(&kind);
-        is_one.then(|| Mount { device: plain(device), place: plain(place) })
+        let is_locked = words.next().is_some_and(|how| how.split(|b| *b == b',').any(|w| w == b"ro"));
+        is_one.then(|| Mount { device: plain(device), place: plain(place), is_locked })
     };
     table.split(|b| *b == b'\n').filter_map(line).collect()
 }
@@ -50,6 +54,20 @@ fn read(table: &[u8]) -> Vec<Mount> {
 /// A drive, and not a folder that is only taken for one.
 pub fn is_real(root: &Path) -> bool {
     mounts().iter().any(|m| m.place == root)
+}
+
+pub fn is_locked(root: &Path) -> bool {
+    mounts().iter().any(|m| m.place == root && m.is_locked)
+}
+
+/// Whatever was written to this drive is on it when this comes back: it may be pulled out right after it says "done".
+pub fn settle(root: &Path) -> Result<(), String> {
+    let folder = std::fs::File::open(root).map_err(|e| e.to_string())?;
+    // SAFETY: the folder is open meanwhile.
+    match unsafe { libc::syncfs(std::os::fd::AsRawFd::as_raw_fd(&folder)) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error().to_string()),
+    }
 }
 
 pub fn all() -> Vec<PathBuf> {
@@ -88,17 +106,14 @@ fn apples() -> Vec<PathBuf> {
 
 /// The program that may do this for the person who sits here, without a password.
 fn udisks(what: &[&str], device: &Path) -> Result<(), String> {
-    let done = Command::new("udisksctl").args(what).arg(device).env("LC_ALL", "C").stdin(Stdio::null()).output();
+    let done = program("udisksctl").args(what).arg(device).env("LC_ALL", "C").stdin(Stdio::null()).output();
     let done = done.map_err(|e| e.to_string())?;
     if done.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&done.stderr).trim().to_string()) }
 }
 
 pub fn eject(root: &Path) -> Result<(), String> {
     let device = mounts().into_iter().find(|m| m.place == root).map(|m| m.device).ok_or(t("it isn't there any more"))?;
-    if let Ok(folder) = std::fs::File::open(root) {
-        // SAFETY: it writes out what waits for this drive; the folder is open meanwhile.
-        unsafe { libc::syncfs(std::os::fd::AsRawFd::as_raw_fd(&folder)) };
-    }
+    settle(root)?;
     // Something may hold it for a moment: the player, or the desktop's own search.
     let mut done = Err(String::new());
     for i in 0..20 {
@@ -150,6 +165,12 @@ pub fn hold_endings() {
     unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &endings(), std::ptr::null_mut()) };
 }
 
+/// In a program that is started from here, before it begins.
+pub fn let_endings_through() {
+    // SAFETY: as above.
+    unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &endings(), std::ptr::null_mut()) };
+}
+
 /// `tell` hears of drives that come and go, and that the computer is about to stop.
 pub fn listen(tell: Box<dyn Fn(Sign) + Send>) {
     let tell = std::sync::Arc::new(Mutex::new(tell));
@@ -184,8 +205,9 @@ mod tests {
     #[test]
     fn the_table_of_drives() {
         let table = b"sysfs /sys sysfs rw 0 0\n/dev/nvme0n1p2 / ext4 rw 0 0\n/dev/sdb2 /run/media/deck/My\\040iPod vfat rw,nosuid 0 0\nserver:/music /mnt/music nfs4 rw 0 0\n/dev/sdc3 /media/a\\134b hfsplus ro 0 0\nshort\n";
-        let of = |device: &str, place: &str| Mount { device: device.into(), place: place.into() };
-        assert_eq!(read(table), [of("/dev/sdb2", "/run/media/deck/My iPod"), of("/dev/sdc3", "/media/a\\b")]);
+        let of = |device: &str, place: &str, is_locked| Mount { device: device.into(), place: place.into(), is_locked };
+        assert_eq!(read(table), [of("/dev/sdb2", "/run/media/deck/My iPod", false), of("/dev/sdc3", "/media/a\\b", true)]);
+        assert!(settle(&std::env::temp_dir()).is_ok() && settle(Path::new("/there/is/no/such")).is_err());
         assert!(read(b"").is_empty() && !is_real(&std::env::temp_dir()));
         let (free, all) = space(&std::env::temp_dir()).unwrap();
         assert!(free <= all && all > 1 << 20 && space(Path::new("/there/is/no/such")).is_none());

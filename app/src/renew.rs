@@ -216,6 +216,7 @@ fn instead(root: &Path, from: &Path, file: &Path, new: &Path) -> Result<u32, Err
     to.sync_all()?;
     drop(to);
     fs::rename(new, file)?;
+    mixtape_core::safe_write::settle(file)?;
     Ok(bytes.len() as u32)
 }
 

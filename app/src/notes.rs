@@ -134,6 +134,7 @@ pub fn write(root: &Path, was: Option<&Note>, name: &str, text: &str) -> Result<
         let _ = std::fs::remove_file(&new);
     }
     put?;
+    let _ = crate::ipod::settle(root);
     // It is written: if the one by its old name can't go, that one is seen in the list.
     if let Some(was) = was.filter(|w| !same(&w.file, &file)) {
         open_up(&folder.join(&was.file));

@@ -26,6 +26,7 @@ mod lyrics;
 mod media;
 mod notes;
 mod once;
+mod outside;
 mod phone;
 mod photo;
 mod pixels;

@@ -77,7 +77,10 @@ impl Changing {
     /// `tell` hears what was done, or why it wasn't. `data` is where it is noted which files are to be deleted. The
     /// smart playlists of this iPod get the songs that go by their rules, since it is written anyway.
     pub fn start(root: PathBuf, change: Change, smarts: Vec<Smart>, data: PathBuf, tell: impl FnOnce(Result<String, String>) + Send + 'static) -> Changing {
-        let run = move || tell(apply(&root, &change, &smarts, &data));
+        let run = move || {
+            let done = apply(&root, &change, &smarts, &data);
+            tell(done.and_then(|said| ipod::settle(&root).map(|()| said)));
+        };
         Changing(Some(std::thread::Builder::new().name("changing".into()).spawn(run).expect("a thread")))
     }
 }

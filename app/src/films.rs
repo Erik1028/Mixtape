@@ -5,6 +5,7 @@ use crate::copy::{self, Kind, Outcome, SPARE, Temp, Told};
 use crate::ipod;
 use crate::left::Left;
 use crate::library::fold;
+use crate::outside::program;
 use crate::words::{say, t};
 use mixtape_core::Error;
 use mixtape_core::film;
@@ -13,7 +14,6 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 pub const ENDINGS: [&str; 10] = ["mp4", "m4v", "mov", "avi", "mkv", "wmv", "flv", "webm", "mpg", "mpeg"];
@@ -79,7 +79,7 @@ fn prepare(path: &Path, goal: &Goal, ffmpeg: Option<&Path>, temp: &Path, go_on: 
         return Ok(Ready { file: path.into(), film, bytes, _temp: None });
     }
     let ffmpeg = ffmpeg.ok_or(t("it has to be converted, and ffmpeg isn't there"))?;
-    let mut ask = Command::new(ffmpeg);
+    let mut ask = program(ffmpeg);
     ask.args(["-nostdin", "-hide_banner", "-i"]).arg(path);
     // Without anything to do it ends with an error; what is wanted is said before that.
     let Inside { seconds, picture, sound } = inside(&copy::listen(&mut ask, go_on, &|_| {})?.1);
@@ -87,7 +87,7 @@ fn prepare(path: &Path, goal: &Goal, ffmpeg: Option<&Path>, temp: &Path, go_on: 
         return Err(t("there is no video in it, or it is damaged").into());
     }
     let made = Temp(temp.into());
-    let mut command = Command::new(ffmpeg);
+    let mut command = program(ffmpeg);
     command.args(["-nostdin", "-v", "error", "-progress", "pipe:1", "-y", "-i"]).arg(path);
     if !sound {
         // Some iPods don't show one without any.

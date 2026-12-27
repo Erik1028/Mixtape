@@ -6,6 +6,8 @@ use cosmic_text::{Attrs, Buffer, CacheKeyFlags, Family, FontSystem, Hinting, Lay
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 /// The names to try, and how much bigger or smaller each is drawn to be as wide as Windows' own.
 type Names = &'static [(&'static str, f32)];
@@ -20,8 +22,8 @@ static FONTS: LazyLock<Mutex<Fonts>> = LazyLock::new(|| Mutex::new(Fonts::new())
 struct Fonts {
     system: FontSystem,
     letters: SwashCache,
-    /// The computer's own were looked for, too.
-    has_all: bool,
+    /// The computer's own, which are looked for meanwhile: that takes a while. None when they are among the others.
+    more: Option<JoinHandle<fontdb::Database>>,
     found: HashMap<Face, (String, f32)>,
 }
 
@@ -41,13 +43,25 @@ impl Fonts {
     fn new() -> Fonts {
         let mut known = fontdb::Database::new();
         ours().iter().for_each(|f| known.load_fonts_dir(f));
-        let has_all = known.is_empty();
-        if has_all {
-            known.load_system_fonts();
+        let look = || {
+            let mut all = fontdb::Database::new();
+            all.load_system_fonts();
+            all
+        };
+        let mut more = None;
+        if known.is_empty() {
+            known = look();
+        } else {
+            // Not before the window is there, unless somebody wants them.
+            let later = move || {
+                std::thread::park_timeout(Duration::from_secs(2));
+                look()
+            };
+            more = std::thread::Builder::new().name("fonts".into()).spawn(later).ok();
         }
         let language = std::env::var("LANG").ok().and_then(|l| Some(l.split(['.', '@']).next()?.replace('_', "-"))).filter(|l| l.len() > 1 && l != "POSIX");
         let system = FontSystem::new_with_locale_and_db(language.unwrap_or("en-US".into()), known);
-        Fonts { system, letters: SwashCache::new(), has_all, found: HashMap::new() }
+        Fonts { system, letters: SwashCache::new(), more, found: HashMap::new() }
     }
 
     /// The name of the font for this face, and how big it is to be drawn.
@@ -68,16 +82,18 @@ impl Fonts {
     fn lay(&mut self, font: Font, text: &str) -> Line {
         // Europe's letters are in every font. For others all that there are have to be known.
         let is_common = |c: char| c < '\u{250}' || ('\u{2010}'..='\u{203A}').contains(&c) || c == '€';
-        if !self.has_all && !text.chars().all(is_common) {
-            self.has_all = true;
-            self.system.db_mut().load_system_fonts();
+        if !text.chars().all(is_common) && let Some(more) = self.more.take() {
+            more.thread().unpark();
+            let all = more.join().unwrap_or_default();
+            all.faces().for_each(|f| _ = self.system.db_mut().push_face_info(f.clone()));
         }
         let (name, scale) = self.name(font.2);
         let is_old = matches!(font.2, Face::Pixel | Face::Wide);
         let weight = match (font.1, is_old) {
             (Weight::Regular, _) => 400,
-            (Weight::Semibold, false) => 600,
-            (Weight::Semibold, true) => 700,
+            // The narrow one has nothing between; asked for that, the computer's own would come first.
+            (Weight::Semibold, false) if !matches!(font.2, Face::Narrow | Face::Title) => 600,
+            (Weight::Semibold, _) => 700,
         };
         let size = (font.0.max(1) as f32 * scale).max(1.0);
         let mut look = Attrs::new().family(Family::Name(&name)).weight(fontdb::Weight(weight));
@@ -92,7 +108,10 @@ impl Fonts {
         let mut line = Line { glyphs: vec![], wide: 0.0 };
         if let Some(run) = buffer.layout_runs().next() {
             // Each letter begins at a whole pixel, which the width it tells of the line doesn't know.
-            line = Line { glyphs: run.glyphs.to_vec(), wide: run.glyphs.iter().map(|g| g.x + g.w).fold(0.0, f32::max) };
+            // And one from right to left may begin before the first of them.
+            let first = run.glyphs.iter().map(|g| g.x).reduce(f32::min).unwrap_or(0.0);
+            line.glyphs = run.glyphs.iter().map(|g| LayoutGlyph { x: g.x - first, ..g.clone() }).collect();
+            line.wide = line.glyphs.iter().map(|g| g.x + g.w).fold(0.0, f32::max);
         }
         line
     }
@@ -245,6 +264,11 @@ mod tests {
             let mask = text.mask(PLAIN, word, 900);
             assert_eq!((mask.height, mask.cover.len()), (20, mask.width * mask.height));
             assert_eq!(mask.cover.iter().any(|c| c[0] > 128), !word.is_empty(), "{word:?}");
+        }
+        // From right to left nothing is cut off, at any size: as much is drawn as in a wider picture.
+        for size in 9..24 {
+            let line = FONTS.lock().unwrap().lay(Font(size, Weight::Regular, Face::Plain), "שלום עולם");
+            assert!(line.glyphs.iter().all(|g| g.x >= 0.0 && g.x + g.w <= line.wide), "{size}");
         }
         assert_eq!(text.stops(PLAIN, "a\tb"), text.stops(PLAIN, "a b"));
         assert_eq!(text.stops(PLAIN, &"x".repeat(1500)).len(), 1501);

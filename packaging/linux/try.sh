@@ -65,13 +65,16 @@ is "it is heard" '[ "${v:--99}" -gt -40 ]'
 playerctl pause; sleep 1
 is "the media key pauses it" '[ "$(playerctl status)" = Paused ]'
 v=$(loud); is "it is silent" '[ "${v:--99}" -lt -60 ]'
-one=$(playerctl metadata title); playerctl play; playerctl next; sleep 1
+playerctl play; sleep 0.5; is "and lets it go on" '[ "$(playerctl status)" = Playing ]'
+# All the songs again, and the second of them: there has to be a next one.
+at 207 107 1; sleep 0.5; at 700 247 --repeat 2 --delay 60 1; sleep 1
+one=$(playerctl metadata title); playerctl next; sleep 1
 is "the media key goes on to the next" '[ "$(playerctl status)" = Playing ] && [ "$(playerctl metadata title)" != "$one" ]'
 is "its cover is there" '[ -s "$(playerctl metadata mpris:artUrl | sed s,file://,,)" ]'
 "$app" --data-dir "$data" --folder "$music" & second=$!
 wait_for "! kill -0 $second"
 is "a second one goes away" "! kill -0 $second"
-xdotool key F11; sleep 1; picture 4-full; xdotool key F11
+at 124 550 1; sleep 1.5; picture 4-full; xdotool key Escape; sleep 1
 at 1032 39 1; sleep 1; picture 5-mini
 pid=$(pgrep -f 'bin/mixtape --data-dir' | head -1)
 say "     memory: $(awk '/VmRSS/ {print int($2 / 1024)}' "/proc/$pid/status") MB, processor: $(ps -o %cpu= -p "$pid") %"

@@ -80,7 +80,7 @@ impl Plays {
     /// If there is something new.
     pub fn save(&mut self) {
         if self.is_new {
-            let mut all: Vec<&Heard> = self.all.values().collect();
+            let mut all: Vec<&Heard> = self.all.values().filter(|h| settings::is_plain(&h.path)).collect();
             all.sort_by(|a, b| a.path.cmp(&b.path));
             self.is_new = !serde_json::to_vec(&all).is_ok_and(|json| settings::write(&self.file, &json));
         }

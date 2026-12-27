@@ -170,13 +170,67 @@ pub fn address() -> Option<Ipv4Addr> {
     best.map(|b| b.1)
 }
 
-/// The address with which this computer would go out. Nothing is sent for that.
+/// The address of a card in the home's network. The one with which this computer goes out, unless that is a tunnel's: the
+/// phone can't come in through that.
 #[cfg(not(windows))]
 pub fn address() -> Option<Ipv4Addr> {
-    let way = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    way.connect("192.0.2.1:9").ok()?;
-    match way.local_addr().ok()?.ip() {
-        std::net::IpAddr::V4(at) if !at.is_loopback() && !at.is_unspecified() => Some(at),
-        _ => None,
+    // Nothing is sent for this.
+    let out = || {
+        let way = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        way.connect("192.0.2.1:9").ok()?;
+        match way.local_addr().ok()?.ip() {
+            std::net::IpAddr::V4(at) if !at.is_loopback() && !at.is_unspecified() => Some(at),
+            _ => None,
+        }
+    };
+    choose(&cards(), out())
+}
+
+#[cfg(not(windows))]
+fn choose(cards: &[(String, Ipv4Addr)], out: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+    let others = ["tun", "tap", "wg", "ppp", "tailscale", "zt", "nordlynx", "proton", "docker", "podman", "br-", "virbr", "veth", "vmnet", "vboxnet", "waydroid", "lxc"];
+    let real = cards.iter().filter(|(name, at)| !others.iter().any(|o| name.starts_with(o)) && !at.is_loopback() && !at.is_link_local());
+    let best = real.min_by_key(|(name, at)| (Some(*at) != out, !at.is_private(), !["en", "eth", "wl"].iter().any(|k| name.starts_with(k))));
+    best.map(|b| b.1).or(out)
+}
+
+/// The network cards that are on, by name.
+#[cfg(not(windows))]
+#[allow(unsafe_code)]
+fn cards() -> Vec<(String, Ipv4Addr)> {
+    let (mut first, mut all) = (std::ptr::null_mut(), vec![]);
+    // SAFETY: it makes a list and says where that begins.
+    if unsafe { libc::getifaddrs(&mut first) } != 0 {
+        return all;
+    }
+    let mut next = first;
+    // SAFETY: the list ends with a null and is there until it is given back below; an address of this kind is a sockaddr_in.
+    while let Some(card) = unsafe { next.as_ref() } {
+        next = card.ifa_next;
+        let is_on = card.ifa_flags & libc::IFF_UP as u32 != 0;
+        // SAFETY: as above.
+        if is_on && !card.ifa_addr.is_null() && unsafe { (*card.ifa_addr).sa_family } as i32 == libc::AF_INET {
+            // SAFETY: as above.
+            let (name, at) = unsafe { (std::ffi::CStr::from_ptr(card.ifa_name), card.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned()) };
+            all.push((name.to_string_lossy().into_owned(), Ipv4Addr::from(at.sin_addr.s_addr.to_ne_bytes())));
+        }
+    }
+    // SAFETY: it is given back once, and nothing of it is kept.
+    unsafe { libc::freeifaddrs(first) };
+    all
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_phone_gets_an_address_it_can_reach() {
+        let of = |all: &[(&str, [u8; 4])]| all.iter().map(|(n, a)| (n.to_string(), Ipv4Addr::from(*a))).collect::<Vec<_>>();
+        let all = of(&[("lo", [127, 0, 0, 1]), ("docker0", [172, 17, 0, 1]), ("tun0", [10, 8, 0, 2]), ("eth1", [169, 254, 3, 4]), ("wlan0", [192, 168, 1, 20]), ("enp3s0", [192, 168, 1, 7])]);
+        let [vpn, wifi, wire] = [[10, 8, 0, 2], [192, 168, 1, 20], [192, 168, 1, 7]].map(Ipv4Addr::from);
+        assert_eq!((choose(&all, Some(wire)), choose(&all, Some(wifi))), (Some(wire), Some(wifi)));
+        assert_eq!((choose(&all, Some(vpn)), choose(&all[..4], Some(vpn)), choose(&all[..2], None)), (Some(wifi), Some(vpn), None));
+        assert!(cards().iter().any(|c| c.1.is_loopback()));
     }
 }

@@ -146,7 +146,7 @@ mod sound {
     use mixtape_player::decode::{Sound, stereo};
     use std::io::Read;
     use std::path::Path;
-    use std::process::{Child, ChildStdout, Command, Stdio};
+    use std::process::{Child, ChildStdout, Stdio};
 
     /// ffmpeg writes a .wav that never ends; it stops by itself while nobody reads.
     struct Wma {
@@ -185,7 +185,7 @@ mod sound {
 
     pub fn open(path: &Path, at: f64) -> Result<Box<dyn Sound>, String> {
         let program = crate::copy::ffmpeg(crate::copy::CHOSEN.get().map(|c| c.as_path())).ok_or("ffmpeg is needed for it")?;
-        let mut run = Command::new(program);
+        let mut run = crate::outside::program(program);
         run.args(["-v", "quiet", "-nostdin", "-ss", &format!("{at:.6}"), "-i"]).arg(std::path::absolute(path).map_err(|e| e.to_string())?);
         run.args(["-map", "0:a:0", "-c:a", "pcm_f32le", "-f", "wav", "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut ffmpeg = run.spawn().map_err(|e| e.to_string())?;

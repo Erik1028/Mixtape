@@ -349,7 +349,7 @@ pub fn load(file: &Path) -> Vec<Arc<Track>> {
 }
 
 pub fn save(file: &Path, tracks: &[Arc<Track>]) {
-    let tracks: Vec<&Track> = tracks.iter().map(|t| &**t).collect();
+    let tracks: Vec<&Track> = tracks.iter().map(|t| &**t).filter(|t| crate::settings::is_plain(&t.path)).collect();
     if let Ok(json) = serde_json::to_vec(&tracks) {
         crate::settings::write(file, &json);
     }
@@ -417,6 +417,25 @@ pub mod tests {
         assert_eq!(away.len(), 3);
         assert!(scan(&folders, &known, &|| false, &|_| {}).is_none());
         assert!(load(&folder.join("not there")).is_empty());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Names from an old disk, of bytes that are no letters.
+    #[cfg(not(windows))]
+    #[test]
+    fn one_odd_name_keeps_nothing_else_from_being_saved() {
+        use std::os::unix::ffi::OsStrExt;
+        let folder = std::env::temp_dir().join(format!("mixtape-odd-{}", std::process::id()));
+        let odd = folder.join(std::ffi::OsStr::from_bytes(b"\xF5sz.mp3"));
+        let track = |path: &Path| Arc::new(Track { path: path.into(), ..Track::default() });
+        let good = folder.join("good.mp3");
+        save(&folder.join("library.json"), &[track(&odd), track(&good)]);
+        let there = load(&folder.join("library.json"));
+        assert_eq!(there.iter().map(|t| &t.path).collect::<Vec<_>>(), [&good]);
+        let settings = crate::settings::Settings { folders: vec![good.clone(), odd.clone()], last: Some((odd.clone(), 3.0)), volume: 0.25, ..Default::default() };
+        settings.save(&folder);
+        let there = crate::settings::Settings::load(&folder, &folder.join("none"));
+        assert_eq!((there.folders, there.last, there.volume), (vec![good], None, 0.25));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }
