@@ -123,16 +123,19 @@ fn a_file_that_is_away_is_asked_again() {
     std::fs::rename(&here, &away).unwrap();
     let songs = t.server.0.shelf.now().unwrap();
     let new = Shelf::new(t.folder.join("phone.json"));
-    let ready = |shelf: &Shelf| {
-        shelf.now().unwrap().make_reply(shelf);
+    let ready = |shelf: &Shelf, looks: Option<&AtomicBool>| {
+        shelf.make(looks);
         String::from_utf8(shelf.ready(Duration::ZERO).unwrap().reply().unwrap().json.clone()).unwrap()
     };
     new.set(Ok(songs.all()));
     assert_eq!(new.ready(Duration::from_millis(30)).err(), Some("scanning"));
-    assert!(ready(&new).contains("Egy") && !kept().contains("Egy.mp3") && kept().contains("rom.ogg"));
+    assert!(ready(&new, None).contains("Egy") && !kept().contains("Egy.mp3") && kept().contains("rom.ogg"));
     std::fs::rename(&away, &here).unwrap();
-    new.again();
-    assert!(ready(&new).contains("Egy") && kept().contains("Egy.mp3"));
+    let (before, looks) = (new.now().unwrap(), AtomicBool::new(true));
+    ready(&new, None);
+    assert!(Arc::ptr_eq(&before, &new.now().unwrap()) && !kept().contains("Egy.mp3"));
+    assert!(ready(&new, Some(&looks)).contains("Egy") && kept().contains("Egy.mp3") && !looks.load(Relaxed));
+    assert!(!Arc::ptr_eq(&before, &new.now().unwrap()));
 }
 
 #[test]
@@ -229,13 +232,22 @@ fn nobody_takes_all_the_room() {
         stream.write_all(b"GET /api/hello HTTP/1.1\r\n\r\n").unwrap();
         assert_eq!(read(stream, true).unwrap().0, 200);
     }
-    std::thread::sleep(Duration::from_millis(100));
+    // However much else the computer has to do.
+    let until = |what: &dyn Fn(&[Arc<Conn>]) -> bool| {
+        let began = Instant::now();
+        while !what(&lock(&t.server.0.open).all) {
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    until(&|all| all.len() == EACH && all.iter().all(|c| c.waits.load(Relaxed) > 0));
     // One more: that which has waited longest goes.
     assert_eq!(t.raw("GET /api/hello HTTP/1.1\r\n\r\n").0, 200);
     assert!(read(&mut all[0], true).is_none());
+    until(&|all| all.len() == EACH - 1);
     // Those that say nothing don't make room.
     let _silent: Vec<_> = (0..EACH).map(|_| t.stream()).collect();
-    std::thread::sleep(Duration::from_millis(100));
+    until(&|all| all.len() == EACH && all.iter().all(|c| c.requests.load(Relaxed) == 0));
     let mut more = t.stream();
     let _ = more.write_all(b"GET /api/hello HTTP/1.1\r\n\r\n");
     assert!(read(&mut more, true).is_none());

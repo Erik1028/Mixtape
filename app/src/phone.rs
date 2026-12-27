@@ -186,30 +186,23 @@ impl Server {
     /// The songs and playlists of this computer, or why there are none.
     pub fn set_songs(&self, songs: Result<(Vec<Arc<Track>>, Vec<List>), &'static str>) {
         self.0.shelf.set(songs);
-        self.make_ready(Duration::from_millis(300), |_| {});
+        self.make_ready(Duration::from_millis(300), false);
     }
 
     /// There may be other covers from the internet now. Many can come one after the other.
     pub fn look_for_covers(&self) {
         if !self.0.looks.swap(true, Relaxed) {
-            self.make_ready(Duration::from_secs(2), |inner| {
-                inner.looks.store(false, Relaxed);
-                inner.shelf.again();
-            });
+            self.make_ready(Duration::from_secs(2), true);
         }
     }
 
     /// The answer is made before the phone asks for it.
-    fn make_ready(&self, after: Duration, first: impl FnOnce(&Inner) + Send + 'static) {
+    fn make_ready(&self, after: Duration, covers: bool) {
         let inner = self.0.clone();
         std::thread::spawn(move || {
             std::thread::sleep(after);
-            if inner.ends() {
-                return;
-            }
-            first(&inner);
-            if let Ok(books) = inner.shelf.now() {
-                books.make_reply(&inner.shelf);
+            if !inner.ends() {
+                inner.shelf.make(covers.then_some(&inner.looks));
             }
         });
     }

@@ -198,7 +198,7 @@ fn copy(root: &Path, order: &Order, ffmpeg: Option<&Path>, data: &Path, stop: &A
     let mut left = Left::clean(data, &writer);
     // The numbers they got there, by their files here.
     let mut new: HashMap<&Path, u32> = HashMap::new();
-    let temp = std::env::temp_dir().join(format!("mixtape-rust-{}", std::process::id()));
+    let temp = aside("songs");
     let _ = std::fs::create_dir_all(&temp);
     let go_on = || !stop.load(Relaxed);
     let next = AtomicUsize::new(0);
@@ -435,6 +435,11 @@ fn convert(ffmpeg: &Path, from: &Path, to: &Path, picture: bool, go_on: &dyn Fn(
     }
 }
 
+/// A folder for what is made before it goes to the iPod. Each kind has its own, as it is deleted in the end.
+pub fn aside(what: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("mixtape-rust-{what}-{}", std::process::id()))
+}
+
 /// Lets ffmpeg run. Whether it went well, and what it said; `line` hears each line of its answers meanwhile.
 pub fn listen(command: &mut Command, go_on: &dyn Fn() -> bool, line: &dyn Fn(&str)) -> Result<(bool, String), String> {
     #[cfg(windows)]
@@ -468,6 +473,14 @@ pub fn listen(command: &mut Command, go_on: &dyn Fn() -> bool, line: &dyn Fn(&st
 pub mod tests {
     use super::*;
     use mixtape_core::read::Library;
+
+    /// ffmpeg with a console of its own that isn't seen: if the one of the tests goes away, it goes on.
+    pub fn quiet(ffmpeg: &Path) -> Command {
+        let mut command = Command::new(ffmpeg);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        command
+    }
 
     /// An iPod's database without a song.
     pub fn empty_list() -> Vec<u8> {
@@ -580,14 +593,19 @@ pub mod tests {
         songs[..3].iter().for_each(|s| wav(&s.path, 44100, 1));
         let more = Order { songs: songs[..3].to_vec(), lists: vec![wanted("Új", Some(first.0), vec![new(1), new(0)]), wanted("Kezdett", None, vec![new(0), new(1), new(2)])], smarts: vec![], words: None };
         let stop = AtomicBool::new(false);
-        let made = copy(&root, &more, None, &folder, &stop, &|t| if matches!(t, Told::At(1, _)) { stop.store(true, Relaxed) });
+        // Any of them can be ready first, and the one that can't be copied counts as well.
+        let begun = std::cell::Cell::new(0);
+        let made = copy(&root, &more, None, &folder, &stop, &|t| if let Told::At(_, title) = t && !title.is_empty() && title != songs[2].title {
+            begun.set(begun.get() + 1);
+            stop.fetch_or(begun.get() == 2, Relaxed);
+        });
         assert_eq!((made.copied, made.stopped, made.lists, made.unfinished), (1, true, vec![], vec!["Új".to_string(), "Kezdett".into()]));
         assert_eq!(lists().iter().map(|l| l.2.len()).collect::<Vec<_>>(), [1, 2, 1]);
         assert_eq!(lists()[0].2, [there[0].id]);
         let made = make(&more, false);
         assert_eq!((made.copied, made.failed.len(), made.lists.len(), made.unfinished.len(), lists()[0].2.len()), (2, 1, 2, 0, 2)); // a .flac needs ffmpeg
         assert!(!note.exists());
-        assert!(!std::env::temp_dir().join(format!("mixtape-rust-{}", std::process::id())).exists());
+        assert!(!aside("songs").exists());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

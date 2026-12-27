@@ -283,7 +283,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("mixtape-wma-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_pixel(90, 90, image::Rgb([200, 0, 0])).save(folder.join("red.png")).unwrap();
-        let run = |args: &[&str]| assert!(std::process::Command::new(&ffmpeg).current_dir(&folder).args(["-v", "error", "-y"]).args(args).status().unwrap().success());
+        let run = |args: &[&str]| assert!(crate::copy::tests::quiet(&ffmpeg).current_dir(&folder).args(["-v", "error", "-y"]).args(args).status().unwrap().success());
         // Three seconds of 440 Hz, then three of 880.
         let sound = ["-f", "lavfi", "-i", "aevalsrc='0.4*sin(2*PI*t*if(lt(t,3),440,880))':s=48000:d=6"];
         let says = ["-metadata", "title=Őszi szél", "-metadata", "artist=Zoltán", "-metadata", "album=Tél", "-metadata", "album_artist=Többen", "-metadata", "genre=Rock", "-metadata", "track=3/12", "-metadata", "date=1999"];

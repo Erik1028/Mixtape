@@ -137,7 +137,7 @@ pub fn add(root: &Path, paths: &[PathBuf], sharp: bool, ffmpeg: Option<&Path>, d
     let mut there: HashSet<String> = library.tracks.iter().filter(|t| t.is_video()).filter_map(|t| t.title.as_deref()).map(fold).collect();
     let sizes: HashSet<u64> = library.tracks.iter().filter(|t| t.is_video()).map(|t| t.file_size as u64).collect();
     let mut left = Left::clean(data, &writer);
-    let temp = std::env::temp_dir().join(format!("mixtape-rust-{}", std::process::id()));
+    let temp = copy::aside("films");
     let _ = std::fs::create_dir_all(&temp);
     let go_on = || !stop.load(Relaxed);
     let goal = goal(sharp);
@@ -249,7 +249,7 @@ mod tests {
         std::fs::create_dir_all(list.parent().unwrap()).unwrap();
         std::fs::write(&list, copy::tests::empty_list()).unwrap();
         let make = |name: &str, args: &[&str]| {
-            let done = Command::new(&ffmpeg).args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=800x450:r=25:d=2"]).args(args).arg(here.join(name)).status().unwrap();
+            let done = copy::tests::quiet(&ffmpeg).args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=800x450:r=25:d=2"]).args(args).arg(here.join(name)).status().unwrap();
             assert!(done.success(), "{name}");
         };
         make("Nyár.mkv", &["-f", "lavfi", "-i", "sine=d=2", "-c:v", "libx264", "-c:a", "libmp3lame"]);

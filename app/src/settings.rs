@@ -160,9 +160,14 @@ impl Other {
         std::fs::read(file).ok().and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok()).unwrap_or_default()
     }
 
-    /// Those of this computer's lists by their names: what numbers they have here isn't known yet.
+    /// Those of this computer's lists by their names: what numbers they have here isn't known yet. Several can have the
+    /// same name, so it is said as well how many with that name are before it.
     fn pictures(&self) -> BTreeMap<String, u32> {
-        let named = |id: &str| self.local_playlists.iter().find(|l| l.id.as_deref() == Some(id)).map(|l| format!("{BY_NAME}{}", l.name.trim()));
+        let named = |id: &str| {
+            let i = self.local_playlists.iter().position(|l| l.id.as_deref() == Some(id))?;
+            let name = self.local_playlists[i].name.trim();
+            Some(format!("{BY_NAME}{}:{name}", self.local_playlists[..i].iter().filter(|l| l.name.trim() == name).count()))
+        };
         let key = |k: &str| if k.starts_with("pl:") { Some(k.into()) } else { named(k.strip_prefix("lpl:")?) };
         self.covers.iter().filter_map(|(k, id)| Some((key(k)?, u32::try_from(*id).ok()?))).collect()
     }
@@ -291,7 +296,7 @@ mod tests {
         let other = folder.join("other.json");
         let fresh = Settings { phone: Some(OnPhone::default()), pictures: Some(BTreeMap::new()), look: Some("modern".into()), covers: Some(true), discord: Some(OnDiscord::default()), sound: Some(Sound::default()), online: Some(true), compact: Some(false), sharp: Some(false), words: Some(true), background: Some("Midnight".into()), accent: Some("Blue".into()), ..Settings::default() };
         assert_eq!(Settings::load(&folder, &other), fresh);
-        write(&other, br##"{"LocalMusicFolders":["E:\\Music"],"Volume":0.31,"Language":"hu","CyberSkin":true,"Shuffle":true,"PhoneAccess":true,"PhoneKey":"x","PhoneCode":"012345","EqEnabled":true,"EqGains":[6,5.5,-40],"CrossfadeEnabled":true,"CrossfadeSeconds":4,"NormalizeVolume":true,"MonoOutput":true,"Compact":true,"FfmpegPath":"","VideoQuality":"High","OnlineLyrics":false,"OnlineCovers":false,"DiscordRichPresence":true,"DiscordAppId":" 123 ","DiscordCoverArt":true,"ThemeVariant":"Mocha","Accent":"#FF8000","LyricSync":{"ab12":-400},"Covers":{"pl:AB01":3,"pl:2":-1,"lib:F0":4,"lpl:77":100},"LocalPlaylists":[{"Id":"77","Name":"Mix "}],"Sort":{"a":[1]}}"##);
+        write(&other, br##"{"LocalMusicFolders":["E:\\Music"],"Volume":0.31,"Language":"hu","CyberSkin":true,"Shuffle":true,"PhoneAccess":true,"PhoneKey":"x","PhoneCode":"012345","EqEnabled":true,"EqGains":[6,5.5,-40],"CrossfadeEnabled":true,"CrossfadeSeconds":4,"NormalizeVolume":true,"MonoOutput":true,"Compact":true,"FfmpegPath":"","VideoQuality":"High","OnlineLyrics":false,"OnlineCovers":false,"DiscordRichPresence":true,"DiscordAppId":" 123 ","DiscordCoverArt":true,"ThemeVariant":"Mocha","Accent":"#FF8000","LyricSync":{"ab12":-400},"Covers":{"pl:AB01":3,"pl:2":-1,"lib:F0":4,"lpl:77":100,"lpl:78":5},"LocalPlaylists":[{"Id":"77","Name":"Mix "},{"Id":"78","Name":"Mix"}],"Sort":{"a":[1]}}"##);
         let mut s = Settings::load(&folder, &other);
         assert_eq!((s.folders.len(), s.volume, s.shuffle, s.repeat), (1, 0.31, true, 0));
         let sound = Sound { eq: true, bands: [6.0, 5.5, -12.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], fade: true, fade_seconds: 4.0, even: true, mono: true };
@@ -302,7 +307,7 @@ mod tests {
         let discord = OnDiscord { on: true, id: "123".into(), cover: true };
         assert_eq!((s.covers, &s.discord, s.language.as_deref(), s.look.as_deref()), (Some(false), &Some(discord.clone()), Some("hu"), Some("cyber")));
         assert_eq!(s.phone, Some(OnPhone { on: true, link: Link { key: "x".into(), code: "012345".into() } }));
-        assert_eq!(s.pictures, Some([("pl:AB01".to_string(), 3), (format!("{BY_NAME}Mix"), 100)].into()));
+        assert_eq!(s.pictures, Some([("pl:AB01".to_string(), 3), (format!("{BY_NAME}0:Mix"), 100), (format!("{BY_NAME}1:Mix"), 5)].into()));
         s.last = Some(("a.flac".into(), 12.5));
         s.volume = 0.7;
         s.save(&folder);

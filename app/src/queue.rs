@@ -179,6 +179,18 @@ impl Queue {
         (self.at, self.heard) = (place, heard);
     }
 
+    /// This one had begun when the order became another one. All that come by the new order are heard after it.
+    fn go_early(&mut self, place: usize) {
+        let wished = self.wished();
+        let waiting = wished.len() - wished.contains(&place) as usize;
+        let song = self.order[place];
+        let heard = if wished.contains(&place) { self.heard + 1 } else { 0 };
+        self.order.remove(place);
+        self.at = self.at + 1 - (place < self.at) as usize;
+        self.order.insert(self.at, song);
+        (self.until, self.heard) = (self.at + 1 + waiting, heard);
+    }
+
     /// Before all of those, or after them.
     #[cfg(test)]
     pub fn add(&mut self, songs: Vec<Arc<Track>>, first: bool) -> Vec<Do> {
@@ -408,7 +420,11 @@ impl Queue {
                     self.bad.remove(&index);
                 }
                 if let Some(place) = named.and_then(|index| self.order.iter().position(|i| *i == index)) {
-                    self.go(place, true);
+                    if self.next.is_none_or(|n| n.0 != *id) && place != self.at {
+                        self.go_early(place);
+                    } else {
+                        self.go(place, true);
+                    }
                     (self.now, self.began) = (*id, true);
                     self.failed_in_a_row = 0;
                     return (vec![self.prepare()], None);
@@ -943,18 +959,33 @@ mod tests {
                     9 if any(2) == 0 && f.queue.waiting().len() + f.queue.coming(99).len() > 1 => {
                         // Of all that are seen there.
                         let mut seen = [waiting.clone(), titles(f.queue.coming(99))].concat();
+                        let named = |s: &Song| s.path.file_stem().unwrap().to_string_lossy().into_owned();
+                        let begun = f.next.clone().filter(|s| any(3) == 0 && named(s) != before);
                         let (from, to) = (any(seen.len()), any(seen.len()));
                         let song = seen.remove(from);
                         let all = if any(3) == 0 {
-                            dropped.insert(song);
+                            if begun.as_ref().is_none_or(|b| named(b) != song) {
+                                dropped.insert(song);
+                            }
                             f.queue.drop_waiting(Some(from))
                         } else {
                             seen.insert(to, song);
                             f.queue.move_waiting(from, to)
                         };
                         f.does(all);
+                        let mut now = before.clone();
+                        if let Some(begun) = begun {
+                            // It was fading in already: it is heard, and then all the others as they are now.
+                            now = named(&begun);
+                            f.now = Some(begun.clone());
+                            f.hears(&Event::Started(begun.id));
+                            seen.retain(|t| *t != now);
+                            if f.queue.repeat == Repeat::All {
+                                seen.push(before);
+                            }
+                        }
                         assert_eq!([titles(f.queue.waiting()), titles(f.queue.coming(99))].concat(), seen, "round {round}");
-                        assert_eq!(f.heard(), before, "round {round}");
+                        assert_eq!(f.heard(), now, "round {round}");
                     }
                     8 if !waiting.is_empty() => {
                         let all = f.queue.step(true, 0.0, true);

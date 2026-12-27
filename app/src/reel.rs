@@ -413,7 +413,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("mixtape-reel-{}.m4v", std::process::id()));
         // Red for a second, then blue; not as high as its decoder makes it.
         let args = ["-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=320x180:r=25:d=1", "-f", "lavfi", "-i", "color=blue:s=320x180:r=25:d=2", "-filter_complex", "[0][1]concat=n=2:v=1", "-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-f", "mp4"];
-        assert!(std::process::Command::new(ffmpeg).args(args).arg(&file).status().unwrap().success());
+        assert!(crate::copy::tests::quiet(&ffmpeg).args(args).arg(&file).status().unwrap().success());
         let at = Arc::new(Mutex::new(0.0));
         let theirs = at.clone();
         let reel = Reel::open(file.clone(), move || Some((*theirs.lock().unwrap(), false)), || {});

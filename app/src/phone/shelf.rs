@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -112,11 +112,24 @@ impl Shelf {
         lock(&self.now).clone()
     }
 
-    /// The same songs once more: something else about them may be new.
-    pub fn again(&self) {
+    /// Make the answer for the songs that are there now, if there is none yet. It can take long. `looks`: make it once
+    /// more, there may be other covers; those that come from then on need another one.
+    pub fn make(&self, looks: Option<&AtomicBool>) {
+        let _only = lock(&self.making);
+        looks.iter().for_each(|l| l.store(false, Relaxed));
+        let Ok(books) = self.now() else { return };
+        let fill = |books: &Books| {
+            books.reply.get_or_init(|| books.make(&self.tags(&books.songs, true)));
+        };
+        if looks.is_none() || books.reply().is_none() {
+            return fill(&books);
+        }
+        // The old one is good until the new one is there.
+        let new = Books { songs: books.songs.clone(), lists: books.lists.clone(), ids: OnceLock::new(), reply: OnceLock::new() };
+        fill(&new);
         let mut now = lock(&self.now);
-        if let Ok(books) = &*now {
-            *now = Ok(Arc::new(Books { songs: books.songs.clone(), lists: books.lists.clone(), ids: OnceLock::new(), reply: OnceLock::new() }));
+        if now.as_ref().is_ok_and(|n| Arc::ptr_eq(n, &books)) {
+            *now = Ok(Arc::new(new));
         }
     }
 
@@ -255,12 +268,6 @@ impl Books {
     /// Once it is made.
     pub fn reply(&self) -> Option<&Reply> {
         self.reply.get()
-    }
-
-    /// It can take long.
-    pub fn make_reply(&self, shelf: &Shelf) {
-        let _only = lock(&shelf.making);
-        self.reply.get_or_init(|| self.make(&shelf.tags(&self.songs, true)));
     }
 
     fn make(&self, tags: &[Tags]) -> Reply {

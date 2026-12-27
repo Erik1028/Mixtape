@@ -330,6 +330,8 @@ fn names_of_several_words_and_the_search() {
 fn more_songs_come_meanwhile() {
     let mut ui = ui(60, (1199.0, 593.0));
     ui.set_motion(true);
+    // Its clock is ahead: so it doesn't matter how much else the computer has to do.
+    ui.motion.clock += std::time::Duration::from_secs(600);
     ui.open_flow();
     ui.show_flow(10);
     ui.key(Key::PageDown, &mut vec![]);

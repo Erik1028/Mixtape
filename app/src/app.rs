@@ -219,7 +219,10 @@ fn ui(settings: &Settings, library: &[Arc<Track>], lists: &Lists, size: (f32, f3
     ui.converter = copy::ffmpeg(settings.ffmpeg.as_deref());
     ui.sharp = settings.sharp.unwrap_or(false);
     // What came from the other Mixtape is known by the lists' names.
-    let number = |name: &str| lists.show(&[]).iter().find(|l| l.name == name).map(|l| crate::ui::picture_key(&None, l.pid));
+    let number = |known: &str| {
+        let (before, name) = known.split_once(':')?;
+        lists.show(&[]).iter().filter(|l| l.name == name).nth(before.parse().ok()?).map(|l| crate::ui::picture_key(&None, l.pid))
+    };
     let pictures = settings.pictures.iter().flatten().filter_map(|(k, id)| Some((k.strip_prefix(settings::BY_NAME).map_or(Some(k.clone()), number)?, *id)));
     ui.list_pictures = pictures.collect();
     ui.takes_words = settings.words.unwrap_or(true);
@@ -265,6 +268,11 @@ impl App {
         };
         app.set_volume();
         app.set_sound();
+        // Once they are there, the lists are known by their numbers.
+        if app.settings.pictures.iter().flatten().any(|(k, _)| k.starts_with(settings::BY_NAME)) && !app.lists.show(&[]).is_empty() {
+            app.settings.pictures = Some(app.ui.list_pictures.clone());
+            app.keep();
+        }
         app.ui.smarts.clone_from(&app.smarts.all);
         // Where it was the last time, waiting for the button.
         if let Some((path, at)) = app.settings.last.clone() {
@@ -889,10 +897,13 @@ impl App {
                 self.next_change();
             }
             None => {
-                if let Change::Delete((pid, _)) = &change && self.ui.list_pictures.remove(&crate::ui::picture_key(&None, *pid)).is_some() {
-                    self.settings.pictures = Some(self.ui.list_pictures.clone()); // the next list may get its number
+                let done = self.lists.apply(&change);
+                if let (Change::Delete((pid, _)), Ok(_)) = (&change, &done) && self.ui.list_pictures.remove(&crate::ui::picture_key(&None, *pid)).is_some() {
+                    // The next list may get its number.
+                    self.settings.pictures = Some(self.ui.list_pictures.clone());
+                    self.keep();
                 }
-                let (Ok(said) | Err(said)) = self.lists.apply(&change);
+                let (Ok(said) | Err(said)) = done;
                 self.ui.say(said);
                 self.ui.set_lists(self.lists.show(&self.library));
                 self.shelf += 1;

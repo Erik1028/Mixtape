@@ -332,11 +332,12 @@ fn a_lost_output_is_opened_again_in_the_same_place() {
         b.settle();
         b.heard.clear();
         b.listen(3.0);
-        let near = (-60..=60).map(|n| b.error_db(0.05, 2.9, 1.05 + n as f64 / after as f64 / 2.0)).fold(0.0, f64::min);
-        assert!(near < -50.0, "{name}: {near:.1} dB");
         b.until("the next song", |b| b.started(2));
+        // First this: while the rest is counted out, nobody listens, and then the output seems to hang.
         assert_eq!(b.events(), [Event::Started(1), Event::OutputLost("unplugged".into()), Event::Started(2)]);
         assert_eq!(b.card.opened.load(SeqCst), 2, "{name}: the old output's word counted");
+        let near = (-60..=60).map(|n| b.error_db(0.05, 2.9, 1.05 + n as f64 / after as f64 / 2.0)).fold(0.0, f64::min);
+        assert!(near < -50.0, "{name}: {near:.1} dB");
     }
 }
 

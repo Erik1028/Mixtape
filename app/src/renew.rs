@@ -156,7 +156,7 @@ enum Words {
 
 /// The songs that have no words get them, to be read on the iPod. `online`: they may be looked for on the internet.
 pub fn words(root: &Path, kept: &Kept, online: bool, stop: &AtomicBool, tell: &dyn Fn(Told)) -> Outcome {
-    let temp = std::env::temp_dir().join(format!("mixtape-rust-{}", std::process::id()));
+    let temp = crate::copy::aside("renewed");
     let _ = fs::create_dir_all(&temp);
     // If the internet doesn't answer any more, the rest don't wait for it.
     let unheard = AtomicUsize::new(0);
@@ -321,7 +321,10 @@ mod tests {
             std::fs::create_dir_all(&here).unwrap();
             wav(&here.join("a.wav"), 44100, 2);
             image::RgbImage::from_pixel(90, 90, image::Rgb([200, 0, 0])).save(here.join("red.png")).unwrap();
-            let run = |args: &[&str]| assert!(std::process::Command::new(&ffmpeg).current_dir(&here).args(["-v", "error", "-y"]).args(args).status().unwrap().success());
+            let run = |args: &[&str]| {
+                let done = copy::tests::quiet(&ffmpeg).current_dir(&here).args(["-v", "error", "-y"]).args(args).output().unwrap();
+                assert!(done.status.success(), "{args:?} {}: {}", done.status, String::from_utf8_lossy(&done.stderr));
+            };
             run(&["-i", "a.wav", "-i", "red.png", "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic", "one.mp3"]);
             run(&["-i", "a.wav", "-c:a", "aac", "two.m4a"]);
             run(&["-i", "a.wav", "three.mp3"]);

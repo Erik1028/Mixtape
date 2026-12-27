@@ -315,6 +315,9 @@ impl Server {
         }
         self.covers.clear();
         songs.songs.iter().for_each(|t| drop(self.cover_of(t)));
+        // What plays and waits may be from elsewhere, and its covers were named already.
+        let seen: Vec<_> = self.seen.iter().flat_map(|s| s.song.iter().chain(s.queue.iter().take(QUEUE))).cloned().collect();
+        seen.iter().for_each(|t| drop(self.cover_of(t)));
         self.all = true;
         Ok(songs)
     }
