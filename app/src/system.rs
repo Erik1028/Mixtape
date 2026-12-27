@@ -15,3 +15,12 @@ pub fn has_motion() -> bool {
 pub fn has_motion() -> bool {
     true
 }
+
+/// A window to this place, even a maximized one: left, top, wide, high.
+#[cfg(windows)]
+pub fn put_window(window: isize, [x, y, w, h]: [i32; 4]) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+    // SAFETY: a plain call. If there is no such window any more it says so.
+    let _ = unsafe { SetWindowPos(HWND(window as *mut _), None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
+}

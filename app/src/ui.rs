@@ -44,6 +44,7 @@ mod prefs;
 mod question;
 mod queue;
 mod rules;
+mod screen;
 mod stage;
 mod strip;
 mod thumbs;
@@ -58,6 +59,7 @@ use question::Question;
 use mixtape_core::pictures::Listed;
 use photos::Viewer;
 use queue::Drag;
+use screen::Screen;
 pub use stage::Stage;
 use strip::{Strip, transport};
 use thumbs::Thumbs;
@@ -103,6 +105,8 @@ const PLAYLISTS: usize = 4;
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub enum Dirty {
     No,
+    /// The picture of a video.
+    Picture,
     /// The bars over the song's picture.
     Art,
     Strip,
@@ -170,6 +174,8 @@ impl Rows {
 #[derive(Clone, Debug)]
 pub enum Act {
     Play(Vec<Arc<Track>>, usize),
+    /// The picture of the video that is there, once more.
+    Film,
     /// The whole list, in any order.
     PlayShuffled(Vec<Arc<Track>>),
     /// Heard after the present song: before those that wait already, or after them.
@@ -351,6 +357,10 @@ pub enum Hit {
     Viewer,
     ViewerStep(bool),
     ViewerClose,
+    /// A video: its picture, over the whole screen and back, and away with it.
+    Screen,
+    ScreenFull,
+    ScreenClose,
     /// Those of the smart playlist that is shown; in their dialog: all or any, the order, one more, and of the how
     /// manyth what it is about, how it compares, and away with it.
     Rules,
@@ -415,6 +425,8 @@ pub enum Key {
     Delete,
     /// F2.
     Edit,
+    /// Over the whole screen, and back.
+    Full,
     All,
     Copy,
     Cut,
@@ -534,6 +546,8 @@ pub struct Ui {
     flow: Option<flow::Flow>,
     /// A photo is seen large.
     viewer: Option<Viewer>,
+    /// A video plays.
+    screen: Option<Screen>,
     /// Songs, albums or artists.
     pub flow_mode: u8,
     /// They may be looked for on the internet.
@@ -700,7 +714,7 @@ impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
         let look = Look::new("Midnight", "Blue");
         Ui {
-            colors: ["Midnight".into(), "Blue".into()], moves: false, finish: true, look, scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, flow: None, viewer: None, flow_mode: 1, online: true, finds_covers: true, discord: OnDiscord::default(), discord_is: Default::default(), motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, sharp: false, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            colors: ["Midnight".into(), "Blue".into()], moves: false, finish: true, look, scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, flow: None, viewer: None, screen: None, flow_mode: 1, online: true, finds_covers: true, discord: OnDiscord::default(), discord_is: Default::default(), motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, sharp: false, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
             query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), tops: Default::default(), carry: None, files_over: false, waits: vec![], taken: false, marks: RefCell::default(), rests: None, top: None, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, over_star: None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo: strip::logo(look.accent), logo_picture: None, scanning: None, folders: vec![], message: None,
         }
@@ -932,6 +946,7 @@ impl Ui {
         self.close_stage();
         self.close_flow();
         self.close_viewer();
+        self.close_screen();
         self.leave(on, &view, back);
         (self.on, self.view, self.flies, self.opened_on) = (on, view, None, None);
         if self.is_page() {
@@ -1320,6 +1335,9 @@ impl Ui {
         if on_strip {
             return self.strip_hit(p);
         }
+        if self.has_screen() {
+            return self.screen_hit(p);
+        }
         if self.has_viewer() {
             return self.viewer_hit(p);
         }
@@ -1422,6 +1440,9 @@ impl Ui {
 
     /// True if something looks different now.
     pub fn mouse_moved(&mut self, p: (f32, f32), acts: &mut Vec<Act>) -> bool {
+        if self.mouse != p {
+            self.stir();
+        }
         self.mouse = p;
         if self.held != Hit::None {
             return self.dragged(p, acts);
@@ -1582,6 +1603,16 @@ impl Ui {
             Hit::Top(i) => self.open_top(i),
             Hit::Sound => self.open_flyout(Flyout::Sound),
             Hit::Wand => self.open_flyout(Flyout::Wand),
+            // It can't be seen beside these.
+            Hit::Lyrics | Hit::Flows | Hit::OpenFlow if self.has_screen() => {
+                self.close_screen();
+                self.click(hit, p, double, acts);
+            }
+            Hit::Queue if self.is_wide() && self.has_screen() => {
+                self.close_screen();
+                self.click(hit, p, double, acts);
+            }
+            Hit::Screen | Hit::ScreenFull | Hit::ScreenClose => self.click_screen(hit, double, acts),
             Hit::Queue if self.is_wide() => {
                 self.flyout = None;
                 self.side = !self.side;
@@ -1590,6 +1621,8 @@ impl Ui {
             }
             Hit::Queue => self.open_flyout(Flyout::Queue),
             Hit::Art if self.mini => acts.push(Act::Mini),
+            Hit::Art if self.has_screen() => drop(self.close_screen()),
+            Hit::Art if self.now.track.as_ref().is_some_and(|t| t.film) => acts.push(Act::Film),
             Hit::Lyrics | Hit::Art => self.open_stage(acts),
             Hit::Flows | Hit::OpenFlow => self.open_flow(),
             Hit::Flow | Hit::FlowMode(_) | Hit::FlowPlaying | Hit::FlowClose => self.click_flow(hit, p, double, acts),
@@ -1854,7 +1887,8 @@ impl Ui {
             // Not the list under it.
         } else if self.flyout == Some(Flyout::Queue) && self.panel(Flyout::Queue).has(self.mouse) || self.places().side.is_some_and(|r| r.has(self.mouse)) {
             self.scroll_queue(-steps * 2.0);
-        } else if matches!(self.hover, Hit::Volume | Hit::Mute) || self.mini {
+        } else if matches!(self.hover, Hit::Volume | Hit::Mute) || self.mini || self.has_screen() {
+            self.stir();
             acts.push(Act::Volume((self.now.volume + steps * 0.04).clamp(0.0, 1.0)));
         } else if self.has_viewer() {
             self.step_viewer(if steps > 0.0 { -1 } else { 1 });
@@ -1878,7 +1912,7 @@ impl Ui {
             return;
         }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
-        if self.has_viewer() {
+        if self.has_viewer() || self.has_screen() {
             return;
         }
         if !text.is_empty() && self.has_flow() && !self.has_stage() && !self.typing {
@@ -1929,6 +1963,7 @@ impl Ui {
         }
         match key {
             Key::Escape if self.flyout.is_some() => self.flyout = None,
+            _ if self.has_screen() => self.screen_key(key, acts),
             _ if self.has_viewer() => self.viewer_key(key),
             _ if self.has_stage() => self.stage_key(key, acts),
             _ if self.has_flow() && !self.typing => self.flow_key(key, acts),
@@ -1974,7 +2009,7 @@ impl Ui {
             Key::Delete if !self.typing => self.delete(acts),
             Key::Edit => self.edit(),
             Key::All => self.choose_all(),
-            Key::Tab | Key::Delete | Key::Copy | Key::Cut => {}
+            Key::Tab | Key::Delete | Key::Copy | Key::Cut | Key::Full => {}
         }
     }
 
@@ -2099,6 +2134,13 @@ impl Ui {
         }
         self.picture_page(c);
         let l = self.places();
+        if self.has_screen() {
+            if !self.is_full() {
+                self.paint_strip(c);
+            }
+            self.paint_screen(c);
+            return self.paint_over(c, &l);
+        }
         c.shade(c.whole(), self.look.ground(self.scale));
         if self.look.is_classic() {
             self.raised(c, c.whole());
@@ -2122,6 +2164,11 @@ impl Ui {
         self.paint_status(c);
         self.paint_copying(c, &l);
         self.paint_viewer(c);
+        self.paint_over(c, &l);
+    }
+
+    /// What may be over everything else.
+    fn paint_over(&mut self, c: &mut Canvas, l: &Places) {
         if self.dialog.is_some() {
             self.paint_dialog(c);
         } else if self.question.is_some() {
@@ -2131,9 +2178,9 @@ impl Ui {
         } else {
             self.paint_flyout(c);
         }
-        self.paint_message(c, &l);
+        self.paint_message(c, l);
         self.paint_menu(c);
-        self.paint_carry(c, &l);
+        self.paint_carry(c, l);
         self.paint_files(c);
         self.paint_tip(c);
     }

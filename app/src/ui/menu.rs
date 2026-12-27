@@ -197,9 +197,9 @@ impl Ui {
                     self.add_places(&mut menu);
                     menu.group(|m| m.add(Pick::Lyrics, t("Lyrics"), true));
                     self.menu = Some(menu);
-                } else if l.list.has(p) && self.is_no_music() && !self.has_viewer() && !self.hides_page() {
+                } else if l.list.has(p) && self.is_no_music() && !self.has_screen() && !self.has_viewer() && !self.hides_page() {
                     self.menu_of_more(p);
-                } else if l.list.has(p) && self.view == View::Playlists && !self.has_viewer() && !self.hides_page() {
+                } else if l.list.has(p) && self.view == View::Playlists && !self.has_screen() && !self.has_viewer() && !self.hides_page() {
                     if self.on.is_some() {
                         self.menu_of_new(p);
                     } else {

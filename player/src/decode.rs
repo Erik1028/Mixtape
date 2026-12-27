@@ -21,7 +21,9 @@ const DAMAGED: usize = 200;
 
 pub struct Source {
     format: Box<dyn FormatReader>,
-    decoder: Box<dyn AudioDecoder>,
+    /// None if it is a video without sound: that is silent as long as it is.
+    decoder: Option<Box<dyn AudioDecoder>>,
+    silent: usize,
     track: u32,
     time_base: Option<TimeBase>,
     pub rate: u32,
@@ -42,7 +44,7 @@ impl Source {
 
     fn begin(path: &Path, at: f64) -> Result<Source, String> {
         let format = reader(path)?;
-        let track = format.default_track(TrackType::Audio).ok_or("there is no sound in it")?;
+        let Some(track) = format.default_track(TrackType::Audio) else { return Source::silent(format, at) };
         let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("this kind of sound isn't known")?;
         let decoder = symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).map_err(plain)?;
         let length = track.time_base.zip(track.duration).and_then(|(base, d)| base.calc_duration(d));
@@ -53,7 +55,8 @@ impl Source {
             time_base: track.time_base,
             rate: params.sample_rate.unwrap_or(0),
             format,
-            decoder,
+            decoder: Some(decoder),
+            silent: 0,
             first: vec![],
             skip: 0,
             samples: vec![],
@@ -70,11 +73,18 @@ impl Source {
         Ok(source)
     }
 
+    fn silent(format: Box<dyn FormatReader>, at: f64) -> Result<Source, String> {
+        let track = format.default_track(TrackType::Video).ok_or("there is no sound in it")?;
+        let long = track.time_base.zip(track.duration).and_then(|(base, d)| base.calc_duration(d)).map(|t| t.as_secs_f64()).filter(|s| *s > 0.0).ok_or("there is no sound in it")?;
+        let left = ((long - at).max(0.0) * 48_000.0) as usize;
+        Ok(Source { track: track.id, time_base: None, rate: 48_000, seconds: Some(long), decoder: None, silent: left, first: vec![], skip: 0, samples: vec![], format })
+    }
+
     fn seek(&mut self, at: f64) -> Result<(), String> {
         let time = Time::try_from_secs_f64(at).ok_or("not a time")?;
         match self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) }) {
             Ok(there) => {
-                self.decoder.reset();
+                self.decoder.iter_mut().for_each(|d| d.reset());
                 let early = there.required_ts.get().saturating_sub(there.actual_ts.get()).max(0) as f64;
                 let seconds = self.time_base.map_or(0.0, |b| early * b.numer.get() as f64 / b.denom.get() as f64);
                 self.skip = (seconds * self.rate as f64).round() as usize;
@@ -104,6 +114,12 @@ impl Source {
             out.append(&mut self.first);
             return Ok(true);
         }
+        let Some(decoder) = &mut self.decoder else {
+            let n = self.silent.min(4096);
+            self.silent -= n;
+            out.resize(out.len() + n, [0.0; 2]);
+            return Ok(n > 0);
+        };
         let mut damaged = 0;
         loop {
             let packet = match self.format.next_packet() {
@@ -117,7 +133,7 @@ impl Source {
                 }
                 Err(e) => return Err(e.to_string()),
             };
-            let sound = match self.decoder.decode(&packet) {
+            let sound = match decoder.decode(&packet) {
                 Ok(sound) => sound,
                 Err(Error::DecodeError(_)) if damaged < DAMAGED => {
                     damaged += 1;

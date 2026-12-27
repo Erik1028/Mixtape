@@ -67,6 +67,18 @@ pub struct Position {
     pub seconds: Option<f64>,
 }
 
+/// What tells where the player is, for whoever wants to keep up with it.
+#[derive(Clone)]
+pub struct Clock(Arc<Mutex<Now>>);
+
+impl Clock {
+    pub fn position(&self) -> Position {
+        let now = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let at = now.clock.as_ref().map_or(0.0, |(played, start, at, rate)| at + played.load(Relaxed).saturating_sub(*start) as f64 / *rate as f64);
+        Position { id: now.id, playing: now.playing, at: now.seconds.map_or(at, |s| at.min(s)), seconds: now.seconds }
+    }
+}
+
 pub struct Player {
     commands: mpsc::Sender<Command>,
     controls: Arc<Controls>,
@@ -165,9 +177,11 @@ impl Player {
     }
 
     pub fn position(&self) -> Position {
-        let now = self.now.lock().unwrap_or_else(|e| e.into_inner());
-        let at = now.clock.as_ref().map_or(0.0, |(played, start, at, rate)| at + played.load(Relaxed).saturating_sub(*start) as f64 / *rate as f64);
-        Position { id: now.id, playing: now.playing, at: now.seconds.map_or(at, |s| at.min(s)), seconds: now.seconds }
+        self.clock().position()
+    }
+
+    pub fn clock(&self) -> Clock {
+        Clock(self.now.clone())
     }
 }
 

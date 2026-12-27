@@ -787,6 +787,9 @@ pub const WORDS: &[(&str, &str)] = &[
     ("{} of {}", "{1#} dalból {0}"),
     ("all of these rules", "az összes alábbi"),
     ("any of these rules", "bármelyik alábbi"),
+    // app: ui/screen.rs
+    ("Windows can't show the picture of this video", "A Windows nem tudja megjeleníteni ennek a videónak a képét"),
+    ("It may be heard all the same.", "A hangja attól még szólhat."),
     // app: ui/stage.rs
     ("Play a song to see its lyrics.", "Indíts el egy dalt a szöveg megjelenítéséhez."),
     ("No lyrics found for this song.", "Ehhez a dalhoz nem találtam szöveget."),

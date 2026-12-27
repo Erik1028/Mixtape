@@ -1,6 +1,7 @@
 //! Drawing into a window's pixels: blue, green, red and a byte for nothing, as Windows wants them.
 
 use crate::pixels::{self, Small};
+use crate::reel::Frame;
 use crate::text::{Font, Text};
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Stroke, Transform};
 
@@ -179,6 +180,55 @@ impl<'a> Canvas<'a> {
     pub fn new(bytes: &'a mut [u8], width: u32, height: u32, text: &'a mut Text) -> Option<Canvas<'a>> {
         let pixels = PixmapMut::from_bytes(bytes, width, height)?;
         Some(Canvas { pixels, shape: Shape::Round, text, clip: Rect::new(0.0, 0.0, width as f32, height as f32), lower: 0.0 })
+    }
+
+    /// A picture of a video, as large as this place, which is within the window.
+    pub fn moving(&mut self, from: &Frame, r: Rect) {
+        let (left, top, wide, high, across) = (r.x as usize, r.y as usize, r.w as usize, r.h as usize, self.pixels.width() as usize);
+        let rows = self.pixels.data_mut().as_chunks_mut::<4>().0;
+        if wide == 0 || high == 0 || left + wide > across || (top + high) * across > rows.len() || from.pixels.len() < from.width * from.height * 4 || from.pixels.is_empty() {
+            return;
+        }
+        // Between which two pixels each one lies, and how near to the second.
+        let places = |n: usize, to: usize| (0..to).map(|i| {
+            let at = ((i as f32 + 0.5) * n as f32 / to as f32 - 0.5).clamp(0.0, (n - 1) as f32);
+            (at as usize, (at.fract() * 256.0) as u32)
+        }).collect::<Vec<_>>();
+        let (columns, lines) = (&places(from.width, wide), &places(from.height, high));
+        // Two colors at a time.
+        let mixed = |a: u32, b: u32, on: u32| {
+            let two = |a: u32, b: u32| ((a & 0xFF00FF) * (256 - on) + (b & 0xFF00FF) * on) >> 8 & 0xFF00FF;
+            two(a, b) | two(a >> 8, b >> 8) << 8
+        };
+        let source = from.pixels.as_chunks::<4>().0;
+        let part = high.div_ceil(hands());
+        std::thread::scope(|scope| {
+            for (n, rows) in rows[top * across..][..high * across].chunks_mut(part * across).enumerate() {
+                scope.spawn(move || {
+                    // A row of it, as wide as it is to be: each is needed for several that are painted.
+                    let stretched = |y: usize, to: &mut Vec<u32>| {
+                        let row = &source[y * from.width..][..from.width];
+                        to.clear();
+                        to.extend(columns.iter().map(|(x, on)| mixed(u32::from_le_bytes(row[*x]), u32::from_le_bytes(row[(x + 1).min(from.width - 1)]), *on)));
+                    };
+                    let (mut above, mut under, mut has) = (vec![], vec![], None);
+                    for (row, (y, on)) in rows.chunks_exact_mut(across).zip(&lines[n * part..]) {
+                        if has != Some(*y) {
+                            if has.is_some_and(|h| h + 1 == *y) {
+                                std::mem::swap(&mut above, &mut under);
+                            } else {
+                                stretched(*y, &mut above);
+                            }
+                            stretched((y + 1).min(from.height - 1), &mut under);
+                            has = Some(*y);
+                        }
+                        for ((to, a), b) in row[left..left + wide].iter_mut().zip(&above).zip(&under) {
+                            *to = (mixed(*a, *b, *on) | 0xFF000000).to_le_bytes();
+                        }
+                    }
+                });
+            }
+        });
     }
 
     /// A picture whose pixels are kept column after column.
@@ -591,6 +641,9 @@ pub enum Icon {
     /// Hills and the sun, in a frame; and a piece of a film.
     Picture,
     Film,
+    /// Over the whole screen, and back.
+    Larger,
+    Smaller,
     Back,
     Tick,
     /// There is more behind it, or under it.
@@ -833,6 +886,14 @@ impl Icon {
             Icon::Film => {
                 l.push_path(&rounded(Rect::new(1.8, 2.8, 12.4, 10.4), 2.0).expect("a size"));
                 shape(&mut f, &[(6.4, 5.4), (10.8, 8.0), (6.4, 10.6)], true);
+            }
+            Icon::Larger | Icon::Smaller => {
+                // Four corners, that open to the outside or to the inside.
+                let (tip, end) = if self == Icon::Larger { (2.8, 6.2) } else { (6.2, 2.8) };
+                for (x, y) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let at = |far: bool, v: f32| if far { 16.0 - v } else { v };
+                    shape(&mut l, &[(at(x, tip), at(y, end)), (at(x, tip), at(y, tip)), (at(x, end), at(y, tip))], false);
+                }
             }
             Icon::Tick => shape(&mut l, &[(2.8, 8.4), (6.4, 12.0), (13.2, 4.6)], false),
             Icon::More => shape(&mut l, &[(6.0, 3.0), (11.0, 8.0), (6.0, 13.0)], false),

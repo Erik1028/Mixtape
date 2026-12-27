@@ -29,6 +29,7 @@ mod photo;
 mod pixels;
 mod plays;
 mod queue;
+mod reel;
 mod settings;
 mod smart;
 mod system;

@@ -9,6 +9,7 @@ use crate::copy::{self, Copying, Kind, Order, Outcome, Piece, Told, Wanted};
 use crate::fetch;
 use crate::films;
 use crate::photo;
+use crate::reel::Reel;
 use crate::ipod::{self, Ask, Ipod, News, Sign};
 use crate::library::{self, Found, Scanner, Track};
 use crate::look::Style;
@@ -44,7 +45,7 @@ use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
-use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowButtons, WindowId, WindowLevel};
+use winit::window::{CursorIcon, Fullscreen, Icon, ResizeDirection, Window, WindowButtons, WindowId, WindowLevel};
 
 /// So long covers that couldn't be got are left alone.
 const LOOKS_AGAIN: Duration = Duration::from_secs(120);
@@ -62,6 +63,8 @@ enum Msg {
     /// One has come from the internet.
     Art(Album),
     Discord(crate::discord::State),
+    /// The video that plays has another picture.
+    Picture,
     /// A small one.
     Thumb((String, u32), Option<tiny_skia::Pixmap>),
     /// All that are connected.
@@ -160,6 +163,13 @@ struct App {
     choosing: bool,
     /// Then Windows knows the folder.
     has_chosen: bool,
+    /// The picture of a video that plays, and which song that is for the player. And whether the window is as large as the
+    /// screen, and the mouse out of sight.
+    reel: Option<(Reel, Arc<AtomicU64>)>,
+    full: bool,
+    /// Where the window was before, if it was maximized: it has to be told, or it stays over the taskbar.
+    before_full: Option<[i32; 4]>,
+    hides_mouse: bool,
     /// For tests: where nobody is disturbed.
     away: bool,
     with_media: bool,
@@ -227,7 +237,7 @@ impl App {
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
             proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, smarts, plays, ear: Ear::default(), copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, noting: vec![], window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, discord: None, pipe: std::env::var("MIXTAPE_DISCORD_PIPE").unwrap_or("discord-ipc".into()), played: false, looked: Instant::now(), past: vec![], ebbs: None,
-            mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), in_text: false, choosing: false, has_chosen: false, away: false, with_media: false, media: None, unsaved: None, moved: false, dropped: vec![],
+            mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), in_text: false, choosing: false, has_chosen: false, reel: None, full: false, before_full: None, hides_mouse: false, away: false, with_media: false, media: None, unsaved: None, moved: false, dropped: vec![],
         };
         app.set_volume();
         app.set_sound();
@@ -309,6 +319,7 @@ impl App {
     /// Another song is the current one: show it, remember it, find its picture.
     fn new_song(&mut self) {
         let Some(track) = self.queue.current().cloned() else { return };
+        self.show_film(Some(track.clone()).filter(|t| t.film));
         self.dirty = Dirty::All;
         self.ui.now.at = 0.0;
         self.ui.now.seconds = track.seconds;
@@ -316,7 +327,7 @@ impl App {
         if before.as_ref().is_some_and(|t| t.path == track.path) {
             return;
         }
-        if let Some(before) = before {
+        if let Some(before) = before.filter(|t| !t.film) {
             self.past.retain(|t| t.path != before.path);
             self.past.insert(0, before);
             self.past.truncate(100);
@@ -333,8 +344,62 @@ impl App {
         self.name_windows(&title(Some(&track)));
         self.find_cover(track);
         self.show_queue();
-        if self.ui.no_words() {
+        if self.ui.no_words() && self.reel.is_none() {
             self.find_words(false);
+        }
+    }
+
+    /// The picture of a video that plays; or none any more.
+    fn show_film(&mut self, film: Option<Arc<Track>>) {
+        self.reel = None;
+        let Some(film) = film.filter(|_| self.mini.is_none()) else {
+            self.ui.close_screen();
+            return;
+        };
+        let (whose, proxy, clock) = (Arc::new(AtomicU64::new(self.queue.id())), self.proxy.clone(), self.player.clock());
+        let mine = whose.clone();
+        // While it is being opened, the player still tells of the song before.
+        let clock = move || Some(clock.position()).filter(|p| p.id == Some(mine.load(Relaxed))).map(|p| (p.at, p.playing));
+        self.reel = Some((Reel::open(film.path.clone(), clock, move || drop(proxy.send_event(Msg::Picture))), whose));
+        self.ui.open_screen();
+        self.dirty = Dirty::All;
+    }
+
+    /// The window as the video wants it. Whoever closes its picture doesn't want to hear it either.
+    fn follow_screen(&mut self) {
+        if let Some((_, whose)) = &self.reel {
+            whose.store(self.queue.id(), Relaxed);
+            if !self.ui.has_screen() {
+                self.reel = None;
+                if self.ui.now.playing && self.mini.is_none() {
+                    self.ui.now.playing = false;
+                    self.player.set_playing(false);
+                }
+                self.dirty = Dirty::All;
+            }
+        }
+        let full = self.ui.is_full();
+        if let Some((window, _)) = &self.window {
+            if full != self.full && !self.away {
+                if full {
+                    let place = window.outer_position().map(|p| [p.x, p.y, window.outer_size().width as i32, window.outer_size().height as i32]);
+                    self.before_full = place.ok().filter(|_| window.is_maximized());
+                }
+                window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
+                #[cfg(windows)]
+                if let Some(place) = self.before_full.take_if(|_| !full && window.is_maximized()) && let Some(handle) = handle(window) {
+                    crate::system::put_window(handle, place);
+                }
+            }
+            let hides = full && !self.ui.has_controls();
+            if hides != self.hides_mouse {
+                window.set_cursor_visible(!hides);
+                self.hides_mouse = hides;
+            }
+        }
+        if full != self.full || self.ui.controls_change() {
+            self.full = full;
+            self.dirty = Dirty::All;
         }
     }
 
@@ -381,6 +446,7 @@ impl App {
         match event {
             Event::NoOutput(_) => self.ui.say(t("There is no sound output. Paused.").into()),
             Event::Ended => {
+                self.show_film(None);
                 // "Play" begins the same one anew then.
                 self.ear = Ear::default();
                 self.save();
@@ -785,6 +851,7 @@ impl App {
 
     /// Its file is gone for good: nothing is playing, and nothing follows.
     fn forget_song(&mut self) {
+        self.show_film(None);
         self.player.stop();
         self.queue.clear();
         (self.ui.now.track, self.ui.now.playing, self.ui.now.at, self.ui.now.seconds) = (None, false, 0.0, 0.0);
@@ -916,7 +983,11 @@ impl App {
                 self.plays.rate(&track.path, stars);
                 self.look_up(&track.path);
             }
-            Act::Mini => self.change_window(events),
+            Act::Mini => {
+                self.show_film(None);
+                self.follow_screen();
+                self.change_window(events);
+            }
             Act::Look => {
                 (self.settings.compact, self.settings.cards, self.settings.left) = (Some(!self.ui.tall), self.ui.cards, self.ui.left);
                 self.settings.flow = self.ui.flow_mode;
@@ -943,7 +1014,16 @@ impl App {
                     reveal(&path);
                 }
             }
+            Act::Film => {
+                self.show_film(self.ui.now.track.clone().filter(|t| t.film));
+                if !self.ui.now.playing {
+                    self.act(Act::Toggle, events);
+                }
+            }
             Act::Toggle => {
+                if !self.ui.now.playing && self.reel.is_none() {
+                    self.show_film(self.ui.now.track.clone().filter(|t| t.film));
+                }
                 self.ui.now.playing = !self.ui.now.playing;
                 self.player.set_playing(self.ui.now.playing);
                 self.save();
@@ -1062,6 +1142,8 @@ impl App {
                 self.save();
                 events.exit();
             }
+            Act::DragWindow if self.full => {}
+            Act::Maximize if self.full => self.ui.turn_full(false),
             Act::DragWindow | Act::Minimize | Act::Maximize => {
                 let Some((window, _)) = self.shown() else { return };
                 match act {
@@ -1248,17 +1330,16 @@ impl App {
         let size = window.inner_size();
         self.ui.size = (size.width as f32, size.height as f32);
         self.window = Some((window.clone(), surface));
-        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         #[cfg(windows)]
-        if let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) {
+        if let Some(handle) = handle(&window) {
             let (ask, proxy) = (self.ask.clone(), self.proxy.clone());
-            ipod::listen(handle.hwnd.get(), Box::new(move |sign| match sign {
+            ipod::listen(handle, Box::new(move |sign| match sign {
                 Sign::Plugged => drop(ask.send(Ask::Look)),
                 Sign::Leaving => drop(proxy.send_event(Msg::Leaving)),
             }));
             if self.with_media {
                 let proxy = self.proxy.clone();
-                self.media = Media::new(handle.hwnd.get(), move |w| drop(proxy.send_event(Msg::Wish(w))));
+                self.media = Media::new(handle, move |w| drop(proxy.send_event(Msg::Wish(w))));
             }
             if let (Some(media), Some(track)) = (&self.media, &self.ui.now.track) {
                 media.show_song(track, None);
@@ -1271,6 +1352,12 @@ impl App {
         }
         window.set_visible(true);
         self.dirty = Dirty::All;
+    }
+
+    /// This has to be painted, too. The picture of a video is no part of the strip.
+    fn stain(&mut self, what: Dirty) {
+        let is_apart = (self.dirty == Dirty::Picture) != (what == Dirty::Picture) && self.dirty != Dirty::No && what != Dirty::No;
+        self.dirty = if is_apart { Dirty::All } else { [self.dirty, what][(what > self.dirty) as usize] };
     }
 
     fn paint(&mut self, what: Dirty) {
@@ -1286,11 +1373,12 @@ impl App {
             return;
         }
         let Ok(mut buffer) = surface.buffer_mut() else { return };
-        let what = if buffer.age() == 1 && (what == Dirty::Art || !self.ui.is_covered()) { what } else { Dirty::All };
+        let what = if buffer.age() == 1 && (what <= Dirty::Art || !self.ui.is_covered()) { what } else { Dirty::All };
         let strip = self.ui.above();
         let mut part = crate::draw::Rect::new(0.0, 0.0, size.width as f32, if what == Dirty::Strip { strip } else { size.height as f32 });
         if let Some(mut canvas) = Canvas::new(bytemuck::cast_slice_mut(&mut buffer), size.width, size.height, &mut self.text) {
             match what {
+                Dirty::Picture => part = self.ui.paint_picture(&mut canvas),
                 Dirty::Art => part = self.ui.paint_art(&mut canvas),
                 Dirty::Strip => self.ui.paint_strip(&mut canvas),
                 _ => self.ui.paint(&mut canvas),
@@ -1310,7 +1398,7 @@ impl App {
     fn edge(&self) -> Option<ResizeDirection> {
         use ResizeDirection::*;
         let ((x, y), (w, h), e) = (self.mouse, self.ui.size, 6.0 * self.ui.scale);
-        if self.ui.maximized && self.mini.is_none() || x < 0.0 || y < 0.0 {
+        if (self.ui.maximized || self.full) && self.mini.is_none() || x < 0.0 || y < 0.0 {
             return None;
         }
         let (left, right, top, bottom) = (x < e, x >= w - e, y < e, y >= h - e);
@@ -1358,6 +1446,7 @@ impl App {
                 NamedKey::Tab => Key::Tab,
                 NamedKey::Delete => Key::Delete,
                 NamedKey::F2 => Key::Edit,
+                NamedKey::F11 => Key::Full,
                 NamedKey::ContextMenu => Key::Menu,
                 NamedKey::F10 if self.keys.shift_key() => Key::Menu,
                 _ => return,
@@ -1391,8 +1480,10 @@ impl App {
             return self.paint(Dirty::All);
         }
         let Some((window, _)) = &self.window else { return };
-        self.ui.maximized = window.is_maximized();
-        if self.settings.maximized != self.ui.maximized {
+        // As large as the screen for a video: that isn't what is remembered.
+        let is_full = window.fullscreen().is_some();
+        self.ui.maximized = window.is_maximized() && !is_full;
+        if self.settings.maximized != self.ui.maximized && !is_full {
             self.settings.maximized = self.ui.maximized;
             self.unsaved.get_or_insert_with(Instant::now);
         }
@@ -1411,7 +1502,7 @@ impl App {
         let size: LogicalSize<u32> = window.inner_size().to_logical(window.scale_factor());
         let before = (self.settings.window, self.settings.mini);
         if self.mini.is_none() {
-            if !window.is_maximized() {
+            if !window.is_maximized() && window.fullscreen().is_none() {
                 self.settings.window = Some((p.x, p.y, size.width, size.height));
             }
         } else if self.ui.flyout.is_none() && !self.away {
@@ -1420,6 +1511,15 @@ impl App {
         if before != (self.settings.window, self.settings.mini) {
             self.keep();
         }
+    }
+}
+
+#[cfg(windows)]
+fn handle(window: &Window) -> Option<isize> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
     }
 }
 
@@ -1501,6 +1601,12 @@ impl ApplicationHandler<Msg> for App {
                     self.find_cover(track);
                 }
                 self.dirty = Dirty::All;
+            }
+            Msg::Picture => {
+                if let Some((reel, _)) = &self.reel {
+                    self.ui.show_picture(reel.latest());
+                    self.stain(if self.ui.is_over_screen() { Dirty::All } else { Dirty::Picture });
+                }
             }
             Msg::Discord(state) => {
                 self.ui.discord_is = state;
@@ -1731,10 +1837,9 @@ impl ApplicationHandler<Msg> for App {
             saves = None;
         }
         let ticked = self.look_at_player();
+        self.follow_screen();
         let (moved, mut moving) = self.ui.step(now);
-        if moved > self.dirty {
-            self.dirty = moved;
-        }
+        self.stain(moved);
         // The minutes that are left can be read.
         if self.ui.flyout == Some(Flyout::Wand) && self.ui.sleeps.is_some() {
             sleeps = sleeps.map(|s| s.min(Duration::from_secs(1)));
@@ -1748,16 +1853,16 @@ impl ApplicationHandler<Msg> for App {
         }
         if let Some(discord) = &self.discord {
             let now = &self.ui.now;
-            discord.show(now.track.as_ref().filter(|_| now.playing || self.played).map(|t| (t, now.at, now.seconds, now.playing)));
+            discord.show(now.track.as_ref().filter(|t| !t.film && (now.playing || self.played)).map(|t| (t, now.at, now.seconds, now.playing)));
             self.played |= now.playing;
         }
         if ticked && self.dirty < Dirty::Strip {
             // The line under the song moves a few times a second; the bars much more often.
-            if now.duration_since(self.drawn) >= Duration::from_millis(240) || !self.ui.has_motion() {
-                self.dirty = Dirty::Strip;
+            if self.ui.has_strip() && (now.duration_since(self.drawn) >= Duration::from_millis(240) || !self.ui.has_motion()) {
+                self.stain(Dirty::Strip);
             }
         }
-        let bars = seen && self.ui.now.playing && self.ui.has_motion() && !self.ui.is_dimmed();
+        let bars = seen && self.ui.now.playing && self.ui.has_motion() && !self.ui.is_dimmed() && !self.ui.has_screen();
         if bars {
             let passed = now.duration_since(self.heard);
             if passed >= BARS {
@@ -1889,6 +1994,14 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
     }
     match page {
         "videos" => ui.open_page(View::Videos),
+        "film" | "film-full" | "film-broken" => {
+            // Colors that go over into each other, as if it were one.
+            let pixels = (0..480_usize * 640).flat_map(|i| [(i % 640 / 3) as u8, (i / 640 / 2) as u8, 90, 0]).collect();
+            let frame = crate::reel::Frame { width: 640, height: 480, shape: 4.0 / 3.0, pixels };
+            ui.open_screen();
+            ui.show_picture(if page == "film-broken" { crate::reel::Shown::Broken } else { crate::reel::Shown::Frame(Arc::new(frame)) });
+            ui.turn_full(page == "film-full");
+        }
         "photos" | "photo" | "photos-some" => {
             ui.open_page(View::Photos);
             match page {
