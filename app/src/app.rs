@@ -1246,6 +1246,8 @@ impl App {
                 self.save();
             }
             Act::Step(forward) => {
+                // While the window sleeps, nobody has asked for a while.
+                self.look_at_player();
                 let all = self.queue.step(forward, self.ui.now.at, self.ui.now.playing);
                 if !all.is_empty() {
                     self.does(all);
