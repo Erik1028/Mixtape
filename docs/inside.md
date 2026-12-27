@@ -1,6 +1,6 @@
-# Mixtape in Rust
+# How Mixtape works inside
 
-Mixtape's next version. Until it can do all that the C# app can, that one stays the real one, and nothing here touches it.
+Since 1.0 Mixtape is written in Rust. "The C# app" is the one before it, up to 0.24.1, in the branch `csharp`.
 
 | Part | State |
 |---|---|
@@ -14,7 +14,7 @@ Mixtape's next version. Until it can do all that the C# app can, that one stays 
 | 3. The player | plays without gaps or fades songs into each other, all equally loud if wished, equalizer; finds its way back when the sound output goes |
 | 4. The window | the music folder, albums, artists, playlists, search, iPods, a menu on the right button, the player and its sound, the queue, lyrics, a sleep timer, settings, a small window, Windows' media buttons, covers as a grid, several songs at once, Home, Listening, stars and counts of plays, Cover Flow, covers from the internet, drawn pictures for playlists (`drawn.rs`), Discord, videos, Mixtape for iPhone (`phone.rs`), the watch of OrbitOverlay in VR (`remote.rs`), three looks, English and Hungarian; what changes moves |
 | 5. Covers, lyrics, photos and videos for iPods | done, the pictures the same as those of the C# app byte for byte; tried on folders like iPods only |
-| 6. Still only in the C# app | what an iPod with Encore OS takes besides music (calendars, photos, videos, pictures for its background); the ids of an iPod classic or nano 3-4 that was never in iTunes; photos that are there twice |
+| 6. Still only in the C# app | what an iPod with Encore OS takes besides music (calendars, photos, videos, pictures for its background); writing to iPods with Rockbox or Encore OS; the ids of an iPod classic or nano 3-4 that was never in iTunes; photos that are there twice; Linux |
 
     cargo build --release                                  target\release\mixtape-cli.exe
     cargo build --release -p mixtape-app                   target\release\mixtape-rust.exe, the window
@@ -22,7 +22,7 @@ Mixtape's next version. Until it can do all that the C# app can, that one stays 
     cargo run -p mixtape-player --profile quick --example try -- files <song.wav> <the same in other formats...>
     cargo run -p mixtape-player --profile quick --example try -- ends <songs...>      jumps near the end of each
     cargo run -p mixtape-player --profile quick --example try -- levels <songs...>    compare with ffmpeg -af ebur128
-    dotnet build compare\compare.csproj -c Release         the C# side; needs ..\Mixtape-phone built (or -p:AppDir=...)
+    dotnet build compare\compare.csproj -c Release         the C# side; needs the branch csharp built, in ..\Mixtape-phone (or -p:AppDir=...)
     python -I compare\run.py <iTunesDB>                    both side by side: random edits, signatures, damaged files
     python -I compare\ipods.py <iTunesDB>                  both on many folders made to look like all kinds of iPods
     dotnet build compare\pictures -c Release               the C# app's code for photos and covers
@@ -39,8 +39,8 @@ if it gives up in the middle, that file just can't be read (`player/src/guard.rs
 An iPod is a drive with the folder `iPod_Control`. The app looks when it starts, when Windows says that something was
 plugged in or out, and on Rescan. The tags of songs in its `Music` folder
 (for Rockbox and Encore OS; iTunes doesn't list them) are kept in `ipod-*.json` beside the settings. When it is pulled
-out while one of its songs plays, the music stops. Not there yet: videos, the photos, the FireWire
-number asked from the iPod itself (needed only to write to a classic or a nano), iPods formatted by a Mac.
+out while one of its songs plays, the music stops. Not there yet: the FireWire
+number asked from the iPod itself (needed only to write to a classic or a nano 3-4), iPods formatted by a Mac.
 
 An iPod is written to only when "To iPod" was pressed and the question after it was answered, or when a playlist or a
 song on it was changed or deleted (`core/src/put.rs`, `app/src/copy.rs`, `app/src/change.rs`). Songs that are there already are left out. MP3, AAC, Apple Lossless and WAV/AIFF of CD quality are

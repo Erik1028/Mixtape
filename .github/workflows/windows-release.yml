@@ -1,0 +1,68 @@
+name: Windows build
+
+# Builds Mixtape.exe on GitHub's computers, so that anybody can see what a release was made from.
+#
+# A release is made by hand from what this built, after it was tried: start this workflow (or push to main), download
+# "Mixtape-windows", then `gh release create vX.Y.Z Mixtape.exe THIRD-PARTY.txt`. Nothing here changes a release, so what
+# people download is the very file that was tried.
+#
+# Signing (not yet, it needs an account first): SignPath's or Azure Trusted Signing's action goes between "Build" and
+# "Upload".
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "core/**"
+      - "player/**"
+      - "Cargo.*"
+      - ".cargo/**"
+      - ".github/workflows/windows-release.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: |
+          rustup toolchain install 1.100 --profile minimal
+          rustup default 1.100
+
+      - name: Build
+        run: cargo build --release --locked -p mixtape-app
+
+      - name: Take it out
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item target/release/mixtape-rust.exe out/Mixtape.exe
+          Copy-Item THIRD-PARTY.txt out/
+          Get-ChildItem out | Select-Object Name, Length
+          (Get-FileHash out/Mixtape.exe).Hash
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mixtape-windows
+          path: out
+          if-no-files-found: error
+
+  tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: |
+          rustup toolchain install 1.100 --profile minimal
+          rustup default 1.100
+
+      # The window's own tests need a desktop, fonts and ffmpeg; they run on the computer where it is written.
+      - name: The iPod's database and the player
+        run: cargo test --profile quick --locked -p mixtape-core -p mixtape-player

@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mixtape · click-wheel iPod manager for Windows, no iTunes</title>
+<meta name="description" content="Manage your click-wheel iPod on Windows without iTunes: copy music, videos and photos onto it, copy songs back to your PC, build playlists, pick cover art.">
+<link rel="canonical" href="https://erik1028.github.io/Mixtape/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Erik1028">
+<meta property="og:url" content="https://erik1028.github.io/Mixtape/">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Mixtape", "url": "https://erik1028.github.io/Mixtape/", "description": "Manage your click-wheel iPod on Windows without iTunes: copy music, videos and photos onto it, copy songs back to your PC, build playlists, pick cover art.", "image": "https://erik1028.github.io/Mixtape/og.png", "screenshot": "https://erik1028.github.io/Mixtape/img/songs.webp", "operatingSystem": "Windows 10, Windows 11, Linux", "applicationCategory": "MultimediaApplication", "downloadUrl": "https://github.com/Erik1028/Mixtape/releases/latest", "isAccessibleForFree": true, "inLanguage": "en", "license": "https://opensource.org/licenses/MIT", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "author": {"@type": "Person", "name": "Erik1028", "url": "https://github.com/Erik1028"}, "softwareHelp": {"@type": "CreativeWork", "url": "https://github.com/Erik1028/Mixtape/blob/main/TROUBLESHOOTING.md"}, "sameAs": ["https://github.com/Erik1028/Mixtape"]}</script>
+<meta property="og:title" content="Mixtape">
+<meta property="og:description" content="Manage your click-wheel iPod on Windows without iTunes.">
+<meta property="og:image" content="https://erik1028.github.io/Mixtape/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#1d1e22">
+<link rel="icon" href="favicon.png" type="image/png">
+<link rel="preload" href="fonts/permanent-marker.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="looks.css">
+<script>try{var l=(location.hash.match(/^#look-(95|cyber)$/)||[])[1]||localStorage.getItem("mixtape-look");if(/^(95|cyber)$/.test(l))document.documentElement.setAttribute("data-look",l)}catch(e){}</script>
+</head>
+<body data-repo="Erik1028/Mixtape">
+<script src="family.js"></script>
+
+<div class="band">
+<header class="top">
+<div class="wrap">
+<a class="logo" href="#top"><img src="favicon.png" width="30" height="30" alt="">Mixtape</a>
+<nav aria-label="Sections"><a class="opt" href="#try">Try it</a><a class="opt" href="#features">Features</a><a class="opt" href="#ipods">iPods</a><a href="#install">Download</a><a class="opt" href="https://github.com/Erik1028/Mixtape">GitHub</a></nav>
+</div>
+</header>
+<section class="intro wrap" id="top">
+<div class="intro-text">
+<h1>Mixtape</h1>
+<p>Your click-wheel iPod on Windows, without iTunes. Copy music, videos and photos onto it, copy songs back to your PC, make playlists, pick the cover art.</p>
+<div class="get">
+<a class="btn" href="https://github.com/Erik1028/Mixtape/releases/latest/download/Mixtape.exe" data-asset="^Mixtape\.exe$"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M6 10l6 6 6-6M4 21h16"/></svg>Download Mixtape.exe</a>
+<span class="mono" id="ver">v1.0.0 · 27 Dec 2026</span>
+<span class="alt">One file, 11 MB, nothing to install · <a href="https://github.com/Erik1028/Mixtape/releases/download/v0.24.1/Mixtape-x86_64.AppImage" data-asset="\.AppImage$">Linux AppImage</a>, a separate, simpler version (0.24.1)</span>
+</div>
+<div class="looks" role="group" aria-label="Page look, as in Settings › Appearance › Look"><span>Look</span><button type="button" data-look="modern" aria-pressed="true">Modern</button><button type="button" data-look="95" aria-pressed="false">Windows 95</button><button type="button" data-look="cyber" aria-pressed="false">Cyber</button></div>
+</div>
+<div class="tape"><svg class="cassette" viewBox="0 0 360 232" role="img" aria-label="A cassette tape with turning reels">
+<defs>
+<linearGradient id="mxBlue" x1="0" x2="1"><stop offset="0" stop-color="#4e96c6"/><stop offset="1" stop-color="#6d8ad2"/></linearGradient>
+<clipPath id="mxLabel"><rect x="30" y="28" width="300" height="132" rx="9"/></clipPath>
+</defs>
+<rect x="8" y="10" width="344" height="214" rx="16" fill="#0b1012"/>
+<rect x="14" y="14" width="332" height="14" rx="7" fill="#ffffff" opacity=".05"/>
+<g clip-path="url(#mxLabel)">
+<rect x="30" y="28" width="300" height="62" fill="#f7f8e9"/>
+<rect x="30" y="90" width="300" height="24" fill="url(#mxBlue)"/>
+<rect x="30" y="114" width="300" height="20" fill="#6a5cb8"/>
+<rect x="30" y="134" width="300" height="26" fill="#5b3196"/>
+</g>
+<text id="side" x="52" y="70" class="hand" font-size="26" fill="#14181a">Mixtape · Side A</text>
+<rect x="88" y="96" width="184" height="52" rx="14" fill="#0b1012"/>
+<g fill="#f7fafa"><rect x="166" y="104" width="7" height="36" rx="3.5" opacity=".9"/><rect x="187" y="104" width="7" height="36" rx="3.5" opacity=".9"/></g>
+<g transform="translate(124 122)"><g class="reel"><circle r="20" fill="#f7fafa"/><circle r="20" fill="none" stroke="#c9d2d6" stroke-width="1.5" stroke-dasharray="2 3.2"/><g fill="#0b1012"><rect x="-2" y="-14" width="4" height="6" rx="1" transform="rotate(0)"/><rect x="-2" y="-14" width="4" height="6" rx="1" transform="rotate(60)"/><rect x="-2" y="-14" width="4" height="6" rx="1" transform="rotate(120)"/><rect x="-2" y="-14" width="4" height="6" rx="1" transform="rotate(180)"/><rect x="-2" y="-14" width="4" height="6" rx="1" transform="rotate(240)"/><rect x="-2" y="-14" width="4" height="6" rx="1" transform="rotate(300)"/></g><circle r="6.5" fill="#0b1012"/><circle r="2.2" fill="#f7fafa"/></g></g><g transform="translate(236 122)"><g class="reel"><circle r="20" fill="#f7fafa"/><circle r="20" fill="none" stroke="#c9d2d6" stroke-width="1.5" stroke-dasharray="2 3.2"/><g fill="#0b1012"><rect x="-2" y="-14" width="4" height="6" rx="1" transform="rotate(0)"/><rect x="-2" y="-14" width="4" height="6" rx="1" transform="rotate(60)"/><rect x="-2" y="-14" width="4" height="6" rx="1" transform="rotate(120)"/><rect x="-2" y="-14" width="4" height="6" rx="1" transform="rotate(180)"/><rect x="-2" y="-14" width="4" height="6" rx="1" transform="rotate(240)"/><rect x="-2" y="-14" width="4" height="6" rx="1" transform="rotate(300)"/></g><circle r="6.5" fill="#0b1012"/><circle r="2.2" fill="#f7fafa"/></g></g>
+<path d="M84 224 L102 178 H258 L276 224" fill="#0b1012" stroke="#3f8048" stroke-width="2"/>
+<g fill="#3f8048"><circle cx="118" cy="208" r="6"/><circle cx="142" cy="198" r="5"/><circle cx="218" cy="198" r="5"/><circle cx="242" cy="208" r="6"/></g>
+</svg></div>
+</section>
+</div>
+
+<main class="wrap">
+
+<figure class="hero-shot" style="margin:0">
+<div class="shot"><img src="img/songs.webp" width="1264" height="781" alt="Mixtape's song list for an iPod: covers, artists, albums, stars and counts of plays, with a song playing in the player at the top"></div>
+<figcaption>Mixtape 1.0 with a made-up demo iPod: invented artists and albums, drawn covers.</figcaption>
+</figure>
+
+<section class="block try" id="try" data-reveal>
+<div class="ipod" id="ipod" tabindex="0" role="application" aria-roledescription="click-wheel player" aria-label="A click-wheel player to try: arrow keys scroll, Enter chooses, Escape is Menu, P plays or pauses">
+<div class="screen"><div class="scr" aria-hidden="true"></div></div>
+<div class="wheel">
+<button type="button" class="k menu" tabindex="-1" data-k="top">MENU</button>
+<button type="button" class="k next" tabindex="-1" data-k="right" aria-label="Next"><svg viewBox="0 0 18 12" aria-hidden="true"><path d="M1 1v10l7-5zM8 1v10l7-5zM15 1h2v10h-2z"/></svg></button>
+<button type="button" class="k prev" tabindex="-1" data-k="left" aria-label="Previous"><svg viewBox="0 0 18 12" aria-hidden="true"><path d="M17 1v10l-7-5zM10 1v10L3 6zM3 1H1v10h2z"/></svg></button>
+<button type="button" class="k pp" tabindex="-1" data-k="bottom" aria-label="Play or pause"><svg viewBox="0 0 19 12" aria-hidden="true"><path d="M1 1v10l7-5zM11 1h2.5v10H11zM15.5 1H18v10h-2.5z"/></svg></button>
+<button type="button" class="center" tabindex="-1" aria-label="Select"></button>
+</div>
+</div>
+<div class="text">
+<h2>Have a spin</h2>
+<p>Run a finger or the mouse around the wheel to scroll. Press the middle to choose, <b>MENU</b> to go back, the bottom to play or pause. With a keyboard: click the player, then <kbd>↑</kbd> <kbd>↓</kbd> and <kbd>Enter</kbd>.</p>
+<p class="cap">A made-up library like the one in the screenshot, and no sound. On your iPod it's your own music, playlists and covers, put there by Mixtape. Look in Extras.</p>
+</div>
+<p class="sr" id="ipod-live" aria-live="polite"></p>
+</section>
+
+<section class="block" id="features">
+<h2>What it does</h2>
+<div class="jcard" data-scroll data-end=".55">
+<div class="spine" aria-hidden="true"><span>Mixtape</span><span>Erik1028</span></div>
+<div class="jside">
+<h3 class="side">Side A</h3>
+<ol class="tracks" data-stagger="80">
+<li><span class="no">A1</span><div><b class="hand">Your library</b><p>Songs, albums, artists and playlists, with stars and counts of plays. The player plays from the iPod or from music folders on your PC, without gaps or fading one song into the next, with a 10-band equalizer.</p></div></li>
+<li><span class="no">A2</span><div><b class="hand">On and off</b><p>Copy music, videos and photos to the iPod: press a button, or drag them onto the window. Formats the iPod can't play are converted (with FFmpeg), and songs already on it aren't copied twice. Songs and playlists copy back to your PC too.</p></div></li>
+<li><span class="no">A3</span><div><b class="hand">Safe writes</b><p>It keeps the iPod's song list from before every change, reads the new one back, and puts the old one back if anything doesn't match.</p></div></li>
+<li><span class="no">A4</span><div><b class="hand">In VR</b><p>In <a href="https://erik1028.github.io/OrbitOverlay/">OrbitOverlay</a>, the watch's Now playing shows Mixtape's song and opens into a full player: Up Next, your albums and playlists, synced lyrics. Mixtape does the playing.</p></div></li>
+</ol>
+</div>
+<div class="jside">
+<h3 class="side">Side B</h3>
+<ol class="tracks short" data-stagger="60">
+<li><span class="no">B1</span><b class="hand">Cover art on the iPod's screen</b></li>
+<li><span class="no">B2</span><b class="hand">Lyrics on the iPod</b></li>
+<li><span class="no">B3</span><b class="hand">Synced lyrics as you listen</b></li>
+<li><span class="no">B4</span><b class="hand">Cover Flow</b></li>
+<li><span class="no">B5</span><b class="hand">Smart playlists</b></li>
+<li><span class="no">B6</span><b class="hand">Library Doctor and tidy tags</b></li>
+<li><span class="no">B7</span><b class="hand">Windows 95 and Cyber looks</b></li>
+<li><span class="no">B8</span><b class="hand">Your song on Discord</b></li>
+<li><span class="no">B9</span><b class="hand">English and Magyar</b></li>
+<li><span class="no">B10</span><b class="hand">Written in Rust, one small file</b></li>
+</ol>
+</div>
+</div>
+<div class="cards" data-stagger="110">
+<article class="card"><div class="shot"><img src="img/coverflow.webp" width="960" height="600" alt="Cover Flow: album covers turning in a row, the middle one large with its title underneath" loading="lazy"></div><h3>Cover Flow</h3><p>Albums, songs or artists as a row of turning covers. Type a letter to jump; Enter plays the album in the middle.</p></article>
+<article class="card"><div class="shot"><img src="img/ipod-page.webp" width="960" height="600" alt="The iPod's page: a ring that shows what fills it, which model it is and its signature, and below that the Library Doctor, tidy tags, covers and lyrics" loading="lazy"></div><h3>The iPod's page</h3><p>What fills it, which model it is and whether it can be written to. The Library Doctor finds songs that are there twice or lost their file, and <i>Go back</i> brings the list from before the last change.</p></article>
+<article class="card"><div class="shot"><img src="img/windows95.webp" width="960" height="600" alt="The same song list in the Windows 95 look: grey 3D panels, a tree of folders, navy selection and a status bar" loading="lazy"></div><h3>Windows 95, or Cyber</h3><p>Settings › Appearance › Look. The whole window the way a program looked in 1995: grey 3D panels, square corners, navy selection. Or Cyber: a sci-fi HUD with cut corners and yellow tags, a scan line sweeping each page.</p></article>
+</div>
+</section>
+
+<section class="block" id="ipods">
+<h2>Which iPods</h2>
+<p style="color:var(--dim);margin-top:10px;max-width:44em">Click-wheel models that show up as a drive in Windows. Every one can be read and its songs copied off; writing depends on how its database has to be signed.</p>
+<div class="tbl" style="margin-top:18px">
+<table>
+<thead><tr><th scope="col">iPod</th><th scope="col">Signature</th><th scope="col">Add music</th></tr></thead>
+<tbody data-stagger="90">
+<tr><td>4G, photo, mini, 5G and 5.5G (video), nano 1G / 2G</td><td>none</td><td class="yes">Yes</td></tr>
+<tr><td>Classic, nano 3G / 4G</td><td>hash58</td><td class="yes">Yes, if iTunes has set it up*</td></tr>
+<tr><td>nano 5G and later</td><td>hash72 / hashAB</td><td class="no">Read only</td></tr>
+<tr><td>1G–3G, and any with Rockbox or Encore OS</td><td>none</td><td class="no">Read only for now</td></tr>
+</tbody>
+</table>
+</div>
+<p class="cap">* Its ID has to be on it. If it isn't, <a href="https://github.com/Erik1028/Mixtape/releases/tag/v0.24.1">Mixtape 0.24.1</a> puts it there once (<i>Read device ID</i>); that version also writes to iPods with Encore OS. Mixtape 1.0 is new: on real hardware it has copied to an iPod mini so far, everything else was tried on made-up iPods. The iPod shuffle and the iPod touch aren't supported.</p>
+</section>
+
+<section class="block two" id="install" data-reveal>
+<div><h2>Download</h2></div>
+<div>
+<ol>
+<li><a href="https://github.com/Erik1028/Mixtape/releases/latest/download/Mixtape.exe" data-asset="^Mixtape\.exe$">Download Mixtape.exe<span class="size"> (11 MB)</span></a> and run it. No installer, nothing to set up.</li>
+<li>Plug in your iPod.</li>
+</ol>
+<p class="aside">Windows 10 or 11, 64-bit. If you used an earlier Mixtape, 1.0 takes over its music folder, playlists, stars and counts of plays. Converting FLAC, OGG, Opus, WMA and videos for the iPod needs <a href="https://ffmpeg.org/">FFmpeg</a> (<code>winget install Gyan.FFmpeg</code>), which Mixtape finds by itself. Lyrics and missing covers are looked up online by artist and title; Settings can turn that off.</p>
+<p class="aside">Windows SmartScreen may warn, because Mixtape isn't signed: <i>More info › Run anyway</i>. Copy what is on your iPod to a safe place before you change it for the first time. Problems? See <a href="https://github.com/Erik1028/Mixtape/blob/main/TROUBLESHOOTING.md">Troubleshooting</a>.</p>
+<p class="aside">Found a bug, or have an idea? <a href="https://github.com/Erik1028/Mixtape/issues/new">Tell me on GitHub</a>. To hear about new versions, follow the <a href="https://github.com/Erik1028/Mixtape/releases.atom">releases feed</a> (RSS) or watch the repository's releases on GitHub.</p>
+</div>
+</section>
+
+<section class="block" data-reveal>
+<h2>Latest update</h2>
+<div class="latest" id="latest"><span class="v">v1.0.0</span><div><h3>Written anew in Rust</h3><p>Mixtape is one file of 11 MB now instead of 187 and needs no .NET. It takes over your music folder, playlists, stars and counts of plays from the earlier version.</p><p><a href="https://github.com/Erik1028/Mixtape/releases/tag/v1.0.0">Release notes</a> · 27 Dec 2026</p></div></div>
+</section>
+
+</main>
+
+<footer>
+<div class="wrap">
+<p>Mixtape by <a href="https://github.com/Erik1028">Erik1028</a>. Free and open source, MIT license. Not affiliated with Apple or Microsoft. iPod is a trademark of Apple Inc., Windows of Microsoft Corporation.</p>
+<span><a href="https://erik1028.github.io/">More apps</a> · <a href="https://github.com/Erik1028/Mixtape">Source</a> · <a href="https://github.com/Erik1028/Mixtape/releases">Releases</a></span>
+</div>
+</footer>
+
+<script src="site.js"></script>
+<script src="mixtape.js"></script>
+<script src="ipod.js"></script>
+<script src="looks.js"></script>
+<script src="handoff.js"></script>
+<script src="motion.js"></script>
+</body>
+</html>

@@ -3,6 +3,8 @@ name = "mixtape-player"
 description = "Mixtape's player: decoding, songs without a gap between them, a sound output that comes back"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 symphonia = { version = "0.6", default-features = false, features = ["aac", "adpcm", "aiff", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }

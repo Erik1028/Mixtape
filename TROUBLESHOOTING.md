@@ -1,0 +1,42 @@
+# 🛠️ Troubleshooting
+
+For Mixtape 1.0 and later. For the earlier versions see [this page in the branch `csharp`](https://github.com/Erik1028/Mixtape/blob/csharp/TROUBLESHOOTING.md).
+
+### "Windows protected your PC"
+Mixtape isn't signed, so Windows doesn't know who made it. *More info → Run anyway*; only the first time. If the browser stopped the download, choose *Keep*.
+
+### My iPod isn't there
+- It has to be one with a **click wheel that Windows shows as a drive**, with a letter of its own in the Explorer. The iPod touch and the iPhone aren't drives.
+- Press **Rescan** at the bottom left.
+- Try another cable or another port: many cables only charge.
+- An iPod that was formatted by a Mac can't be read by Windows.
+
+### "Its songs can't be changed here"
+Mixtape writes only when it is sure that the iPod will understand the result. Click the iPod at the left, then the tab **iPod**: the reason is under *Care*.
+
+- **It wants its list signed, and that can't be done for it yet** (classic, nano 3G / 4G): its FireWire ID isn't on it. Open the iPod in [Mixtape 0.24.1](https://github.com/Erik1028/Mixtape/releases/tag/v0.24.1) once and press **Read device ID** on its page: that asks the iPod for the ID and puts it there. Then start 1.0 again.
+- **Its song list can't be signed** (nano 5G and later): only iTunes can make that signature. Playing and copying from it work.
+- **It runs Rockbox or Encore OS**: 1.0 doesn't write to those yet, 0.24.1 does.
+- **It isn't known which iPod this is**: please send its report (see below), so that it can be added.
+- **It has no song list yet**: it has to be set up in iTunes first.
+
+### The iPod shows no songs, or something is wrong after a change
+On the tab **iPod**, **Go back…** brings back the list from before the last change, or the one from before Mixtape ever changed it. Both are on the iPod, in `iPod_Control\iTunes`, as `iTunesDB.bak` and `iTunesDB.original`.
+
+### FLAC or videos can't be copied
+They have to be converted, and FFmpeg does that. In a terminal: `winget install Gyan.FFmpeg`, then start Mixtape again. If you have it somewhere else, say where in **Settings → iPod → Converter (ffmpeg)**.
+
+### Photos and videos
+Only iPods with a color screen show photos, and only the iPods with video, the classics and the nanos from 3G on show videos.
+
+### No sound, or it goes to the wrong place
+Mixtape plays where Windows plays, and follows when that changes. Look at the volume in Mixtape and in Windows' volume mixer.
+
+### Mixtape closed by itself
+Then the reason is in `crash.txt`, in the folder `%APPDATA%\Mixtape-rust`. Please open an issue and put its text there; it may name folders of yours, so look through it first.
+
+### Where Mixtape keeps its things
+Settings, playlists, stars and counts of plays are in `%APPDATA%\Mixtape-rust`. Delete that folder and it starts as new. The earlier version's are in `%APPDATA%\Mixtape`; 1.0 only reads them, once.
+
+## Still stuck?
+Open an issue at **<https://github.com/Erik1028/Mixtape/issues>**. If it is about an iPod: **Report, Save…** on the tab *iPod* makes a text file that says which iPod it is and why it can be written to or not. It has the iPod's **serial number** and FireWire ID in it: take those out before you put it on the internet, if you don't want them there. No songs are named in it.
