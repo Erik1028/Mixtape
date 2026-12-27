@@ -126,6 +126,8 @@ pub struct Pictures {
     open: HashMap<u32, Growing>,
     /// How long the files were before; None for new ones.
     before: Vec<(PathBuf, Option<u64>)>,
+    /// No file gets longer than this.
+    longest: u64,
     /// What there was before it was saved, for [`Pictures::undo`].
     undo: Option<(Option<Vec<u8>>, Vec<(PathBuf, Option<u64>)>)>,
 }
@@ -172,7 +174,7 @@ impl Pictures {
             Some(bytes) => parse(bytes)?,
             None => (head(), [PICTURES, ALBUMS, FILES].map(|kind| Set::new(kind, of)).into()),
         };
-        let mut all = Pictures { of, database, folder, was, head, sets, sizes: vec![], open: HashMap::new(), before: vec![], undo: None };
+        let mut all = Pictures { of, database, folder, was, head, sets, sizes: vec![], open: HashMap::new(), before: vec![], longest: LONGEST, undo: None };
         for item in all.items(PICTURES) {
             slots(item).ok_or_else(damaged)?;
         }
@@ -285,7 +287,7 @@ impl Pictures {
     /// Write these at the end of the last file of their kind, or into the next one if that is full: which, and where.
     fn append(&mut self, kind: u32, pixels: &[u8]) -> Result<(u32, u32)> {
         let (slot, folder) = (pixels.len() as u64, self.folder.clone());
-        if self.open.get(&kind).is_some_and(|g| g.len + slot > LONGEST) {
+        if self.open.get(&kind).is_some_and(|g| g.len + slot > self.longest) {
             let last = self.open.remove(&kind).expect("just seen");
             last.file.sync_all()?;
             let another = self.begin(kind, last.number + 1)?;
@@ -295,7 +297,7 @@ impl Pictures {
             fs::create_dir_all(&folder)?;
             let numbers = fs::read_dir(&folder)?.flatten().filter_map(|f| number(&f.file_name().to_string_lossy(), kind));
             let mut growing = self.begin(kind, numbers.max().unwrap_or(1))?;
-            if growing.len > 0 && growing.len + slot > LONGEST {
+            if growing.len > 0 && growing.len + slot > self.longest {
                 growing = self.begin(kind, growing.number + 1)?;
             }
             // All in one file are of the same size. If something was left half written, the next one still has its place.
@@ -413,7 +415,8 @@ impl Pictures {
         for kind in self.items(FILES).iter().filter_map(|k| get_u32(k, 0x10)).collect::<HashSet<_>>() {
             for f in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
                 let Some(number) = number(&f.file_name().to_string_lossy(), kind) else { continue };
-                let (path, len) = (f.path(), f.metadata()?.len());
+                // Not what the folder says of it: that may be old.
+                let (path, len) = (f.path(), fs::metadata(f.path())?.len());
                 let there = used.get(&(kind, number)).map_or(&[][..], |s| s);
                 let Some(bytes) = there.first().map(|s| s.bytes) else {
                     shorter.push((path, 0));
@@ -744,3 +747,6 @@ fn unpacked(pixels: &[u8], wide: u32, slot: &Slot) -> Picture {
     let rgb = (top..bottom).flat_map(|y| (left..right).flat_map(move |x| color(y * wide + x))).collect();
     Picture { width: right - left, height: bottom - top, rgb }
 }
+
+#[cfg(test)]
+mod tests;
