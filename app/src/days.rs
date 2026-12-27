@@ -47,8 +47,12 @@ fn ahead(unix: i64) -> i64 {
 }
 
 #[cfg(not(windows))]
-fn ahead(_: i64) -> i64 {
-    0
+fn ahead(unix: i64) -> i64 {
+    // SAFETY: zeros are a good value for it, and both outlive the call that writes it.
+    unsafe {
+        let mut here: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&unix, &mut here).is_null() { 0 } else { here.tm_gmtoff }
+    }
 }
 
 /// The how manyth day since 1970 it is here at that time.

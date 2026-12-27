@@ -62,6 +62,8 @@ fn main() {
     if args.iter().any(|a| a.starts_with("--") && !["--data-dir", "--folder", "--ipod", "--away", "--media", "--render", "--lang"].contains(&a.as_str())) {
         return;
     }
+    #[cfg(not(windows))]
+    ipod::hold_endings();
     wma::begin();
     let after = |name: &str, n: usize| args.iter().position(|a| a == name).and_then(|i| args.get(i + n));
     let (data, other) = match after("--data-dir", 1) {
@@ -85,6 +87,8 @@ fn main() {
     }
     let ipods: Vec<PathBuf> = after("--ipod", 1).into_iter().map(PathBuf::from).collect();
     let mut settings = Settings::load(&data, &other);
+    #[cfg(not(windows))]
+    let _ = settings.ffmpeg.clone().map(|f| copy::CHOSEN.set(f));
     if let Some(folder) = after("--folder", 1) {
         settings.folders = vec![folder.into()];
     }

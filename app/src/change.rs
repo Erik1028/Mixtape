@@ -539,12 +539,14 @@ mod tests {
         assert_eq!((look().songs.len(), file(1).exists(), file(2).exists(), note.exists()), (4, false, true, false));
         assert!(delete(&songs[..1]).unwrap_err().contains("any more") && look().songs.len() == 4);
 
-        // Something holds a file: it stays for now, and is noted. The next deleting takes it along.
-        let hold = |i: u32| std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::File::options().read(true), 1).open(file(i)).unwrap();
-        let held = hold(2);
+        // Something holds a file (only Windows lets it): it stays for now, and is noted. The next deleting takes it along.
+        #[cfg(windows)]
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::File::options().read(true), 1).open(file(2)).unwrap();
+        let (says, left) = if cfg!(windows) { ("2 songs were deleted from the iPod, but one file is still there. It goes the next time", true) } else { ("2 songs were deleted from the iPod", false) };
         // The first is gone already: that is no reason to keep the others.
-        assert_eq!(delete(&songs[..3]).unwrap(), "2 songs were deleted from the iPod, but one file is still there. It goes the next time");
-        assert_eq!((look().songs.len(), file(2).exists(), file(3).exists(), note.exists()), (2, true, false, true));
+        assert_eq!(delete(&songs[..3]).unwrap(), says);
+        assert_eq!((look().songs.len(), file(2).exists(), file(3).exists(), note.exists()), (2, left, false, left));
+        #[cfg(windows)]
         drop(held);
         assert_eq!(delete(&songs[3..4]).unwrap(), format!("“{}” was deleted from the iPod", songs[3].title));
         assert_eq!((look().songs.len(), file(2).exists(), file(4).exists(), file(5).exists(), note.exists()), (1, false, false, true, false));

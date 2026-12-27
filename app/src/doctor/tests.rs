@@ -4,7 +4,6 @@ use crate::ipod;
 use crate::tidy;
 use mixtape_core::put::{MP3, Song, copies as kept};
 use std::fs::{File, FileTimes};
-use std::os::windows::fs::FileTimesExt;
 
 /// An iPod with these songs, each in a file of so many bytes; and a playlist with all of them, one with the last two.
 pub fn made(name: &str, songs: &[(&str, &str, u32, u32, usize)]) -> PathBuf {
@@ -49,7 +48,10 @@ fn apply(root: &Path, change: Change) -> Result<String, String> {
 /// It was there two hours ago already.
 fn aged(file: &Path) {
     let then = SystemTime::now() - Duration::from_secs(7200);
-    File::options().write(true).open(file).unwrap().set_times(FileTimes::new().set_created(then).set_modified(then)).unwrap();
+    let times = FileTimes::new().set_modified(then);
+    #[cfg(windows)]
+    let times = std::os::windows::fs::FileTimesExt::set_created(times, then);
+    File::options().write(true).open(file).unwrap().set_times(times).unwrap();
 }
 
 /// Go back to the list from before the last change, or before the first.
@@ -128,12 +130,14 @@ fn only_what_is_wished_and_still_so_is_put_right() {
     assert_eq!(all.files(&root), std::slice::from_ref(&bad));
     // One of them is another file now.
     put("a.mp3", "xyz");
-    // Another program has it now.
-    let lock = root.join("iPod_Control/iTunes/iTunesLock");
-    std::fs::write(&lock, "").unwrap();
-    let held = std::os::windows::fs::OpenOptionsExt::share_mode(File::options().read(true), 1).open(&lock).unwrap();
-    assert!(apply(&root, Change::Cure(all.clone())).unwrap_err().contains("Another program") && bad.exists());
-    drop(held);
+    // Another program has it now: iTunes, so this is only for Windows.
+    #[cfg(windows)]
+    {
+        let lock = root.join("iPod_Control/iTunes/iTunesLock");
+        std::fs::write(&lock, "").unwrap();
+        let _held = std::os::windows::fs::OpenOptionsExt::share_mode(File::options().read(true), 1).open(&lock).unwrap();
+        assert!(apply(&root, Change::Cure(all.clone())).unwrap_err().contains("Another program") && bad.exists());
+    }
     assert_eq!(apply(&root, Change::Cure(all.clone())).unwrap(), "Gone from the iPod: 1 song without a file and 1 copy");
     let now = songs();
     assert_eq!((now.songs.len(), now.gone, good.exists(), bad.exists(), stray("a.mp3").exists(), stray("b.mp3").exists(), root.join("unfinished.json").exists()), (5, 0, true, false, true, true, false));

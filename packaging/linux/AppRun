@@ -1,0 +1,8 @@
+#!/bin/sh
+# Starts Mixtape from its AppImage.
+here="$(dirname "$(readlink -f "$0")")"
+# The keyboard's library is on nearly every desktop. Where it isn't, the one that came along is used.
+if ! { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null; } | grep -q 'libxkbcommon-x11\.so\.0'; then
+    export LD_LIBRARY_PATH="$here/usr/lib/spare${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+exec "$here/usr/bin/mixtape" "$@"

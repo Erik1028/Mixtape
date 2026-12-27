@@ -235,15 +235,31 @@ fn work(shared: &Shared, id: &str, covers: bool, pipe: &str, tell: impl Fn(State
 }
 
 /// The pipe to Discord. What goes through it: a number for what it is, how long it is, and JSON.
-#[cfg(windows)]
-struct Line(std::fs::File);
+struct Line(End);
 
 #[cfg(windows)]
+type End = std::fs::File;
+#[cfg(not(windows))]
+type End = std::os::unix::net::UnixStream;
+
+#[cfg(windows)]
+fn end(pipe: &str, i: u32) -> Option<End> {
+    std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\{pipe}-{i}")).ok()
+}
+
+/// It is in a folder of whoever sits here; a Discord that came as a Flatpak or a Snap has it one deeper.
+#[cfg(not(windows))]
+fn end(pipe: &str, i: u32) -> Option<End> {
+    let folder = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    let deeper = ["", "app/com.discordapp.Discord", "app/dev.vencord.Vesktop", "snap.discord"];
+    deeper.iter().find_map(|d| End::connect(folder.join(d).join(format!("{pipe}-{i}"))).ok())
+}
+
 impl Line {
     fn open(pipe: &str, id: &str) -> (Option<Line>, State) {
         let mut state = State::Looking;
         for i in 0..10 {
-            let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\{pipe}-{i}")) else { continue };
+            let Some(file) = end(pipe, i) else { continue };
             let mut line = Line(file);
             let answer = line.write(0, &json!({ "v": 1, "client_id": id })).and_then(|_| line.answer(Duration::from_secs(4)));
             match answer {
@@ -263,6 +279,18 @@ impl Line {
     }
 
     /// How much there is to read. None if nobody is at the other end any more.
+    #[cfg(not(windows))]
+    fn there(&self) -> Option<usize> {
+        let (line, mut n, mut one) = (std::os::fd::AsRawFd::as_raw_fd(&self.0), 0, 0u8);
+        // SAFETY: the line is open; one call writes a number, the other one byte at most, and both outlive the calls.
+        let (counted, came) = unsafe { (libc::ioctl(line, libc::FIONREAD, &mut n), libc::recv(line, (&raw mut one).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT)) };
+        // "Nothing yet" is no end.
+        let waits = came < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock;
+        (counted == 0 && (came > 0 || waits)).then_some(n as usize)
+    }
+
+    /// How much there is to read. None if nobody is at the other end any more.
+    #[cfg(windows)]
     fn there(&self) -> Option<usize> {
         use std::os::windows::io::AsRawHandle;
         let mut n = 0u32;
@@ -304,24 +332,6 @@ impl Line {
             }
         }
         Some(())
-    }
-}
-
-#[cfg(not(windows))]
-struct Line;
-
-#[cfg(not(windows))]
-impl Line {
-    fn open(_: &str, _: &str) -> (Option<Line>, State) {
-        (None, State::Looking)
-    }
-
-    fn write(&mut self, _: u32, _: &Value) -> Option<()> {
-        None
-    }
-
-    fn drain(&mut self) -> Option<()> {
-        None
     }
 }
 

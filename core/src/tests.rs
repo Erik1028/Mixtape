@@ -511,15 +511,18 @@ fn songs_are_deleted_from_an_ipod() {
     fs::write(&list, &bytes).unwrap();
     assert_eq!(open().clean(vec![placed(2), (":iPod_Control:Music:F00:5.mp3".into(), 4), (":IPOD_control:Music:F00:3.mp3".into(), 3)]), []);
     assert_eq!((files(), open().identity()), (vec!["5.mp3".to_string()], "90".to_string()));
-    // One that can't be deleted waits for the next time.
-    fs::write(music.join("F00/1.mp3"), "x").unwrap();
-    let held = std::os::windows::fs::OpenOptionsExt::share_mode(fs::File::options().read(true), 1).open(music.join("F00/1.mp3")).unwrap();
-    let mut writer = open();
-    writer.remove(&of(&[101])).unwrap();
-    assert_eq!(writer.save().unwrap(), Saved { left: 1, ..Saved::default() });
-    assert_eq!(open().clean(vec![placed(1)]), [placed(1)]);
-    drop(held);
-    assert_eq!((open().clean(vec![placed(1)]), files().len()), (vec![], 1));
+    // One that can't be deleted waits for the next time. Only Windows lets a program hold a file like that.
+    #[cfg(windows)]
+    {
+        fs::write(music.join("F00/1.mp3"), "x").unwrap();
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(fs::File::options().read(true), 1).open(music.join("F00/1.mp3")).unwrap();
+        let mut writer = open();
+        writer.remove(&of(&[101])).unwrap();
+        assert_eq!(writer.save().unwrap(), Saved { left: 1, ..Saved::default() });
+        assert_eq!(open().clean(vec![placed(1)]), [placed(1)]);
+        drop(held);
+        assert_eq!((open().clean(vec![placed(1)]), files().len()), (vec![], 1));
+    }
 }
 
 #[test]

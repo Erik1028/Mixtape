@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Mixtape
+GenericName=iPod manager and music player
+GenericName[hu]=iPod-kezelő és zenelejátszó
+Comment=Play your music and look after your iPod, without iTunes
+Comment[hu]=Zenelejátszás és iPod-kezelés iTunes nélkül
+Exec=mixtape
+Icon=Mixtape
+Categories=AudioVideo;Audio;Player;
+Keywords=iPod;music;player;sync;mp3;flac;
+StartupWMClass=mixtape
+Terminal=false

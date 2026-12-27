@@ -105,7 +105,7 @@ impl Ui {
             row(t("Lyrics"), t("For the songs on it that have none. It shows them while a song plays: press its middle button."), (Does::Words, t("Add…")), refuses || broken || !ipod.shows_words),
             row(t("Notes"), t("Short texts that the iPod shows under Extras, Notes."), (Does::Notes, t("Notes…")), false),
             row(t("Its song list"), &kept, (Does::GoBack, t("Go back…")), !facts.writable || facts.kept == [None, None]),
-            row(t("Files"), t("What is on the iPod, in Windows' Explorer."), (Does::Show, t("Show")), false),
+            row(t("Files"), if cfg!(windows) { t("What is on the iPod, in Windows' Explorer.") } else { t("What is on the iPod, in the file manager.") }, (Does::Show, t("Show")), false),
             row(t("Report"), t("A text file that says what this iPod is and why it can be written to or not. It names the serial number."), (Does::Report, t("Save…")), false),
         ]);
         // Not what it could never show.

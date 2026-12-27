@@ -156,7 +156,7 @@ impl Offer {
         let converted = songs.iter().filter(|t| !copy::is_known(&t.path)).count();
         let second = match () {
             () if !self.fits => (say!("There isn't enough room: {} free", bytes(ipod.space.map_or(0, |s| s.0))), true),
-            () if self.cannot > 0 => (say!("{} can't be: ffmpeg.exe is needed to convert them", count(self.cannot, "other")), true),
+            () if self.cannot > 0 => (if cfg!(windows) { say!("{} can't be: ffmpeg.exe is needed to convert them", count(self.cannot, "other")) } else { say!("{} can't be: ffmpeg is needed to convert them", count(self.cannot, "other")) }, true),
             () if converted == 0 => (String::new(), false),
             () if converted == songs.len() => (t("Converted to AAC on the way; your files stay as they are").into(), false),
             () => (say!("{} of them converted to AAC on the way; your files stay as they are", converted), false),

@@ -108,7 +108,7 @@ impl Door {
 
 /// This computer's name.
 pub fn name() -> String {
-    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default()
+    std::env::var("COMPUTERNAME").or_else(|_| std::fs::read_to_string("/proc/sys/kernel/hostname").map(|n| n.trim().into())).unwrap_or_default()
 }
 
 /// Where it is in the home's network: the address of a card that leads out of it. Those of virtual machines don't count.
@@ -170,7 +170,13 @@ pub fn address() -> Option<Ipv4Addr> {
     best.map(|b| b.1)
 }
 
+/// The address with which this computer would go out. Nothing is sent for that.
 #[cfg(not(windows))]
 pub fn address() -> Option<Ipv4Addr> {
-    None
+    let way = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    way.connect("192.0.2.1:9").ok()?;
+    match way.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(at) if !at.is_loopback() && !at.is_unspecified() => Some(at),
+        _ => None,
+    }
 }

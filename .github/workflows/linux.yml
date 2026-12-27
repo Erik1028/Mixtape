@@ -1,0 +1,97 @@
+name: Linux build
+
+# Builds Mixtape's AppImage on GitHub's computers and tries it there. Nothing here changes a release: what this built is
+# downloaded ("Mixtape-linux"), tried, and put to a release by hand.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, "try-*"]
+    paths:
+      - "app/**"
+      - "core/**"
+      - "player/**"
+      - "packaging/linux/**"
+      - "Cargo.*"
+      - ".cargo/**"
+      - ".github/workflows/linux.yml"
+
+permissions:
+  contents: read
+
+env:
+  FONTS: fonts-open-sans fonts-roboto-unhinted fonts-cascadia-code fonts-liberation
+
+jobs:
+  # An old one, so that it runs on others that aren't new either: the Steam Deck, Debian 12, Mint 21.
+  appimage:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust, and what it is built with
+        run: |
+          rustup toolchain install 1.100 --profile minimal
+          rustup default 1.100
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends libasound2-dev pkg-config libxkbcommon-x11-0 $FONTS
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release/deps
+            target/release/build
+            target/release/.fingerprint
+          key: release-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build
+        run: cargo build --release --locked -p mixtape-app
+
+      - name: Pack
+        run: |
+          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -O /tmp/appimagetool
+          chmod +x /tmp/appimagetool
+          APPIMAGETOOL=/tmp/appimagetool packaging/linux/make.sh
+          sha256sum target/Mixtape-x86_64.AppImage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mixtape-linux
+          path: target/Mixtape-x86_64.AppImage
+          if-no-files-found: error
+
+      - name: Try it
+        run: |
+          sudo apt-get install -qy --no-install-recommends xvfb openbox xdotool imagemagick pulseaudio pulseaudio-utils libasound2-plugins playerctl ffmpeg dbus x11-utils libxcursor1 libxi6 libxrandr2 fonts-noto-cjk
+          packaging/linux/try.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tried
+          path: target/tried
+
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust, and what it is built with
+        run: |
+          rustup toolchain install 1.100 --profile minimal
+          rustup default 1.100
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends libasound2-dev pkg-config ffmpeg $FONTS
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target/quick/deps
+            target/quick/build
+            target/quick/.fingerprint
+          key: tests-${{ hashFiles('Cargo.lock') }}
+
+      - name: Tests
+        run: cargo test --profile quick --locked --workspace --no-fail-fast

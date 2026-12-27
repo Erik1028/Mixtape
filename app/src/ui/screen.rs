@@ -136,7 +136,7 @@ impl Ui {
         if matches!(self.screen, Some(Screen { shown: Shown::Broken, .. })) {
             let (font, small) = (self.font(15.0, Weight::Semibold), self.font(13.5, Weight::Regular));
             let line = |y: f32, h: f32| Rect::new(all.x + 20.0 * s, (all.y + all.h / 2.0 + y * s).round(), all.w - 40.0 * s, h * s);
-            c.text(font, t("Windows can't show the picture of this video"), line(-26.0, 24.0), WHITE.alpha(0.9), Align::Centre);
+            c.text(font, if cfg!(windows) { t("Windows can't show the picture of this video") } else { t("The picture of this video can't be shown here") }, line(-26.0, 24.0), WHITE.alpha(0.9), Align::Centre);
             c.text(small, t("It may be heard all the same."), line(2.0, 22.0), WHITE.alpha(0.6), Align::Centre);
         }
         if !self.has_controls() {

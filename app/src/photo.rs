@@ -35,7 +35,7 @@ pub fn read(path: &Path) -> Result<Photo, String> {
     let ours = guarded(|| decoded(path)).flatten();
     let (image, taken) = ours.or_else(|| by_windows(path)).ok_or_else(|| {
         let newer = path.extension().is_some_and(|e| ["heic", "heif", "avif"].iter().any(|k| e.eq_ignore_ascii_case(k)));
-        t(if newer { "Windows can't read this kind of picture yet: its “HEIF Image Extensions” are free in the Store" } else { "it isn't a picture, or it is damaged" })
+        t(if newer && cfg!(not(windows)) { "This kind of picture can't be read here yet" } else if newer { "Windows can't read this kind of picture yet: its “HEIF Image Extensions” are free in the Store" } else { "it isn't a picture, or it is damaged" })
     })?;
     Ok(Photo { image: plain(image), taken: taken.or(ipod::age(path)).unwrap_or(0), bytes })
 }

@@ -1,4 +1,4 @@
-//! WMA: Windows itself decodes it, on a thread of its own; and what such a file says of its song.
+//! WMA: Windows itself decodes it, on a thread of its own, elsewhere ffmpeg; and what such a file says of its song.
 
 use std::fs::File;
 use std::io::Read;
@@ -10,9 +10,8 @@ pub fn is_wma(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wma"))
 }
 
-/// From now on they can be played, if this is Windows.
+/// From now on they can be played.
 pub fn begin() {
-    #[cfg(windows)]
     mixtape_player::decode::others(&ENDINGS, sound::open);
 }
 
@@ -138,6 +137,81 @@ impl Tags {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod sound {
+    use mixtape_player::decode::{Sound, stereo};
+    use std::io::Read;
+    use std::path::Path;
+    use std::process::{Child, ChildStdout, Command, Stdio};
+
+    /// ffmpeg writes a .wav that never ends; it stops by itself while nobody reads.
+    struct Wma {
+        ffmpeg: Child,
+        from: ChildStdout,
+        rate: u32,
+        channels: usize,
+        seconds: Option<f64>,
+    }
+
+    impl Sound for Wma {
+        fn rate(&self) -> u32 {
+            self.rate
+        }
+
+        fn seconds(&self) -> Option<f64> {
+            self.seconds
+        }
+
+        fn read(&mut self, out: &mut Vec<[f32; 2]>) -> Result<bool, String> {
+            let mut bytes = vec![];
+            let most = (self.channels * 4 * 4096) as u64;
+            (&mut self.from).take(most).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            let samples: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+            stereo(&samples, self.channels, out);
+            Ok(bytes.len() as u64 == most)
+        }
+    }
+
+    impl Drop for Wma {
+        fn drop(&mut self) {
+            let _ = self.ffmpeg.kill();
+            let _ = self.ffmpeg.wait();
+        }
+    }
+
+    pub fn open(path: &Path, at: f64) -> Result<Box<dyn Sound>, String> {
+        let program = crate::copy::ffmpeg(crate::copy::CHOSEN.get().map(|c| c.as_path())).ok_or("ffmpeg is needed for it")?;
+        let mut run = Command::new(program);
+        run.args(["-v", "quiet", "-nostdin", "-ss", &format!("{at:.6}"), "-i"]).arg(std::path::absolute(path).map_err(|e| e.to_string())?);
+        run.args(["-map", "0:a:0", "-c:a", "pcm_f32le", "-f", "wav", "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut ffmpeg = run.spawn().map_err(|e| e.to_string())?;
+        let from = ffmpeg.stdout.take().ok_or("it can't be read")?;
+        let mut made = Wma { ffmpeg, from, rate: 0, channels: 0, seconds: super::tags(path).map(|t| t.seconds).filter(|s| *s > 0.0) };
+        (made.rate, made.channels) = form(&mut made.from).filter(|(r, c)| *r > 0 && *c > 0).ok_or("it is damaged, or of a kind that isn't known")?;
+        Ok(Box::new(made))
+    }
+
+    /// How many samples a second, and in how many channels; from then on it is only sound.
+    fn form(from: &mut impl Read) -> Option<(u32, usize)> {
+        let mut twelve = [0; 12];
+        from.read_exact(&mut twelve).ok().filter(|_| twelve.starts_with(b"RIFF"))?;
+        let mut found = None;
+        loop {
+            let mut head = [0; 8];
+            from.read_exact(&mut head).ok()?;
+            if head.starts_with(b"data") {
+                return found;
+            }
+            let long = u32::from_le_bytes(head[4..].try_into().ok()?).next_multiple_of(2);
+            let mut inside = vec![];
+            from.take(long.min(1 << 20) as u64).read_to_end(&mut inside).ok()?;
+            if head.starts_with(b"fmt ") && inside.len() >= 16 {
+                found = Some((u32::from_le_bytes(inside[4..8].try_into().ok()?), u16::from_le_bytes([inside[2], inside[3]]) as usize));
+            }
         }
     }
 }

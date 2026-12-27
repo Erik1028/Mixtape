@@ -1,4 +1,4 @@
-//! Asks a server on the internet something, with what Windows has for that.
+//! Asks a server on the internet something: on Windows with what it has for that.
 #![allow(unsafe_code)]
 
 /// What `https://<host><path>` says: its number (200 is good) and its bytes, which are to be no more than `most`.
@@ -47,6 +47,21 @@ pub fn get(host: &str, path: &str, most: usize) -> Result<(u32, Vec<u8>), String
 }
 
 #[cfg(not(windows))]
-pub fn get(_: &str, _: &str, _: usize) -> Result<(u32, Vec<u8>), String> {
-    Err("not there yet".into())
+pub fn get(host: &str, path: &str, most: usize) -> Result<(u32, Vec<u8>), String> {
+    use std::sync::LazyLock;
+    use std::time::Duration;
+    use ureq::Agent;
+
+    static AGENT: LazyLock<Agent> = LazyLock::new(|| {
+        // It isn't ready for computers of a kind that nobody has yet; what is asked for here are covers and words.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let wait = Some(Duration::from_secs(8));
+        let set = Agent::config_builder().user_agent("MusicPlayer/1.0").https_only(true).http_status_as_error(false);
+        set.timeout_resolve(wait).timeout_connect(wait).timeout_recv_response(wait).timeout_recv_body(Some(Duration::from_secs(30))).build().into()
+    });
+    let mut answer = AGENT.get(format!("https://{host}{path}")).call().map_err(|e| e.to_string())?;
+    let number = answer.status().as_u16() as u32;
+    let all = answer.body_mut().with_config().limit(most as u64).read_to_vec();
+    all.map(|a| (number, a)).map_err(|e| if matches!(e, ureq::Error::BodyExceedsLimit(_)) { "the answer is too long".into() } else { e.to_string() })
 }

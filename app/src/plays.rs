@@ -189,9 +189,18 @@ mod tests {
         plays.heard(Path::new("D:/x.mp3"), 5);
         plays.save();
         let before = std::fs::read(data.join("plays.json")).unwrap();
+        #[cfg(windows)]
         let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::File::options().read(true), 0).open(data.join("plays.json")).unwrap();
+        // There is no holding elsewhere, but one that may not be read is the same.
+        #[cfg(not(windows))]
+        let may = |n: u32| std::fs::set_permissions(data.join("plays.json"), std::os::unix::fs::PermissionsExt::from_mode(n)).unwrap();
+        #[cfg(not(windows))]
+        may(0);
         let mut plays = Plays::load(&data, &other);
+        #[cfg(windows)]
         drop(held);
+        #[cfg(not(windows))]
+        may(0o600);
         assert!(plays.all.is_empty());
         plays.heard(Path::new("D:/y.mp3"), 6);
         plays.save();

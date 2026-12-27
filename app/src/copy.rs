@@ -168,6 +168,10 @@ pub fn size(track: &Track) -> u64 {
     if is_known(&track.path) { track.size() } else { (track.seconds * (KBPS * 1000 / 8) as f64 * 1.03) as u64 + 50_000 }
 }
 
+/// Where it was said to be when the program began, for those that nobody can tell.
+#[cfg(not(windows))]
+pub static CHOSEN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// Where ffmpeg is: where it was said to be, beside this program, on the PATH, or where winget puts it.
 pub fn ffmpeg(chosen: Option<&Path>) -> Option<PathBuf> {
     if let Some(file) = chosen.filter(|f| f.is_file()) {
@@ -176,7 +180,7 @@ pub fn ffmpeg(chosen: Option<&Path>) -> Option<PathBuf> {
     let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf()));
     let path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
     let winget = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Microsoft/WinGet/Links"));
-    beside.into_iter().chain(path).chain(winget).filter(|f| f.is_absolute()).map(|f| f.join("ffmpeg.exe")).find(|f| f.is_file())
+    beside.into_iter().chain(path).chain(winget).filter(|f| f.is_absolute()).map(|f| f.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" })).find(|f| f.is_file())
 }
 
 /// Deleted when it is not needed any more.
@@ -476,6 +480,7 @@ pub mod tests {
 
     /// ffmpeg with a console of its own that isn't seen: if the one of the tests goes away, it goes on.
     pub fn quiet(ffmpeg: &Path) -> Command {
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut command = Command::new(ffmpeg);
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
@@ -611,7 +616,8 @@ pub mod tests {
 
     #[test]
     fn a_real_ipod_is_never_written_by_a_test() {
-        assert!(!ipod::may_write(Path::new("C:\\")) && ipod::may_write(&std::env::temp_dir()));
-        assert!(open(Path::new("C:\\")).is_err_and(|e| e.contains("test")));
+        assert!(ipod::may_write(&std::env::temp_dir()));
+        #[cfg(windows)]
+        assert!(!ipod::may_write(Path::new("C:\\")) && open(Path::new("C:\\")).is_err_and(|e| e.contains("test")));
     }
 }

@@ -92,6 +92,9 @@ enum Msg {
     Report(Option<Result<PathBuf, String>>),
     /// Windows ends.
     Leaving,
+    /// Mixtape was started once more: this one is to be seen.
+    #[cfg(not(windows))]
+    Come,
 }
 
 /// The bars move so often.
@@ -200,7 +203,20 @@ struct App {
 /// `ipods` are folders to take for iPods, besides the drives that are some.
 #[allow(clippy::too_many_arguments)]
 pub fn run(settings: Settings, lists: Lists, smarts: Smarts, plays: Plays, data: PathBuf, kept: Kept, ipods: Vec<PathBuf>, away: bool, media: bool) {
-    let events = EventLoop::<Msg>::with_user_event().build().expect("an event loop");
+    #[cfg(windows)]
+    let events = EventLoop::<Msg>::with_user_event().build();
+    // Wayland lets no window say where it is, or stay above others, and brings no files that are dropped. X11 is there
+    // beside it nearly everywhere.
+    #[cfg(not(windows))]
+    let events = {
+        let mut one = EventLoop::<Msg>::with_user_event();
+        let is_there = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+        if is_there("DISPLAY") && !is_there("MIXTAPE_WAYLAND") {
+            winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut one);
+        }
+        one.build()
+    };
+    let events = events.expect("an event loop");
     let proxy = events.create_proxy();
     let tell = proxy.clone();
     let player = Player::new(Speakers::default(), Some(data.join("levels.txt")), move |e| drop(tell.send_event(Msg::Player(e))));
@@ -210,6 +226,19 @@ pub fn run(settings: Settings, lists: Lists, smarts: Smarts, plays: Plays, data:
     (app.away, app.with_media) = (away, media);
     app.let_phones_in();
     app.let_remote_in();
+    #[cfg(not(windows))]
+    {
+        let (ask, proxy, called) = (app.ask.clone(), app.proxy.clone(), app.proxy.clone());
+        ipod::listen(Box::new(move |sign| match sign {
+            Sign::Plugged => drop(ask.send(Ask::Look)),
+            Sign::Leaving => drop(proxy.send_event(Msg::Leaving)),
+        }));
+        once::when_called(move || drop(called.send_event(Msg::Come)));
+        if media {
+            let proxy = app.proxy.clone();
+            app.media = Media::new(move |w| drop(proxy.send_event(Msg::Wish(w))));
+        }
+    }
     let _ = events.run_app(&mut app);
 }
 
@@ -1017,7 +1046,7 @@ impl App {
         let photos = kind == Kind::Photos;
         let (title, name, endings) = if photos { (t("Photos for the iPod"), t("Pictures"), &photo::ENDINGS[..]) } else { (t("Videos for the iPod"), t("Videos"), &films::ENDINGS[..]) };
         let mut dialog = rfd::FileDialog::new().set_title(title).set_parent(&**window);
-        if let Some(place) = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(if photos { "Pictures" } else { "Videos" })).filter(|p| p.is_dir() && !self.has_chosen) {
+        if let Some(place) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|h| PathBuf::from(h).join(if photos { "Pictures" } else { "Videos" })).filter(|p| p.is_dir() && !self.has_chosen) {
             dialog = dialog.set_directory(place);
         }
         self.has_chosen = true;
@@ -1377,7 +1406,7 @@ impl App {
             }
             Act::Explore(root) => {
                 if !self.away && let Err(e) = std::process::Command::new(explorer()).arg(&root).spawn() {
-                    self.ui.say(say!("The Explorer doesn't start: {}", e));
+                    self.ui.say(if cfg!(windows) { say!("The Explorer doesn't start: {}", e) } else { say!("The file manager doesn't start: {}", e) });
                 }
             }
             Act::Report(root) => self.save_report(root),
@@ -1438,7 +1467,10 @@ impl App {
     fn choose_converter(&mut self) {
         let Some((window, _)) = self.window.as_ref().filter(|_| !self.choosing && !self.away) else { return };
         self.choosing = true;
-        let mut dialog = rfd::FileDialog::new().set_title(t("Where is ffmpeg.exe?")).add_filter("ffmpeg", &["exe"]).set_parent(&**window);
+        let mut dialog = rfd::FileDialog::new().set_title(if cfg!(windows) { t("Where is ffmpeg.exe?") } else { t("Where is ffmpeg?") }).set_parent(&**window);
+        if cfg!(windows) {
+            dialog = dialog.add_filter("ffmpeg", &["exe"]);
+        }
         if let Some(folder) = self.ui.converter.as_deref().and_then(Path::parent) {
             dialog = dialog.set_directory(folder);
         }
@@ -1524,6 +1556,10 @@ impl App {
             use winit::platform::windows::WindowAttributesExtWindows;
             look = look.with_class_name(once::CLASS).with_undecorated_shadow(true).with_corner_preference(self.corners()).with_skip_taskbar(self.away);
         }
+        #[cfg(not(windows))]
+        {
+            look = winit::platform::x11::WindowAttributesExtX11::with_name(look, "Mixtape", "mixtape");
+        }
         let window = Rc::new(events.create_window(look).ok()?);
         let context = softbuffer::Context::new(window.clone()).ok()?;
         let surface = softbuffer::Surface::new(&context, window.clone()).ok()?;
@@ -1574,6 +1610,10 @@ impl App {
         {
             use winit::platform::windows::WindowAttributesExtWindows;
             look = look.with_class_name(once::CLASS).with_undecorated_shadow(true).with_corner_preference(self.corners()).with_skip_taskbar(self.away);
+        }
+        #[cfg(not(windows))]
+        {
+            look = winit::platform::x11::WindowAttributesExtX11::with_name(look, "Mixtape", "mixtape");
         }
         if let Some((x, y, w, h)) = self.settings.window.filter(|(x, y, w, _)| is_seen(events, *x, *y, *w)) {
             look = look.with_position(PhysicalPosition::new(x, y)).with_inner_size(LogicalSize::new(w, h));
@@ -1880,7 +1920,19 @@ impl ApplicationHandler<Msg> for App {
                     self.dirty = Dirty::All;
                 }
             }
-            Msg::Leaving => self.save(),
+            Msg::Leaving => {
+                self.save();
+                // Windows ends the program itself.
+                #[cfg(not(windows))]
+                events.exit();
+            }
+            #[cfg(not(windows))]
+            Msg::Come => {
+                if let Some((window, _)) = self.mini.as_ref().or(self.window.as_ref()) {
+                    window.set_minimized(false);
+                    window.focus_window();
+                }
+            }
             Msg::Words(which, answer) => {
                 // Those of the song before may come late.
                 if which == self.words.load(Relaxed) {
@@ -2200,8 +2252,11 @@ impl ApplicationHandler<Msg> for App {
     }
 }
 
-/// The file in its folder, in Windows' own window for that.
+/// What shows a folder.
 fn explorer() -> PathBuf {
+    if cfg!(not(windows)) {
+        return "xdg-open".into(); // whatever the desktop opens a folder with
+    }
     std::env::var_os("SystemRoot").map_or("explorer.exe".into(), |r| Path::new(&r).join("explorer.exe"))
 }
 
@@ -2211,11 +2266,30 @@ fn reveal(path: &Path) {
         use std::os::windows::process::CommandExt;
         let _ = std::process::Command::new(explorer()).raw_arg(selecting(path)).spawn();
     }
+    // The desktop's own window for files; if it doesn't know how to show one, the folder.
     #[cfg(not(windows))]
-    let _ = selecting(path);
+    {
+        let path = path.to_path_buf();
+        std::thread::spawn(move || {
+            let mut ask = std::process::Command::new("dbus-send");
+            ask.args(["--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"]);
+            ask.arg(format!("array:string:{}", address(&path))).arg("string:");
+            if !ask.output().is_ok_and(|o| o.status.success()) && let Some(folder) = path.parent() {
+                let _ = std::process::Command::new("xdg-open").arg(folder).status();
+            }
+        });
+    }
+}
+
+/// A file's name as the desktop wants it: all but plain letters by their numbers.
+#[cfg(not(windows))]
+fn address(path: &Path) -> String {
+    let plain = |b: &u8| if b.is_ascii_alphanumeric() || b"/-_.~".contains(b) { (*b as char).to_string() } else { format!("%{b:02X}") };
+    "file://".to_string() + &std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).iter().map(plain).collect::<String>()
 }
 
 /// Explorer reads its line in its own way: the comma belongs to the word, the quotes only to the path.
+#[cfg(windows)]
 fn selecting(path: &Path) -> String {
     format!("/select,\"{}\"", path.display().to_string().replace('/', "\\"))
 }
@@ -2584,8 +2658,15 @@ mod tests {
         assert_eq!((part(1).as_str(), part(2).as_str()), ("Stopped. 1 song was copied to “X”. The playlist “Haza” isn't finished", "Stopped. 1 song was copied to “X”. 2 playlists aren't finished"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn what_explorer_is_told() {
         assert_eq!(selecting(Path::new("G:/Zene/Árvíz, tűr/01 a & b.flac")), "/select,\"G:\\Zene\\Árvíz, tűr\\01 a & b.flac\"");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn what_the_desktop_is_told() {
+        assert_eq!(address(Path::new("/home/a/Ősz, tél/01 a & b%.flac")), "file:///home/a/%C5%90sz%2C%20t%C3%A9l/01%20a%20%26%20b%25.flac");
     }
 }
