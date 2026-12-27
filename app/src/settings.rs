@@ -47,6 +47,8 @@ pub struct Settings {
     /// Covers that are missing may be, too. None until it is taken over from the other Mixtape.
     pub covers: Option<bool>,
     pub discord: Option<OnDiscord>,
+    /// Which drawn picture a playlist has, by [`crate::ui::picture_key`].
+    pub pictures: Option<BTreeMap<String, u32>>,
     /// None until it is taken over from the other Mixtape.
     pub phone: Option<OnPhone>,
     /// "hu" or "en"; as Windows if nobody chose one.
@@ -104,11 +106,14 @@ impl Default for Sound {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None, sound: None, side: false, compact: None, cards: true, flow: 1, left: false, ffmpeg: None, sharp: None, words: None, mini: None, online: None, covers: None, discord: None, phone: None, language: None, look: None, coarse: true, background: None, accent: None, shifts: BTreeMap::new() }
+        Settings { folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None, sound: None, side: false, compact: None, cards: true, flow: 1, left: false, ffmpeg: None, sharp: None, words: None, mini: None, online: None, covers: None, discord: None, phone: None, pictures: None, language: None, look: None, coarse: true, background: None, accent: None, shifts: BTreeMap::new() }
     }
 }
 
 /// The few things that are taken from the other Mixtape.
+/// A playlist of this computer that is known by its name for now.
+pub const BY_NAME: &str = "here:=";
+
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 struct Other {
@@ -139,11 +144,27 @@ struct Other {
     phone_code: String,
     classic_skin: bool,
     cyber_skin: bool,
+    covers: BTreeMap<String, i64>,
+    local_playlists: Vec<OtherList>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+struct OtherList {
+    id: Option<String>,
+    name: String,
 }
 
 impl Other {
     fn load(file: &Path) -> Other {
         std::fs::read(file).ok().and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok()).unwrap_or_default()
+    }
+
+    /// Those of this computer's lists by their names: what numbers they have here isn't known yet.
+    fn pictures(&self) -> BTreeMap<String, u32> {
+        let named = |id: &str| self.local_playlists.iter().find(|l| l.id.as_deref() == Some(id)).map(|l| format!("{BY_NAME}{}", l.name.trim()));
+        let key = |k: &str| if k.starts_with("pl:") { Some(k.into()) } else { named(k.strip_prefix("lpl:")?) };
+        self.covers.iter().filter_map(|(k, id)| Some((key(k)?, u32::try_from(*id).ok()?))).collect()
     }
 
     /// Without another Mixtape there is a blue one, as this one was at first.
@@ -222,12 +243,15 @@ impl Settings {
             if settings.phone.is_none() {
                 settings.phone = Some(Other::load(other).phone());
             }
+            if settings.pictures.is_none() {
+                settings.pictures = Some(Other::load(other).pictures());
+            }
             return settings;
         }
         let mut other = Other::load(other);
         let (sound, covers, discord) = (Some(other.sound()), Some(other.online_covers.unwrap_or(true)), Some(other.discord()));
         let ([background, accent], language, look) = (other.colors(), other.language(), other.look());
-        Settings { phone: Some(other.phone()), sound, language, look, covers, discord, background, accent, sharp: other.sharp(), words: Some(other.lyrics_to_ipod.unwrap_or(true)), compact: Some(other.compact), ffmpeg: other.ffmpeg_path.filter(|f| f.is_file()), online: Some(other.online_lyrics.unwrap_or(true)), shifts: other.lyric_sync, folders: other.local_music_folders, volume: other.volume.unwrap_or(0.5).clamp(0.0, 1.0), shuffle: other.shuffle, ..Settings::default() }
+        Settings { phone: Some(other.phone()), pictures: Some(other.pictures()), sound, language, look, covers, discord, background, accent, sharp: other.sharp(), words: Some(other.lyrics_to_ipod.unwrap_or(true)), compact: Some(other.compact), ffmpeg: other.ffmpeg_path.filter(|f| f.is_file()), online: Some(other.online_lyrics.unwrap_or(true)), shifts: other.lyric_sync, folders: other.local_music_folders, volume: other.volume.unwrap_or(0.5).clamp(0.0, 1.0), shuffle: other.shuffle, ..Settings::default() }
     }
 
     pub fn save(&self, folder: &Path) {
@@ -265,9 +289,9 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("mixtape-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let other = folder.join("other.json");
-        let fresh = Settings { phone: Some(OnPhone::default()), look: Some("modern".into()), covers: Some(true), discord: Some(OnDiscord::default()), sound: Some(Sound::default()), online: Some(true), compact: Some(false), sharp: Some(false), words: Some(true), background: Some("Midnight".into()), accent: Some("Blue".into()), ..Settings::default() };
+        let fresh = Settings { phone: Some(OnPhone::default()), pictures: Some(BTreeMap::new()), look: Some("modern".into()), covers: Some(true), discord: Some(OnDiscord::default()), sound: Some(Sound::default()), online: Some(true), compact: Some(false), sharp: Some(false), words: Some(true), background: Some("Midnight".into()), accent: Some("Blue".into()), ..Settings::default() };
         assert_eq!(Settings::load(&folder, &other), fresh);
-        write(&other, br##"{"LocalMusicFolders":["E:\\Music"],"Volume":0.31,"Language":"hu","CyberSkin":true,"Shuffle":true,"PhoneAccess":true,"PhoneKey":"x","PhoneCode":"012345","EqEnabled":true,"EqGains":[6,5.5,-40],"CrossfadeEnabled":true,"CrossfadeSeconds":4,"NormalizeVolume":true,"MonoOutput":true,"Compact":true,"FfmpegPath":"","VideoQuality":"High","OnlineLyrics":false,"OnlineCovers":false,"DiscordRichPresence":true,"DiscordAppId":" 123 ","DiscordCoverArt":true,"ThemeVariant":"Mocha","Accent":"#FF8000","LyricSync":{"ab12":-400},"Sort":{"a":[1]}}"##);
+        write(&other, br##"{"LocalMusicFolders":["E:\\Music"],"Volume":0.31,"Language":"hu","CyberSkin":true,"Shuffle":true,"PhoneAccess":true,"PhoneKey":"x","PhoneCode":"012345","EqEnabled":true,"EqGains":[6,5.5,-40],"CrossfadeEnabled":true,"CrossfadeSeconds":4,"NormalizeVolume":true,"MonoOutput":true,"Compact":true,"FfmpegPath":"","VideoQuality":"High","OnlineLyrics":false,"OnlineCovers":false,"DiscordRichPresence":true,"DiscordAppId":" 123 ","DiscordCoverArt":true,"ThemeVariant":"Mocha","Accent":"#FF8000","LyricSync":{"ab12":-400},"Covers":{"pl:AB01":3,"pl:2":-1,"lib:F0":4,"lpl:77":100},"LocalPlaylists":[{"Id":"77","Name":"Mix "}],"Sort":{"a":[1]}}"##);
         let mut s = Settings::load(&folder, &other);
         assert_eq!((s.folders.len(), s.volume, s.shuffle, s.repeat), (1, 0.31, true, 0));
         let sound = Sound { eq: true, bands: [6.0, 5.5, -12.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], fade: true, fade_seconds: 4.0, even: true, mono: true };
@@ -278,13 +302,14 @@ mod tests {
         let discord = OnDiscord { on: true, id: "123".into(), cover: true };
         assert_eq!((s.covers, &s.discord, s.language.as_deref(), s.look.as_deref()), (Some(false), &Some(discord.clone()), Some("hu"), Some("cyber")));
         assert_eq!(s.phone, Some(OnPhone { on: true, link: Link { key: "x".into(), code: "012345".into() } }));
+        assert_eq!(s.pictures, Some([("pl:AB01".to_string(), 3), (format!("{BY_NAME}Mix"), 100)].into()));
         s.last = Some(("a.flac".into(), 12.5));
         s.volume = 0.7;
         s.save(&folder);
         assert_eq!(Settings::load(&folder, &other), s);
         // One from the first version: the sound is taken over now, all else stays.
         std::fs::write(folder.join("settings.json"), r#"{"volume":0.2}"#).unwrap();
-        assert_eq!(Settings::load(&folder, &other), Settings { volume: 0.2, phone: s.phone.clone(), language: Some("hu".into()), look: Some("cyber".into()), covers: Some(false), discord: Some(discord), sound: Some(sound), online: Some(false), compact: Some(true), sharp: Some(true), words: Some(true), background: Some("Mocha".into()), accent: Some("#FF8000".into()), shifts, ..Settings::default() });
+        assert_eq!(Settings::load(&folder, &other), Settings { volume: 0.2, phone: s.phone.clone(), pictures: s.pictures.clone(), language: Some("hu".into()), look: Some("cyber".into()), covers: Some(false), discord: Some(discord), sound: Some(sound), online: Some(false), compact: Some(true), sharp: Some(true), words: Some(true), background: Some("Mocha".into()), accent: Some("#FF8000".into()), shifts, ..Settings::default() });
         std::fs::remove_file(&other).unwrap();
         std::fs::write(folder.join("settings.json"), "{ damaged").unwrap();
         assert_eq!(Settings::load(&folder, &other), fresh);

@@ -151,8 +151,13 @@ struct Inner {
     strikes: Mutex<HashMap<IpAddr, (Instant, u32)>>,
     shelf: Shelf,
     covers: Covers,
+    /// It will soon look which covers there are.
+    looks: AtomicBool,
     tell: Box<Tell>,
 }
+
+/// The answer with all songs is waited for so long, then the phone is told that it takes longer.
+const READY: Duration = Duration::from_secs(5);
 
 /// Answers until it is dropped.
 pub struct Server(Arc<Inner>);
@@ -160,7 +165,7 @@ pub struct Server(Arc<Inner>);
 impl Server {
     /// `kept`: a file for what the songs' tags say besides what the library knows.
     pub fn new(at: SocketAddr, link: Link, door: Arc<Door>, kept: PathBuf, tell: impl Fn(Told) + Send + Sync + 'static) -> Server {
-        let inner = Arc::new(Inner { at, bound: Mutex::default(), ends: AtomicBool::new(false), bell: Default::default(), link: Mutex::new(link), guesses: Mutex::new(0), door, open: Mutex::default(), strikes: Mutex::default(), shelf: Shelf::new(kept), covers: Covers::default(), tell: Box::new(tell) });
+        let inner = Arc::new(Inner { at, bound: Mutex::default(), ends: AtomicBool::new(false), bell: Default::default(), link: Mutex::new(link), guesses: Mutex::new(0), door, open: Mutex::default(), strikes: Mutex::default(), shelf: Shelf::new(kept), covers: Covers::default(), looks: AtomicBool::new(false), tell: Box::new(tell) });
         let mine = inner.clone();
         std::thread::spawn(move || mine.listen());
         Server(inner)
@@ -181,12 +186,30 @@ impl Server {
     /// The songs and playlists of this computer, or why there are none.
     pub fn set_songs(&self, songs: Result<(Vec<Arc<Track>>, Vec<List>), &'static str>) {
         self.0.shelf.set(songs);
-        // So that it is ready when the phone asks.
+        self.make_ready(Duration::from_millis(300), |_| {});
+    }
+
+    /// There may be other covers from the internet now. Many can come one after the other.
+    pub fn look_for_covers(&self) {
+        if !self.0.looks.swap(true, Relaxed) {
+            self.make_ready(Duration::from_secs(2), |inner| {
+                inner.looks.store(false, Relaxed);
+                inner.shelf.again();
+            });
+        }
+    }
+
+    /// The answer is made before the phone asks for it.
+    fn make_ready(&self, after: Duration, first: impl FnOnce(&Inner) + Send + 'static) {
         let inner = self.0.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            if !inner.ends.load(Relaxed) && let Ok(books) = inner.shelf.now() {
-                books.reply(&inner.shelf);
+            std::thread::sleep(after);
+            if inner.ends() {
+                return;
+            }
+            first(&inner);
+            if let Ok(books) = inner.shelf.now() {
+                books.make_reply(&inner.shelf);
             }
         });
     }
@@ -414,10 +437,10 @@ impl Inner {
                     Answer::no(401, "key").with("WWW-Authenticate", "Bearer")
                 }
             },
-            _ => match (self.shelf.now(), song) {
+            _ => match (if r.path == "/api/library" { self.shelf.ready(READY) } else { self.shelf.now() }, song) {
                 (Err(why), _) => Answer::no(503, why).with("Retry-After", "2"),
                 (Ok(books), None) if r.path == "/api/library" => {
-                    let reply = books.reply(&self.shelf);
+                    let Some(reply) = books.reply() else { return Ok(false) };
                     let tag = format!("\"{}\"", reply.sig);
                     if r.of("if-none-match").is_some_and(|known| known.split(',').any(|k| ["*", &tag, tag.trim_matches('"')].contains(&k.trim().trim_start_matches("W/")))) {
                         let all = format!("HTTP/1.1 304 Not Modified\r\nServer: Mixtape\r\nETag: {tag}\r\nConnection: {}\r\n\r\n", if keep { "keep-alive" } else { "close" });

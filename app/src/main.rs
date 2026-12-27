@@ -13,6 +13,7 @@ mod days;
 mod discord;
 mod doctor;
 mod draw;
+mod drawn;
 mod fetch;
 mod films;
 mod ipod;

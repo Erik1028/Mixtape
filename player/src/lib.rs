@@ -56,6 +56,8 @@ struct Now {
     seconds: Option<f64>,
     /// Samples played, at which of them the song began, the second that was, samples in a second.
     clock: Option<(Arc<AtomicU64>, u64, f64, u32)>,
+    /// So many times it was told to go elsewhere and isn't there yet: until then the clock shows where that is.
+    seeks: u32,
 }
 
 /// Where the player is.
@@ -130,6 +132,11 @@ impl Player {
     }
 
     pub fn seek(&self, seconds: f64) {
+        {
+            let mut now = self.now.lock().unwrap_or_else(|e| e.into_inner());
+            now.clock = Some((Arc::default(), 0, seconds.max(0.0), 1));
+            now.seeks += 1;
+        }
         self.send(Command::Seek(seconds));
     }
 

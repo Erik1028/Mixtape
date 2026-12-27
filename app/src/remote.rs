@@ -25,7 +25,7 @@ const WAITS: Duration = Duration::from_secs(2);
 /// A longer line is nonsense. One that plays a whole library is about 250 KB.
 const LINE: u64 = 8 << 20;
 /// So many of the songs that wait are named.
-const QUEUE: usize = 100;
+pub const QUEUE: usize = 100;
 const BUSY: &str = "Mixtape is busy - try again in a moment";
 
 /// What the window is asked.
@@ -286,6 +286,9 @@ impl Server {
             self.versions[0] += (small || changed.contains(&true)) as u64;
             self.versions[1..].iter_mut().zip(changed).for_each(|(v, c)| *v += c as u64);
             self.all &= !changed[1];
+            if changed[1] {
+                self.covers.clear(); // they may be gone with their songs
+            }
         }
         self.seen = Some(now);
     }
@@ -310,9 +313,7 @@ impl Server {
             self.versions[0] += 1;
             self.versions[2] += 1;
         }
-        if self.covers.len() > 100_000 {
-            self.covers.clear();
-        }
+        self.covers.clear();
         songs.songs.iter().for_each(|t| drop(self.cover_of(t)));
         self.all = true;
         Ok(songs)

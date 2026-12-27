@@ -220,8 +220,12 @@ fn a_jump_lands_on_the_sample_and_does_not_click() {
     let (one, two) = (b.song(1, 44100, 0.0, 10.0), b.song(2, 44100, 10.0, 12.0));
     b.play(&one, 0.0, Some(&two));
     b.listen(0.5);
+    b.player.seek(3.0);
     b.player.seek(8.5);
+    // It says so at once, before it is there.
+    assert!((8.5..8.7).contains(&b.player.position().at));
     b.settle();
+    assert!((8.5..8.7).contains(&b.player.position().at));
     let from = b.heard.len() as f64 / 48000.0;
     b.listen(2.5);
     // 5 ms of the old place fade out first.

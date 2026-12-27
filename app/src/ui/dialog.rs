@@ -5,6 +5,7 @@ use super::stage;
 use super::choices::{ChoiceSpots, Choices};
 use super::field::{Field, Go};
 use super::pad::{self, Pad};
+use super::pictures;
 use super::rules::{RuleSpots, Rules};
 use super::*;
 use crate::doctor::Found;
@@ -30,6 +31,8 @@ pub(super) enum What {
     Discord,
     /// Another key for phones.
     NewLink,
+    /// The picture of a playlist: which list, and which one is chosen.
+    Picture(ListName, Option<u32>),
     /// A new one or one that is known: `rules` says which.
     Smart,
     /// Something of [`crate::care`] goes on since then; and what comes back if it fails.
@@ -157,7 +160,7 @@ impl Dialog {
     fn is_ready(&self) -> bool {
         match &self.what {
             What::NewList(_) | What::Rename(_) => !self.lines[0].field.text().trim().is_empty(),
-            What::Delete(_) | What::DeleteSongs(_) | What::DeletePhotos(_) | What::AddMore(..) | What::AddFolders(_) | What::Renew(_) | What::NewLink | What::Notes(_) | What::NoteOut(..) => true,
+            What::Delete(_) | What::DeleteSongs(_) | What::DeletePhotos(_) | What::AddMore(..) | What::AddFolders(_) | What::Renew(_) | What::NewLink | What::Picture(..) | What::Notes(_) | What::NoteOut(..) => true,
             // Its address has it in it, too; and it can be taken out.
             What::Discord => Some(self.lines[0].field.text().trim()).is_some_and(|t| t.is_empty() || t.contains(|c: char| c.is_ascii_digit())),
             What::Looking(..) => false,
@@ -181,7 +184,7 @@ impl Dialog {
             What::Delete(which) => Some(Change::Delete(which)),
             What::DeleteSongs(songs) => Some(Change::DeleteSongs(songs)),
             What::DeletePhotos(photos) => Some(Change::DeletePhotos(photos)),
-            What::AddMore(..) | What::AddFolders(_) | What::Renew(_) | What::Discord | What::NewLink | What::Looking(..) | What::Cure(_) | What::Tidy(..) | What::Back(_) | What::Notes(_) | What::Note(..) | What::NoteOut(..) => None,
+            What::AddMore(..) | What::AddFolders(_) | What::Renew(_) | What::Discord | What::NewLink | What::Picture(..) | What::Looking(..) | What::Cure(_) | What::Tidy(..) | What::Back(_) | What::Notes(_) | What::Note(..) | What::NoteOut(..) => None,
             What::Smart => self.rules.and_then(|r| r.change(&self.lines)),
             What::Edit(songs) => {
                 let of = |name: &str| self.lines.iter().find(|l| l.name == name).and_then(Line::changed);
@@ -395,6 +398,9 @@ impl Ui {
         if let Some(choices) = &d.choices {
             return self.choice_spots(d, choices);
         }
+        if let What::Picture(..) = d.what {
+            return self.picture_spots();
+        }
         let s = |v: f32| (v * self.scale).round();
         let songs = matches!(d.what, What::Edit(_));
         let (side, high, beside) = (s(20.0), s(30.0), if songs { s(100.0) } else if d.pad.is_some() { s(56.0) } else { 0.0 });
@@ -450,6 +456,7 @@ impl Ui {
             () if at.cancel.has(p) || d.buttons().0.is_some() && self.close_box(at.all).has(p) => Hit::Cancel,
             () if at.go.has(p) => Hit::Go,
             () if at.other.is_some_and(|r| r.has(p)) => Hit::Other,
+            () if let What::Picture(..) = d.what => self.picture_hit(at.all, p).unwrap_or(Hit::Question),
             () => field.or(star).or_else(|| self.rule_hit(at.rules.as_ref()?, p)).or_else(|| self.choice_hit(d.choices.as_ref()?, at.choices.as_ref()?, p)).unwrap_or(Hit::Question),
         })
     }
@@ -502,6 +509,14 @@ impl Ui {
             }
             Hit::AllOrAny | Hit::RuleSort | Hit::RuleAdd | Hit::RuleField(_) | Hit::RuleIs(_) | Hit::RuleOut(_) => self.click_rules(hit),
             Hit::Choice(_) | Hit::ChoiceMore(_) | Hit::ChoiceOut(_) => self.click_choice(hit),
+            Hit::Picture(i) => {
+                if let What::Picture(_, which) = &mut d.what {
+                    *which = pictures::number(i as usize);
+                }
+                if double {
+                    self.finish(acts);
+                }
+            }
             // Beside it: nothing that was written is lost that way, or what took long to find.
             Hit::None if d.lines.is_empty() && !matches!(d.what, What::Cure(_) | What::Tidy(..) | What::Looking(Care::Note(..), ..)) => self.leave_dialog(),
             _ => {}
@@ -562,7 +577,7 @@ impl Ui {
 
     fn key_of_dialog(&mut self, key: Key, acts: &mut Vec<Act>) {
         let (shift, control) = (self.shift, self.control);
-        if self.choice_key(key) {
+        if self.choice_key(key) || self.picture_key_down(key) {
             return;
         }
         let Some(d) = &mut self.dialog else { return };
@@ -640,6 +655,8 @@ impl Ui {
         match d.what {
             What::Notes(_) => return,
             What::Note(..) | What::NoteOut(..) => return self.finish_note(d, acts),
+            // It is kept here, whatever goes on with the iPod.
+            What::Picture(list, which) => return self.set_picture(&d.place, list.0, which, acts),
             _ => {}
         }
         // Going back to another list is for one that is damaged, too.
@@ -728,6 +745,9 @@ impl Ui {
         }
         let ready = d.is_ready();
         self.paint_rules(c, d, at);
+        if let What::Picture(list, which) = &d.what {
+            self.paint_pictures(c, at.all, &list.1, *which);
+        }
         if let (Some(all), Some(at)) = (&d.choices, &at.choices) {
             self.paint_choices(c, all, at);
         }

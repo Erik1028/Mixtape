@@ -149,6 +149,8 @@ impl Engine {
                 if let Some((song, _, _)) = self.heard() {
                     self.start_again(song, at);
                 }
+                let mut now = self.now.lock().unwrap();
+                now.seeks = now.seeks.saturating_sub(1);
             }
             Command::Playing(playing) => {
                 // At the end of the last song, play means once more.
@@ -341,7 +343,9 @@ impl Engine {
         if let Some(part) = line.parts.iter().rev().find(|p| p.shown <= played) {
             let mut now = self.now.lock().unwrap();
             (now.id, now.seconds) = (Some(part.song.id), part.seconds);
-            now.clock = Some((line.played.clone(), part.start, part.at, line.rate));
+            if now.seeks == 0 {
+                now.clock = Some((line.played.clone(), part.start, part.at, line.rate));
+            }
         }
     }
 

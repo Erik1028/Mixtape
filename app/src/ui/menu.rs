@@ -36,6 +36,7 @@ pub(super) enum Pick {
     /// Out of the playlist.
     Remove,
     Rename,
+    Picture,
     Delete,
     Edit,
     /// Off the iPod.
@@ -340,6 +341,7 @@ impl Ui {
                     m.add(Pick::Refresh, t("Refresh now"), true);
                 }
                 m.add(Pick::Rename, t("Rename…"), true);
+                m.add(Pick::Picture, t("Choose cover…"), true);
                 m.add(Pick::Delete, t("Delete…"), true);
             }
         });
@@ -714,6 +716,7 @@ impl Ui {
                 }
             }
             (Pick::Rename, About::Group(key)) if let Some(list) = self.list_name(&key) => self.ask_name(self.place(), list),
+            (Pick::Picture, About::Group(key)) if let Some(list) = self.list_name(&key) => self.ask_picture(self.place(), list),
             (Pick::Delete, About::Group(key)) if let Some(list) = self.list_name(&key) => self.ask_delete(self.place(), list),
             // Those without a file as well.
             (Pick::Edit, About::Group(key)) => self.ask_info(self.songs_in(&self.inside(&key))),
@@ -766,7 +769,7 @@ impl Ui {
             (Pick::DeleteSongs, About::Group(key)) => self.ask_delete_songs(self.songs_in(&self.inside(&key))),
             (Pick::DeleteSongs, _) => self.ask_delete_songs(songs),
             (Pick::Reveal, _) => acts.push(Act::Reveal(songs[0].path.clone())),
-            (Pick::Open | Pick::Eject | Pick::Rename | Pick::Delete | Pick::AddTo | Pick::ToList(_) | Pick::Rules | Pick::Refresh, _) => {}
+            (Pick::Open | Pick::Eject | Pick::Rename | Pick::Picture | Pick::Delete | Pick::AddTo | Pick::ToList(_) | Pick::Rules | Pick::Refresh, _) => {}
         }
     }
 

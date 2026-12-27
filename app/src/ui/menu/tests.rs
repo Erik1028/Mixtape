@@ -318,7 +318,7 @@ fn with_an_ipod() {
     ui.mouse_right(row(&ui, 0));
     assert!(matches!(&choose(&mut ui, "Play")[..], [Act::Play(songs, 0)] if songs.iter().map(|t| t.title.as_str()).eq(["p3", "p0", "p3"])));
     ui.mouse_right(row(&ui, 1));
-    assert_eq!(texts(&ui)[1..], ["-Play", "-Shuffle", "-Play next", "-Add to queue", "-Add to playlist", "Rename…", "Delete…"], "an empty one");
+    assert_eq!(texts(&ui)[1..], ["-Play", "-Shuffle", "-Play next", "-Add to queue", "-Add to playlist", "Rename…", "Choose cover…", "Delete…"], "an empty one");
     ui.close_menu();
     ui.mouse_right({ let r = ui.places().ipods[0]; (r.x + 30.0, r.y + 9.0) });
     assert!(matches!(&choose(&mut ui, "Eject")[..], [Act::Eject(root)] if root == Path::new("X:/")));

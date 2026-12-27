@@ -45,6 +45,9 @@ pub fn made(wish: &Wish) -> Option<Pixmap> {
 }
 
 fn own(song: &Track) -> Option<RgbaImage> {
+    if let Some(drawn) = crate::drawn::of(song) {
+        return Some(drawn);
+    }
     let good = |find: &dyn Fn() -> Option<RgbaImage>| guarded(find).flatten();
     good(&|| inside(&song.path)).or_else(|| good(&|| on_ipod(song))).or_else(|| good(&|| beside(&song.path)))
 }

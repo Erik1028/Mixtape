@@ -9,12 +9,12 @@ use lofty::file::TaggedFileExt;
 use lofty::tag::{Accessor, ItemKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// A cover is made in one of these sizes.
 const SIZES: [u32; 4] = [128, 300, 600, 1200];
@@ -22,6 +22,8 @@ const SIZES: [u32; 4] = [128, 300, 600, 1200];
 const COVERS: usize = 64;
 const COVER_BYTES: usize = 24 << 20;
 const HANDS: usize = 2;
+/// What the songs say is kept each time that so many were read.
+const KEEP: usize = 500;
 
 /// What a song's file says that the library doesn't keep.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -38,10 +40,15 @@ struct Tags {
 }
 
 impl Tags {
-    fn read(song: &Track) -> Tags {
+    /// None if the file can't be opened now: then it is tried again another time.
+    fn read(song: &Track) -> Option<Tags> {
         let mut all = Tags { stamp: song.stamp(), ..Tags::default() };
         if wma::is_wma(&song.path) {
-            if let Some(w) = wma::tags(&song.path) {
+            let known = wma::tags(&song.path);
+            if known.is_none() {
+                std::fs::File::open(&song.path).ok()?;
+            }
+            if let Some(w) = known {
                 (all.genre, all.year, all.track, all.disc, all.picture) = (w.genre, w.year, w.track.0, w.disc.0, w.picture.is_some());
                 all.album_artist = w.album_artist;
             }
@@ -53,8 +60,15 @@ impl Tags {
                 (all.track, all.disc) = (tag.track().unwrap_or(0), tag.disk().unwrap_or(0));
                 all.year = tag.date().map_or(0, |d| d.year as u32);
             }
+        } else {
+            std::fs::File::open(&song.path).ok()?;
         }
-        all
+        Some(all)
+    }
+
+    /// What the library knows.
+    fn of(song: &Track) -> Tags {
+        Tags { year: song.year(), track: song.place % 1000, disc: song.place / 1000, album_artist: song.album_artist.clone(), ..Tags::default() }
     }
 }
 
@@ -98,31 +112,66 @@ impl Shelf {
         lock(&self.now).clone()
     }
 
-    /// Those of these songs, read if they aren't known. True if any were.
-    fn tags(&self, songs: &[Arc<Track>]) -> (Vec<Tags>, bool) {
+    /// The same songs once more: something else about them may be new.
+    pub fn again(&self) {
+        let mut now = lock(&self.now);
+        if let Ok(books) = &*now {
+            *now = Ok(Arc::new(Books { songs: books.songs.clone(), lists: books.lists.clone(), ids: OnceLock::new(), reply: OnceLock::new() }));
+        }
+    }
+
+    /// Those that have their answer, or why there are none.
+    pub fn ready(&self, most: Duration) -> Has {
+        let until = Instant::now() + most;
+        loop {
+            let books = self.now()?;
+            if books.reply().is_some() {
+                return Ok(books);
+            }
+            if Instant::now() > until {
+                return Err("scanning");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Those of these songs, read if they aren't known. `all`: these are all there are, and what was read is kept.
+    fn tags(&self, songs: &[Arc<Track>], all: bool) -> Vec<Tags> {
         let known = |song: &Track| lock(&self.tags).get_or_insert_with(|| settings::read(&self.kept).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()).get(&song.path).filter(|t| t.stamp == song.stamp()).cloned();
         let missing: Vec<_> = songs.iter().filter(|s| known(s).is_none()).collect();
-        let next = AtomicUsize::new(0);
-        std::thread::scope(|all| {
-            for _ in 0..missing.len().min(4) {
-                all.spawn(|| {
-                    while let Some(song) = missing.get(next.fetch_add(1, Relaxed)) {
-                        let tags = Tags::read(song);
-                        lock(&self.tags).get_or_insert_default().insert(song.path.clone(), tags);
-                    }
-                });
+        // Many can take minutes: what is read by then isn't lost.
+        for some in missing.chunks(KEEP) {
+            let next = AtomicUsize::new(0);
+            std::thread::scope(|hands| {
+                for _ in 0..some.len().min(4) {
+                    hands.spawn(|| {
+                        while let Some(song) = some.get(next.fetch_add(1, Relaxed)) {
+                            if let Some(tags) = Tags::read(song) {
+                                lock(&self.tags).get_or_insert_default().insert(song.path.clone(), tags);
+                            }
+                        }
+                    });
+                }
+            });
+            if all {
+                self.keep(songs);
             }
-        });
-        (songs.iter().map(|s| known(s).unwrap_or_default()).collect(), !missing.is_empty())
+        }
+        songs.iter().map(|s| known(s).unwrap_or_else(|| Tags::of(s))).collect()
     }
 
     /// What is known of the songs that are there now, for the next start.
-    fn keep(&self, songs: &[Arc<Track>], tags: &[Tags]) {
-        let all: HashMap<_, _> = songs.iter().map(|s| s.path.clone()).zip(tags.iter().cloned()).collect();
-        if let Ok(json) = serde_json::to_vec(&all) {
+    fn keep(&self, songs: &[Arc<Track>]) {
+        let there: HashSet<&Path> = songs.iter().map(|s| s.path.as_path()).collect();
+        let json = {
+            let mut tags = lock(&self.tags);
+            let tags = tags.get_or_insert_default();
+            tags.retain(|path, _| there.contains(path.as_path()));
+            serde_json::to_vec(tags)
+        };
+        if let Ok(json) = json {
             settings::write(&self.kept, &json);
         }
-        *lock(&self.tags) = Some(all);
     }
 }
 
@@ -198,18 +247,20 @@ impl Books {
         self.ids().1.get(&id.to_ascii_lowercase()).map(|i| &self.songs[*i])
     }
 
-    pub fn reply(&self, shelf: &Shelf) -> &Reply {
-        if let Some(reply) = self.reply.get() {
-            return reply;
-        }
+    #[cfg(test)]
+    pub fn all(&self) -> (Vec<Arc<Track>>, Vec<List>) {
+        (self.songs.clone(), self.lists.clone())
+    }
+
+    /// Once it is made.
+    pub fn reply(&self) -> Option<&Reply> {
+        self.reply.get()
+    }
+
+    /// It can take long.
+    pub fn make_reply(&self, shelf: &Shelf) {
         let _only = lock(&shelf.making);
-        self.reply.get_or_init(|| {
-            let (tags, new) = shelf.tags(&self.songs);
-            if new {
-                shelf.keep(&self.songs, &tags);
-            }
-            self.make(&tags)
-        })
+        self.reply.get_or_init(|| self.make(&shelf.tags(&self.songs, true)));
     }
 
     fn make(&self, tags: &[Tags]) -> Reply {
@@ -282,7 +333,7 @@ impl Covers {
     /// The longer side is as long as this, or the next size up; but no picture becomes bigger than it is.
     pub fn of(&self, song: &Arc<Track>, size: u32, shelf: &Shelf) -> Option<Arc<Vec<u8>>> {
         let size = SIZES.into_iter().find(|s| size <= *s).unwrap_or(SIZES[3]);
-        let (tags, _) = shelf.tags(std::slice::from_ref(song));
+        let tags = shelf.tags(std::slice::from_ref(song), false);
         let art = art_of(song, &tags[0], &mut Beside::new());
         let of = (if art.is_empty() { song.path.to_string_lossy().into() } else { art }, size);
         if let Some(known) = self.known(&of, song) {
@@ -293,6 +344,9 @@ impl Covers {
         // Somebody else may have made it meanwhile.
         let jpeg = self.known(&of, song).unwrap_or_else(|| {
             let jpeg = mixtape_player::guard::guarded(|| jpeg(song, size)).flatten().map(Arc::new);
+            if jpeg.is_none() && std::fs::File::open(&song.path).is_err() {
+                return None; // its drive may come back
+            }
             let mut made = lock(&self.made);
             made.retain(|m| m.of != of);
             made.push_back(Made { of, from: (song.path.clone(), song.stamp()), jpeg: jpeg.clone() });

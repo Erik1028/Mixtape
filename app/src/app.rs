@@ -20,7 +20,7 @@ use crate::lists::Lists;
 use crate::plays::{Ear, Plays};
 use crate::media::{Media, Wish};
 use crate::queue::{Do, Queue, Repeat};
-use crate::settings::{OnPhone, Settings};
+use crate::settings::{self, OnPhone, Settings};
 use crate::smart::Smarts;
 use crate::text::Text;
 use crate::ui::mini::{WIDE, WIDTHS};
@@ -218,6 +218,10 @@ fn ui(settings: &Settings, library: &[Arc<Track>], lists: &Lists, size: (f32, f3
     ui.folders = settings.folders.clone();
     ui.converter = copy::ffmpeg(settings.ffmpeg.as_deref());
     ui.sharp = settings.sharp.unwrap_or(false);
+    // What came from the other Mixtape is known by the lists' names.
+    let number = |name: &str| lists.show(&[]).iter().find(|l| l.name == name).map(|l| crate::ui::picture_key(&None, l.pid));
+    let pictures = settings.pictures.iter().flatten().filter_map(|(k, id)| Some((k.strip_prefix(settings::BY_NAME).map_or(Some(k.clone()), number)?, *id)));
+    ui.list_pictures = pictures.collect();
     ui.takes_words = settings.words.unwrap_or(true);
     ui.phone = settings.phone.clone().unwrap_or_default();
     ui.can_convert = ui.converter.is_some();
@@ -345,16 +349,19 @@ impl App {
                     volume: if now.muted { 0.0 } else { now.volume },
                     shuffle: now.shuffle,
                     repeat: now.repeat,
-                    queue: self.queue.waiting(),
+                    queue: self.seen_queue(),
                     songs: which,
                     words: (self.found_words, (self.shift() * 1000.0).round() as i32),
                 })
             }
             Ask::Songs => {
-                let (songs, lists) = match self.served() {
+                let (mut songs, mut lists) = match self.served() {
                     Some(ipod) => (ipod.songs.clone(), ipod.playlists.clone()),
                     None => (self.library.clone(), self.lists.show(&self.library)),
                 };
+                // Those whose files are gone can't be played there either.
+                songs.retain(|t| !t.gone);
+                lists.iter_mut().for_each(|l| l.songs.retain(|t| !t.gone));
                 Said::Songs(remote::Songs { which, songs: self.ui.sorted(songs), lists: lists.into_iter().map(|l| (l.key(), l)).collect() })
             }
             Ask::Words => Said::Words(self.ui.now.track.clone().map(|t| (t, self.kept.clone(), (self.shift() * 1000.0).round() as i32))),
@@ -362,10 +369,17 @@ impl App {
         }
     }
 
+    /// What waits and what comes after that, as in the window.
+    fn seen_queue(&self) -> Vec<Arc<Track>> {
+        let mut all = self.queue.waiting();
+        all.extend(self.queue.coming(remote::QUEUE.saturating_sub(all.len())));
+        all
+    }
+
     /// The same as the buttons and menus of the window do.
     fn obey(&mut self, what: Does, events: &ActiveEventLoop) -> Result<(), String> {
-        let (is_playing, waiting) = (self.ui.now.track.is_some(), self.queue.waiting().len());
-        let there = |i: usize| if i < waiting { Ok(()) } else { Err("no such queue entry".to_string()) };
+        let (is_playing, waiting, seen) = (self.ui.now.track.is_some(), self.queue.waiting().len(), self.seen_queue().len());
+        let there = |i: usize| if i < seen { Ok(()) } else { Err("no such queue entry".to_string()) };
         let act = match what {
             Does::Play(_) if !is_playing => return Err("nothing is loaded - playSongs starts something".into()),
             Does::Play(want) if want == Some(self.ui.now.playing) => return Ok(()),
@@ -388,11 +402,11 @@ impl App {
                 let first = ids.get(start).ok_or("start is outside the list")?;
                 let all = self.named(&ids);
                 let song = all[start].clone().ok_or_else(|| format!("no such song: {first}"))?;
-                if !song.path.is_file() {
+                if song.gone || !song.path.is_file() {
                     return Err("the song's file can't be found".into());
                 }
-                let at = all[..start].iter().flatten().count();
-                let all = self.queue.play_all(all.into_iter().flatten().collect(), at);
+                let there = |all: &[Option<Arc<Track>>]| all.iter().flatten().filter(|t| !t.gone).cloned().collect::<Vec<_>>();
+                let all = self.queue.play(there(&all), there(&all[..start]).len(), 0.0, true);
                 self.wake();
                 self.does(all);
                 self.new_song();
@@ -400,14 +414,19 @@ impl App {
                 self.dirty = Dirty::All;
                 return Ok(());
             }
-            Does::Add(ids, first) => match self.named(&ids).into_iter().flatten().collect::<Vec<_>>() {
+            Does::Add(ids, first) => match self.named(&ids).into_iter().flatten().filter(|t| !t.gone).collect::<Vec<_>>() {
                 songs if songs.is_empty() => return Err("no such songs".into()),
                 songs => Act::Queue(songs, first),
             },
-            Does::Drop(None) => Act::QueueClear,
+            Does::Drop(None) => {
+                let all = self.queue.drop_all();
+                self.does(all);
+                self.dirty = Dirty::All;
+                return Ok(());
+            }
             Does::Drop(Some(i)) => there(i).map(|_| Act::QueueDrop(i))?,
             Does::Move(from, to) => there(from.max(to)).map(|_| Act::QueueMove(from, to))?,
-            Does::Jump(i) => there(i).map(|_| Act::QueuePlay(i, true))?,
+            Does::Jump(i) => there(i).map(|_| if i < waiting { Act::QueuePlay(i, true) } else { Act::QueuePlay(i - waiting, false) })?,
             Does::Rate(n) => {
                 let Some(song) = self.ui.now.track.clone() else { return Ok(()) };
                 match self.ipod_with(&song).map(|i| i.root.clone()) {
@@ -870,6 +889,9 @@ impl App {
                 self.next_change();
             }
             None => {
+                if let Change::Delete((pid, _)) = &change && self.ui.list_pictures.remove(&crate::ui::picture_key(&None, *pid)).is_some() {
+                    self.settings.pictures = Some(self.ui.list_pictures.clone()); // the next list may get its number
+                }
                 let (Ok(said) | Err(said)) = self.lists.apply(&change);
                 self.ui.say(said);
                 self.ui.set_lists(self.lists.show(&self.library));
@@ -1173,6 +1195,7 @@ impl App {
                 (self.settings.covers, self.settings.sharp, self.settings.words) = (Some(self.ui.finds_covers), Some(self.ui.sharp), Some(self.ui.takes_words));
                 self.keep();
                 if art::allow(self.ui.finds_covers) {
+                    self.phone.iter().for_each(|p| p.look_for_covers());
                     // Those from the internet come or go.
                     self.ui.forget_covers();
                     if let Some(track) = self.ui.now.track.clone() {
@@ -1188,6 +1211,10 @@ impl App {
             Act::Phone => {
                 self.let_phones_in();
                 self.settings.phone = Some(self.ui.phone.clone());
+                self.keep();
+            }
+            Act::Pictures => {
+                self.settings.pictures = Some(self.ui.list_pictures.clone());
                 self.keep();
             }
             Act::NewLink => {
@@ -1837,6 +1864,7 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
             Msg::Art(album) => {
+                self.phone.iter().for_each(|p| p.look_for_covers());
                 self.ui.cover_came(&crate::ui::key_of_album(&album.name, &album.artist));
                 if let Some(track) = self.ui.now.track.clone().filter(|t| self.ui.cover.is_none() && Album::of(t).as_ref() == Some(&album)) {
                     self.find_cover(track);
@@ -2423,10 +2451,10 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
             ui.key(Key::Down, &mut acts);
             ui.key(Key::Down, &mut acts);
         }
-        "lists" | "lists-menu" | "add" | "name" | "delete" | "edit" | "edit-all" | "new-list" => {
+        "lists" | "lists-menu" | "picture" | "add" | "name" | "delete" | "edit" | "edit-all" | "new-list" => {
             if ipods_shown && !page.starts_with("lists") {
                 ui.open_tab(0);
-            } else if page.starts_with("lists") || page == "delete" || page == "name" {
+            } else if page.starts_with("lists") || page == "picture" || page == "delete" || page == "name" {
                 if ipods_shown { ui.open_tab(3) } else { ui.show(View::Playlists) }
             }
             (0..2).for_each(|_| ui.key(Key::Down, &mut acts));
@@ -2440,6 +2468,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
                     }
                 }
                 "name" | "edit" => ui.key(Key::Edit, &mut acts),
+                "picture" => ui.ask_picture_of_first(),
                 "delete" => ui.key(Key::Delete, &mut acts),
                 "edit-all" => {
                     ui.open_tab(1);

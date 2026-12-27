@@ -112,6 +112,30 @@ fn it_says_what_songs_there_are() {
 }
 
 #[test]
+fn a_file_that_is_away_is_asked_again() {
+    let t = try_one("away");
+    let kept = || std::fs::read_to_string(t.folder.join("phone.json")).unwrap();
+    t.library();
+    assert!(["Egy.mp3", "Kett", "rom.ogg"].iter().all(|n| kept().contains(n)));
+    // Its drive is gone when a new Mixtape looks for the first time.
+    std::fs::remove_file(t.folder.join("phone.json")).unwrap();
+    let (here, away) = (t.folder.join("Egy.mp3"), t.folder.join("Egy.away"));
+    std::fs::rename(&here, &away).unwrap();
+    let songs = t.server.0.shelf.now().unwrap();
+    let new = Shelf::new(t.folder.join("phone.json"));
+    let ready = |shelf: &Shelf| {
+        shelf.now().unwrap().make_reply(shelf);
+        String::from_utf8(shelf.ready(Duration::ZERO).unwrap().reply().unwrap().json.clone()).unwrap()
+    };
+    new.set(Ok(songs.all()));
+    assert_eq!(new.ready(Duration::from_millis(30)).err(), Some("scanning"));
+    assert!(ready(&new).contains("Egy") && !kept().contains("Egy.mp3") && kept().contains("rom.ogg"));
+    std::fs::rename(&away, &here).unwrap();
+    new.again();
+    assert!(ready(&new).contains("Egy") && kept().contains("Egy.mp3"));
+}
+
+#[test]
 fn songs_and_covers_come_whole_or_in_part() {
     let t = try_one("songs");
     let all = t.library();

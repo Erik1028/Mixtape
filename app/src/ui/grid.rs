@@ -260,6 +260,7 @@ impl Ui {
         match (&self.rows, &self.view) {
             (Rows::Songs(songs), View::Album(key)) => songs.first().map(|t| Face(Some(t), key.clone(), &t.album)).into_iter().collect(),
             (Rows::Songs(songs), View::Artist(key)) => songs.first().map(|t| Face(Some(t), key.clone(), &t.album_artist)).into_iter().collect(),
+            (Rows::Songs(_), View::Playlist(_)) if let Some(drawn) = &self.pictured => vec![Face(Some(drawn), String::new(), "")],
             (Rows::Songs(songs), View::Playlist(_)) => {
                 let mut seen = HashSet::new();
                 let mut face = |t| Some(Face(Some(t), album_key(t), &t.album)).filter(|f| seen.insert(f.1.clone()));

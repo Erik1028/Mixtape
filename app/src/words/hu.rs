@@ -603,6 +603,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("Edit rules…", "Szabályok szerkesztése…"),
     ("Refresh now", "Frissítés most"),
     ("Rename…", "Átnevezés…"),
+    ("Choose cover…", "Borító választása…"),
     ("Delete from the iPod…", "Törlés az iPodról…"),
     ("Show in folder", "Megjelenítés a mappában"),
     ("Edit info…", "Adatok szerkesztése…"),
@@ -673,6 +674,10 @@ pub const WORDS: &[(&str, &str)] = &[
     ("From the iPod. The pictures they were made from stay where they are.", "Az iPodról. Az eredeti képek a helyükön maradnak."),
     ("Show large", "Megnyitás nagyban"),
     ("Delete {} photos from the iPod…", "{0} fotó törlése az iPodról…"),
+    // app: ui/pictures.rs
+    ("Cover for “{}”", "„{0}” borítója"),
+    ("Use cover", "Borító használata"),
+    ("Default", "Alap"),
     // app: ui/prefs.rs
     ("Reading, {} of {}…", "Beolvasás: {0}/{1}…"),
     ("Reading…", "Beolvasás…"),
