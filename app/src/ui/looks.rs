@@ -30,6 +30,7 @@ impl Ui {
             stage.forget_back();
         }
         self.look = look.tinted(self.cover.as_ref());
+        self.recolor_flow();
     }
 
     pub(super) fn looks(&self, body: Rect) -> Looks {

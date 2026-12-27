@@ -275,7 +275,7 @@ fn whatever_is_done() {
     let big = [(860.0, 480.0), (1180.0, 720.0), (1400.0, 900.0), (1000.0, 520.0)];
     let mut now = ui.motion.clock;
     let mut held = false;
-    let (mut minis, mut stages, mut sheets, mut bars, mut carries) = (0, 0, 0, 0, 0);
+    let (mut minis, mut stages, mut sheets, mut bars, mut carries, mut flows) = (0, 0, 0, 0, 0, 0);
     let mut last = vec![];
     let mut cares: Vec<(PathBuf, Care)> = vec![];
     let mut cared = 0;
@@ -283,7 +283,7 @@ fn whatever_is_done() {
         let mut acts = vec![];
         let p = (any(ui.size.0 as usize + 20) as f32 - 10.0, if any(3) == 0 { 39.0 } else { any(ui.size.1 as usize + 20) as f32 - 10.0 });
         // Rather often on a button of the strip.
-        let p = if any(4) == 0 { let t = ui.strip(); middle(t.tools.iter().chain(&t.buttons).nth(any(12) % (t.tools.len() + 5)).unwrap().1) } else { p };
+        let p = if any(4) == 0 { let t = ui.strip(); middle(t.tools.iter().chain(&t.buttons).nth(any(26) % (t.tools.len() + 5)).unwrap().1) } else { p };
         // And on those of an iPod's page, and in what is asked.
         let p = match &ui.dialog {
             Some(_) if any(2) == 0 => (ui.size.0 / 2.0 + any(600) as f32 - 300.0, ui.size.1 / 2.0 + any(400) as f32 - 200.0),
@@ -382,6 +382,7 @@ fn whatever_is_done() {
         if ui.mini {
             ui.size.1 = ui.mini_height();
         }
+        flows += ui.has_flow() as usize;
         (stages, sheets) = (stages + ui.has_stage() as usize, sheets + ui.prefs.is_some() as usize);
         assert!(ui.selected.is_none_or(|i| i < ui.rows.len()) && ui.scroll >= 0.0 && ui.scroll <= ui.most_scroll().max(ui.scroll.min(1e6)));
         let (rows, at) = (&ui.several, ui.selected);
@@ -398,5 +399,5 @@ fn whatever_is_done() {
         }
     }
     assert!(cared > steps / 2000, "{cared}");
-    assert!(minis > steps / 400 && stages > steps / 100 && sheets > steps / 100 && bars > steps / 200 && carries > steps / 500, "{minis} {stages} {sheets} {bars} {carries}");
+    assert!(minis > steps / 400 && stages > steps / 100 && sheets > steps / 100 && bars > steps / 200 && carries > steps / 900 && flows > steps / 100, "{minis} {stages} {sheets} {bars} {carries} {flows}");
 }

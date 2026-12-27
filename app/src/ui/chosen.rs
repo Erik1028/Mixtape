@@ -79,7 +79,7 @@ impl Ui {
 
     pub(super) fn choose_all(&mut self) {
         let n = self.rows.len();
-        if matches!(self.rows, Rows::Songs(_)) && n > 0 && !self.has_stage() {
+        if matches!(self.rows, Rows::Songs(_)) && n > 0 && !self.hides_page() {
             self.typing = false;
             let at = self.selected.unwrap_or(0).min(n - 1);
             (self.selected, self.anchor) = (Some(at), Some(at));
@@ -128,7 +128,7 @@ impl Ui {
     // ---- the bar ----
 
     pub(super) fn has_bar(&self) -> bool {
-        self.several.len() > 1 && !self.has_stage()
+        self.several.len() > 1 && !self.hides_page()
     }
 
     /// Whether songs of this list can be taken out of it, or be deleted.

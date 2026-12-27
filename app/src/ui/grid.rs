@@ -49,7 +49,7 @@ fn letters(name: &str) -> String {
     }
 }
 
-fn color_of(name: &str) -> u32 {
+pub(super) fn color_of(name: &str) -> u32 {
     let n = name.encode_utf16().fold(17u32, |n, c| n.wrapping_mul(31).wrapping_add(c as u32));
     (n & 0x7FFF_FFFF) % 120
 }
@@ -228,7 +228,7 @@ impl Ui {
     }
 
     /// The first letters of a name on its tile, or a note.
-    fn paint_letters(&self, c: &mut Canvas, name: &str, r: Rect, wide: f32) {
+    pub(super) fn paint_letters(&self, c: &mut Canvas, name: &str, r: Rect, wide: f32) {
         let letters = letters(name);
         if letters.is_empty() {
             c.icon(Icon::Note, r, r.w * 0.5, WHITE.alpha(0.3));

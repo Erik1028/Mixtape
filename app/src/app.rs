@@ -168,7 +168,7 @@ fn ui(settings: &Settings, library: &[Arc<Track>], lists: &Lists, size: (f32, f3
     ui.converter = copy::ffmpeg(settings.ffmpeg.as_deref());
     ui.can_convert = ui.converter.is_some();
     ui.tall = !settings.compact.unwrap_or(false);
-    (ui.cards, ui.left) = (settings.cards, settings.left);
+    (ui.cards, ui.left, ui.flow_mode) = (settings.cards, settings.left, settings.flow.min(2));
     ui.now.volume = settings.volume;
     ui.now.muted = settings.muted;
     ui.now.shuffle = settings.shuffle;
@@ -817,6 +817,7 @@ impl App {
             Act::Mini => self.change_window(events),
             Act::Look => {
                 (self.settings.compact, self.settings.cards, self.settings.left) = (Some(!self.ui.tall), self.ui.cards, self.ui.left);
+                self.settings.flow = self.ui.flow_mode;
                 [self.settings.background, self.settings.accent] = self.ui.colors.clone().map(Some);
                 self.keep();
             }
@@ -1818,6 +1819,10 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
             };
             ui.online = page != "words-off";
             ui.show_words(answer);
+        }
+        "flow" | "flow-songs" | "flow-artists" => {
+            ui.flow_mode = if page == "flow" { 1 } else if page == "flow-songs" { 0 } else { 2 };
+            ui.show_flow(6);
         }
         "wand" => (ui.flyout, ui.sound.fade, ui.sound.mono, ui.sleeps) = (Some(Flyout::Wand), true, true, Some((30, Instant::now() + Duration::from_secs(1700)))),
         "queue" | "side" => {

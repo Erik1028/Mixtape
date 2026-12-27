@@ -37,6 +37,7 @@ pub(super) enum Thing {
     Files,
     Tip,
     Stage,
+    Flow,
     /// The settings: what is chosen at the left, and the page.
     Sheet,
     Body,
@@ -98,6 +99,7 @@ struct Seen {
     files: bool,
     tip: bool,
     stage: bool,
+    flow: bool,
     /// The page of the settings.
     prefs: Option<u8>,
     switches: [(Hit, bool); 6],
@@ -126,6 +128,18 @@ impl Motion {
     /// From 0 to 1, from the beginning.
     fn begin(&mut self, thing: Thing, ms: u64, way: Way) {
         self.all.insert(thing, Glide { from: 0.0, to: 1.0, start: self.clock, long: Duration::from_millis(ms), way });
+    }
+
+    /// The time of something that happens between two frames: while all rests, the clock stands still.
+    pub fn now(&self) -> Instant {
+        self.clock.max(Instant::now())
+    }
+
+    /// The same again, for something new in its place.
+    pub fn again(&mut self, thing: Thing, ms: u64) {
+        if !self.calm {
+            self.begin(thing, ms, soft);
+        }
     }
 
     /// Where it is now, or where it rests.
@@ -293,6 +307,15 @@ impl Ui {
             self.stage = None;
             dirty = Dirty::All;
         }
+        if !self.motion.moves(Thing::Flow) && self.flow.is_some() && !self.has_flow() {
+            self.flow = None;
+            dirty = Dirty::All;
+        }
+        let (moved, next) = self.step_flow();
+        if moved {
+            dirty = Dirty::All;
+        }
+        again.extend(next);
         let (sung, next) = self.step_stage(passed);
         if sung {
             dirty = Dirty::All;
@@ -345,6 +368,7 @@ impl Ui {
             files: self.files_over,
             tip: self.is_tipped(),
             stage: self.has_stage(),
+            flow: self.has_flow(),
             prefs: self.prefs,
             switches: self.switches(),
         }
@@ -428,6 +452,10 @@ impl Ui {
         if was.stage != now.stage {
             let to = now.stage as u8 as f32;
             m.go(Thing::Stage, 1.0 - to, to, if now.stage { 320 } else { 180 }, soft);
+        }
+        if was.flow != now.flow {
+            let to = now.flow as u8 as f32;
+            m.go(Thing::Flow, 1.0 - to, to, if now.flow { 300 } else { 170 }, soft);
         }
         let opens = [
             (now.flyout.is_some() && was.flyout != now.flyout, Thing::Flyout, 170, soft as Way),

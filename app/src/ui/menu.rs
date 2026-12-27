@@ -166,28 +166,8 @@ impl Ui {
                 }
                 self.open_menu(p, i);
             }
-            Hit::Spot(i) => {
-                let mut menu = Menu::new(p, About::Nothing, self.songs_of_spot(i as usize));
-                let (any, one) = (menu.songs.iter().any(|t| !t.gone), menu.songs.len() == 1);
-                if !menu.songs.is_empty() {
-                    menu.add(Pick::Play, "Play", any);
-                    if !one {
-                        menu.add(Pick::Shuffle, "Shuffle", any);
-                    }
-                    menu.add(Pick::PlayNext, "Play next", any);
-                    menu.add(Pick::Queue, "Add to queue", any);
-                    menu.group(|m| self.add_lists(m));
-                    if one {
-                        self.add_places(&mut menu);
-                    } else {
-                        menu.group(|m| {
-                            self.add_info(m);
-                            self.add_copy(m);
-                        });
-                    }
-                    self.menu = Some(menu);
-                }
-            }
+            Hit::Spot(i) => self.menu_of_songs(p, self.songs_of_spot(i as usize)),
+            Hit::Flow => self.menu_of_songs(p, self.songs_at_cover(p)),
             Hit::Ipod(i) => {
                 let ipod = &self.ipods[i as usize].0;
                 let mut menu = Menu::new(p, About::Ipod(ipod.root.clone()), vec![]);
@@ -204,7 +184,7 @@ impl Ui {
                     self.add_places(&mut menu);
                     menu.group(|m| m.add(Pick::Lyrics, "Lyrics", true));
                     self.menu = Some(menu);
-                } else if l.list.has(p) && self.view == View::Playlists && !self.has_stage() {
+                } else if l.list.has(p) && self.view == View::Playlists && !self.hides_page() {
                     if self.on.is_some() {
                         self.menu_of_new(p);
                     } else {
@@ -216,6 +196,31 @@ impl Ui {
             }
         }
         self.hover = self.hit(p);
+    }
+
+    /// Of songs that are no row of a list.
+    pub(super) fn menu_of_songs(&mut self, p: (f32, f32), songs: Vec<Arc<Track>>) {
+        let mut menu = Menu::new(p, About::Nothing, songs);
+        let (any, one) = (menu.songs.iter().any(|t| !t.gone), menu.songs.len() == 1);
+        if menu.songs.is_empty() {
+            return;
+        }
+        menu.add(Pick::Play, "Play", any);
+        if !one {
+            menu.add(Pick::Shuffle, "Shuffle", any);
+        }
+        menu.add(Pick::PlayNext, "Play next", any);
+        menu.add(Pick::Queue, "Add to queue", any);
+        menu.group(|m| self.add_lists(m));
+        if one {
+            self.add_places(&mut menu);
+        } else {
+            menu.group(|m| {
+                self.add_info(m);
+                self.add_copy(m);
+            });
+        }
+        self.menu = Some(menu);
     }
 
     /// The button for the music folders: the first one is chosen, then it is asked what is to be done.
@@ -644,7 +649,7 @@ impl Ui {
             (Pick::InList, _) => {
                 // The list that is shown may have it.
                 let at = if let Rows::Songs(rows) = &self.rows { rows.iter().position(|t| t.path == songs[0].path) } else { None };
-                match at.filter(|_| !self.has_stage()) {
+                match at.filter(|_| !self.hides_page()) {
                     Some(i) => {
                         self.choose(Some(i));
                         self.bring_up(i);

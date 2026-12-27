@@ -120,7 +120,7 @@ impl Ui {
         if let Some(i) = l.ipods.iter().position(|r| r.has(p)).filter(|_| home.is_none()) {
             return Some(Goal::Ipod(i, l.ipods[i]));
         }
-        if !carry.rows.is_empty() && l.card.has(p) && !self.has_stage() && self.orderable().is_some() {
+        if !carry.rows.is_empty() && l.card.has(p) && !self.hides_page() && self.orderable().is_some() {
             let to = ((p.1.clamp(l.list.y, l.list.bottom()) - l.list.y + self.scroll) / self.row_height()).round() as usize;
             return Some(Goal::Order(to.min(self.rows.len())));
         }

@@ -103,7 +103,7 @@ impl Ui {
         });
         let mut right = window[0].1.x - s(4.0);
         let mut slider = None;
-        let mut tools = [Hit::Mini, Hit::Settings, Hit::Mute, Hit::Sound, Hit::Wand, Hit::Queue, Hit::Lyrics].map(|hit| {
+        let mut tools = [Hit::Mini, Hit::Settings, Hit::Mute, Hit::Sound, Hit::Wand, Hit::Queue, Hit::Flows, Hit::Lyrics].into_iter().filter(|hit| *hit != Hit::Flows || all.w >= s(1160.0)).map(|hit| {
             if hit == Hit::Mute {
                 right -= s(8.0);
                 if volume {
@@ -115,7 +115,7 @@ impl Ui {
             let r = square(right, 32.0);
             right -= s(1.0);
             (hit, r)
-        }).to_vec();
+        }).collect::<Vec<_>>();
         tools.reverse();
         let (left, right) = (x + s(13.0), right - s(13.0));
         let wide = (right - left).min(s(620.0));
@@ -153,6 +153,8 @@ impl Ui {
             Hit::Repeat => match self.now.repeat { Repeat::Off => "Repeat", Repeat::All => "Repeats the list", Repeat::One => "Repeats this song" },
             Hit::Lyrics => "Lyrics",
             Hit::Art => if self.has_stage() { "Close the lyrics" } else { "Lyrics" },
+            Hit::Flows | Hit::OpenFlow => if self.has_flow() { "Close Cover Flow" } else { "Cover Flow" },
+            Hit::FlowClose => "Close",
             Hit::Queue => "Up next",
             Hit::Wand => "Crossfade, mono, sleep timer",
             Hit::Sound => "Equalizer",
@@ -186,6 +188,8 @@ impl Ui {
             Hit::Eject => l.third.map(|t| t.1).unwrap_or_default(),
             Hit::ToHere => l.to_here.unwrap_or_default(),
             Hit::Look => l.look.unwrap_or_default(),
+            Hit::OpenFlow => l.flow.unwrap_or_default(),
+            Hit::FlowClose => self.flow_close(),
             Hit::Rules => l.rules.unwrap_or_default(),
             hit => strip.buttons.iter().chain(&strip.tools).find(|b| b.0 == hit).map(|b| b.1).unwrap_or_default(),
         };
@@ -250,6 +254,7 @@ impl Ui {
             let lit = |on: bool| if on { self.look.bright } else { self.look.subtle };
             let look = match hit {
                 Hit::Lyrics => (Icon::Lyrics, 17.0, self.look.subtle, self.has_stage()),
+                Hit::Flows => (Icon::Flow, 17.0, self.look.subtle, self.has_flow()),
                 Hit::Queue => (Icon::Queue, 16.0, lit(!self.waiting.is_empty()), self.flyout == Some(Flyout::Queue) || self.has_side()),
                 Hit::Wand => (Icon::Wand, 16.0, lit(self.sound.fade || self.sound.even || self.sound.mono || self.sleeps.is_some()), self.flyout == Some(Flyout::Wand)),
                 Hit::Sound => (Icon::Sound, 16.0, lit(self.sound.eq), self.flyout == Some(Flyout::Sound)),

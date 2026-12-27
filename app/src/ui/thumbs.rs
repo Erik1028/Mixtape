@@ -44,7 +44,7 @@ fn size(p: &Option<Pixmap>) -> usize {
 }
 
 /// Songs of one album have one picture; without an album each has its own. An iPod may have none where this computer has one.
-fn key(song: &Track) -> String {
+pub(super) fn key(song: &Track) -> String {
     let path = song.path.to_string_lossy();
     if song.album.is_empty() {
         return path.into_owned();
@@ -69,6 +69,10 @@ impl Thumbs {
         }
     }
 
+    pub fn wish(&mut self, wish: Wish) {
+        self.missing.push(wish);
+    }
+
     /// Those that had none may have one now.
     pub fn look_again(&mut self) {
         self.have.retain(|_, t| t.picture.is_some());
@@ -82,6 +86,9 @@ impl Ui {
     }
 
     pub fn set_thumb(&mut self, key: (String, u32), picture: Option<Pixmap>) {
+        if let Some(name) = key.0.strip_prefix(flow::OURS) {
+            return self.set_flow_cover(name, key.1, picture);
+        }
         let mut t = self.thumbs.borrow_mut();
         t.bytes += size(&picture);
         let now = self.motion.clock;
@@ -123,6 +130,11 @@ impl Ui {
             c.image_inside(picture, r.x, r.y, shows);
         }
         shows > 0.0
+    }
+
+    /// Something with the big picture of a song, if it happens to be there.
+    pub(super) fn shown_cover<T>(&self, song: &Track, look: impl FnOnce(&Pixmap) -> T) -> Option<T> {
+        self.thumbs.borrow().have.get(&self.big_key(song)).and_then(|t| t.picture.as_ref()).map(look)
     }
 
     fn big_key(&self, song: &Track) -> (String, u32) {

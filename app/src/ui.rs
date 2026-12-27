@@ -27,6 +27,7 @@ mod device;
 mod dialog;
 mod field;
 mod files;
+pub mod flow;
 mod flyout;
 mod grid;
 mod looks;
@@ -278,6 +279,13 @@ pub enum Hit {
     Covers,
     Converter,
     Data,
+    /// Cover Flow: its button on the strip, that of a page, and what is on it.
+    Flows,
+    OpenFlow,
+    Flow,
+    FlowMode(u8),
+    FlowPlaying,
+    FlowClose,
     /// On the stage: where there is nothing, a line, and its buttons.
     Stage,
     StageClose,
@@ -427,6 +435,8 @@ struct Places {
     /// Of a smart playlist, left of all the other buttons.
     rules: Option<Rect>,
     look: Option<Rect>,
+    /// Cover Flow, left of all the others.
+    flow: Option<Rect>,
     /// The way back, left of the picture.
     back: Option<Rect>,
     /// How far the copying is, under the list.
@@ -483,6 +493,9 @@ pub struct Ui {
     made_on: i64,
     /// The lyrics are open.
     pub stage: Option<Stage>,
+    flow: Option<flow::Flow>,
+    /// Songs, albums or artists.
+    pub flow_mode: u8,
     /// They may be looked for on the internet.
     pub online: bool,
     /// The names of the background and the accent, and what follows from them.
@@ -636,7 +649,7 @@ impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
         let look = Look::new("Midnight", "Blue");
         Ui {
-            colors: ["Midnight".into(), "Blue".into()], look, scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            colors: ["Midnight".into(), "Blue".into()], look, scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, flow: None, flow_mode: 1, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
             query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), carry: None, files_over: false, waits: vec![], taken: false, rests: None, top: None, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, over_star: None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo: strip::logo(look.accent), logo_picture: None, scanning: None, folders: vec![], message: None,
         }
@@ -650,6 +663,7 @@ impl Ui {
         if self.on.is_none() {
             self.refill(true);
         }
+        self.renew_flow(self.flow_mode);
     }
 
     /// The playlists of this computer.
@@ -721,6 +735,7 @@ impl Ui {
         };
         self.ipods = ipods.into_iter().map(shelf).collect();
         self.thumbs.borrow_mut().look_again();
+        self.renew_flow(self.flow_mode);
         self.leaving = None;
         self.check_carry(carried);
         self.check_dialog();
@@ -748,6 +763,11 @@ impl Ui {
             self.view = View::Files; // the only ones there are, and they have just been read
         }
         self.refill(true);
+    }
+
+    /// Songs, albums or artists that can be looked through by their covers.
+    fn has_covers(&self) -> bool {
+        self.rows.len() > 0 && matches!(self.view, View::Songs | View::Albums | View::Artists | View::Album(_) | View::Artist(_) | View::Playlist(_)) && !self.shelf().tracks.is_empty()
     }
 
     fn shelf(&self) -> &Shelf {
@@ -855,6 +875,7 @@ impl Ui {
 
     fn turn_to(&mut self, on: Option<usize>, view: View, back: bool) {
         self.close_stage();
+        self.close_flow();
         self.leave(on, &view, back);
         (self.on, self.view, self.flies, self.opened_on) = (on, view, None, None);
         if self.is_page() {
@@ -1065,6 +1086,12 @@ impl Ui {
             Rect::new(r.x - s(10.0) - wide, r.y, wide, r.h)
         });
         let rules = to_here.or(third.map(|t| t.1)).filter(|_| self.smart_here().is_some()).map(|r| Rect::new(r.x - s(46.0), r.y, s(36.0), r.h));
+        // On a narrow card the name of an iPod needs the room more.
+        let flow = (self.has_covers() && (self.on.is_none() || card.w >= s(760.0))).then(|| {
+            let first = if matches!(self.rows, Rows::Songs(_)) { button(2.0) } else { new_list.or(look).unwrap_or(button(1.0)) };
+            let left = [rules, to_here, third.map(|t| t.1)].into_iter().flatten().map(|r| r.x).fold(first.x, f32::min);
+            Rect::new(left - s(46.0), card.y + s(15.0), s(36.0), s(32.0))
+        });
         let tabs: Vec<_> = self.tabs().iter().map(|v| self.tab_text(v)).collect();
         let line = Rect::new(card.x + s(16.0), card.y + s(62.0), card.w - s(32.0), if tabs.is_empty() { 0.0 } else { s(36.0) });
         // As wide as their texts, and a little more if there is room, also for how full it is. The numbers go first.
@@ -1096,7 +1123,7 @@ impl Ui {
             r
         });
         let columns = [title, artist, album, time, stars, plays];
-        Places { rail, search, nav, ipods, cover, rescan, folder, card, art, tabs, play_all: button(2.0), shuffle_all: button(1.0), third, to_here, new_list, rules, look, with_numbers, back, copying, stop, captions, list, columns, side }
+        Places { rail, search, nav, ipods, cover, rescan, folder, card, art, tabs, play_all: button(2.0), shuffle_all: button(1.0), third, to_here, new_list, rules, look, flow, with_numbers, back, copying, stop, captions, list, columns, side }
     }
 
     fn row_height(&self) -> f32 {
@@ -1204,6 +1231,9 @@ impl Ui {
         if self.has_stage() && !l.copying.is_some_and(|r| r.has(p)) {
             return self.stage_hit(p);
         }
+        if self.has_flow() && !l.copying.is_some_and(|r| r.has(p)) {
+            return self.flow_hit(p);
+        }
         if let Some(i) = l.tabs.iter().position(|r| r.has(p)) {
             return Hit::Tab(i as u8);
         }
@@ -1221,6 +1251,9 @@ impl Ui {
         }
         if l.look.is_some_and(|r| r.has(p)) {
             return Hit::Look;
+        }
+        if l.flow.is_some_and(|r| r.has(p)) {
+            return Hit::OpenFlow;
         }
         if l.copying.is_some_and(|r| r.has(p)) {
             return if l.stop.has(p) { Hit::StopCopying } else { Hit::None };
@@ -1340,6 +1373,7 @@ impl Ui {
                 self.set_fade(1.0 + (p.0 - line.x) / line.w * 11.0, acts);
             }
             Hit::Hues => self.drag_hue(p.0, acts),
+            Hit::Flow => self.drag_flow(p),
             Hit::Field(i) => self.drag_field(i as usize, p),
             _ => return false,
         }
@@ -1417,6 +1451,8 @@ impl Ui {
             Hit::Queue => self.open_flyout(Flyout::Queue),
             Hit::Art if self.mini => acts.push(Act::Mini),
             Hit::Lyrics | Hit::Art => self.open_stage(acts),
+            Hit::Flows | Hit::OpenFlow => self.open_flow(),
+            Hit::Flow | Hit::FlowMode(_) | Hit::FlowPlaying | Hit::FlowClose => self.click_flow(hit, p, acts),
             Hit::ToArtist | Hit::ToAlbum => {
                 self.flyout = None;
                 self.go_to_playing(hit == Hit::ToAlbum);
@@ -1559,7 +1595,7 @@ impl Ui {
 
     /// Something else comes to be seen.
     fn opens(hit: Hit) -> bool {
-        matches!(hit, Hit::Lyrics | Hit::Queue | Hit::Wand | Hit::Sound | Hit::Settings | Hit::Mini | Hit::ToArtist | Hit::ToAlbum)
+        matches!(hit, Hit::Lyrics | Hit::Flows | Hit::Queue | Hit::Wand | Hit::Sound | Hit::Settings | Hit::Mini | Hit::ToArtist | Hit::ToAlbum)
     }
 
     fn open_flyout(&mut self, flyout: Flyout) {
@@ -1614,6 +1650,9 @@ impl Ui {
         let held = std::mem::take(&mut self.held);
         self.pressed = Hit::None;
         self.drop_queue(acts);
+        if held == Hit::Flow {
+            self.drop_flow(p, acts);
+        }
         let carried = self.is_carrying();
         self.drop_songs(acts);
         if let Some(at) = self.seeking.take() {
@@ -1661,6 +1700,8 @@ impl Ui {
             acts.push(Act::Volume((self.now.volume + steps * 0.04).clamp(0.0, 1.0)));
         } else if self.has_stage() {
             self.scroll_words(steps);
+        } else if self.has_flow() {
+            self.wheel_flow(steps);
         } else {
             let step = if self.is_grid() || self.is_page() { (self.places().list.h / 6.0).max(40.0 * self.scale) } else { 3.0 * self.row_height() };
             self.target = (self.target - steps * step).clamp(0.0, self.most_scroll());
@@ -1677,8 +1718,12 @@ impl Ui {
             return;
         }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        if !text.is_empty() && self.has_flow() && !self.has_stage() && !self.typing {
+            return self.type_flow(&text);
+        }
         if !text.is_empty() {
             self.close_stage();
+            self.close_flow();
             if self.is_page() {
                 self.turn(View::Songs);
             }
@@ -1722,6 +1767,7 @@ impl Ui {
         match key {
             Key::Escape if self.flyout.is_some() => self.flyout = None,
             _ if self.has_stage() => self.stage_key(key, acts),
+            _ if self.has_flow() && !self.typing => self.flow_key(key, acts),
             Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End if self.is_page() => {
                 let by = match key {
                     Key::Up | Key::Down => 60.0 * self.scale,
@@ -1886,10 +1932,13 @@ impl Ui {
         let l = self.places();
         c.shade(c.whole(), self.look.top, self.look.bottom);
         if self.stage.is_none() || self.motion.moves(Thing::Stage) {
-            self.paint_list(c, &l);
-            self.paint_head(c, &l);
-            self.paint_leaving(c, &l);
-            self.paint_fly(c, &l);
+            if self.flow.is_none() || self.motion.moves(Thing::Flow) {
+                self.paint_list(c, &l);
+                self.paint_head(c, &l);
+                self.paint_leaving(c, &l);
+                self.paint_fly(c, &l);
+            }
+            self.paint_flow(c);
         }
         self.paint_stage(c);
         self.paint_rail(c, &l);
@@ -2103,7 +2152,7 @@ impl Ui {
         }
         let x = l.art.right() + 14.0 * s;
         let buttons = if matches!(self.rows, Rows::Songs(_)) { l.play_all.x } else { l.new_list.or(l.look).map_or(l.captions.right(), |r| r.x) };
-        let room = l.rules.or(l.to_here).or(l.third.map(|t| t.1)).map_or(buttons, |r| r.x.min(buttons)) - 16.0 * s - x;
+        let room = l.flow.or(l.rules).or(l.to_here).or(l.third.map(|t| t.1)).map_or(buttons, |r| r.x.min(buttons)) - 16.0 * s - x;
         let k = self.motion.at(Thing::Head, 1.0);
         let rise = 7.0 * (1.0 - k) * s;
         c.text(self.font(20.0, Weight::Semibold), &title, Rect::new(x, l.card.y + 6.0 * s + rise, room, 28.0 * s), self.look.text.alpha(k), Align::Left);
@@ -2137,6 +2186,9 @@ impl Ui {
         }
         if let Some(r) = l.rules {
             self.icon_button(c, r, Icon::Sound, Hit::Rules, false);
+        }
+        if let Some(r) = l.flow {
+            self.icon_button(c, r, Icon::Flow, Hit::OpenFlow, false);
         }
         if let Some(r) = l.look {
             self.icon_button(c, r, if self.cards { Icon::Queue } else { Icon::Grid }, Hit::Look, false);

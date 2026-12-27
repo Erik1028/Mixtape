@@ -29,6 +29,8 @@ pub struct Settings {
     pub compact: Option<bool>,
     /// Albums and artists are cards with covers.
     pub cards: bool,
+    /// Cover Flow shows songs, albums or artists: 0 to 2.
+    pub flow: u8,
     /// How much is left of the playing song, not how long it is.
     pub left: bool,
     /// The program that converts songs, if it had to be chosen.
@@ -67,7 +69,7 @@ impl Default for Sound {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None, sound: None, side: false, compact: None, cards: true, left: false, ffmpeg: None, mini: None, online: None, background: None, accent: None, shifts: BTreeMap::new() }
+        Settings { folders: vec![], volume: 0.5, muted: false, shuffle: false, repeat: 0, sort: (1, false), window: None, maximized: false, last: None, sound: None, side: false, compact: None, cards: true, flow: 1, left: false, ffmpeg: None, mini: None, online: None, background: None, accent: None, shifts: BTreeMap::new() }
     }
 }
 

@@ -100,10 +100,47 @@ fn rounded(r: Rect, radius: f32) -> Option<Path> {
     p.finish()
 }
 
+/// So many at once do what one alone would take too long for.
+pub fn hands() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2)).min(4)
+}
+
+const SQUARE: usize = 16;
+
 impl<'a> Canvas<'a> {
     pub fn new(bytes: &'a mut [u8], width: u32, height: u32, text: &'a mut Text) -> Option<Canvas<'a>> {
         let pixels = PixmapMut::from_bytes(bytes, width, height)?;
         Some(Canvas { pixels, text, clip: Rect::new(0.0, 0.0, width as f32, height as f32), lower: 0.0 })
+    }
+
+    /// A picture whose pixels are kept column after column.
+    pub fn put_columns(&mut self, columns: &[[u8; 4]], r: Rect) {
+        let (left, top, high) = (r.x as usize, r.y as usize, r.h as usize);
+        let across = self.pixels.width() as usize;
+        let wide = (r.w as usize).min(across.saturating_sub(left));
+        let rows = self.pixels.data_mut().as_chunks_mut::<4>().0;
+        let low = high.min((rows.len() / across.max(1)).saturating_sub(top));
+        if wide == 0 || low == 0 {
+            return;
+        }
+        let part = low.div_ceil(hands()).next_multiple_of(SQUARE);
+        std::thread::scope(|scope| {
+            for (n, rows) in rows[top * across..][..low * across].chunks_mut(part * across).enumerate() {
+                scope.spawn(move || {
+                    // In small squares: so what is read and what is written both stay near.
+                    for (m, rows) in rows.chunks_mut(SQUARE * across).enumerate() {
+                        let from = n * part + m * SQUARE;
+                        for x in (0..wide).step_by(SQUARE) {
+                            for (y, row) in rows.chunks_exact_mut(across).enumerate() {
+                                for (i, to) in row[left + x..left + (x + SQUARE).min(wide)].iter_mut().enumerate() {
+                                    *to = columns[(x + i) * high + from + y];
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
     }
 
     pub fn whole(&self) -> Rect {
@@ -365,6 +402,8 @@ pub enum Icon {
     Person,
     /// Four squares.
     Grid,
+    /// One cover, and others behind it at both sides.
+    Flow,
     /// Lines with a note at the end: a playlist.
     List,
     Plus,
@@ -521,6 +560,9 @@ impl Icon {
                 f.cubic_to(11.3, 2.0, 14.0, 4.7, 14.0, 8.0);
                 f.cubic_to(14.0, 11.3, 11.3, 14.0, 8.0, 14.0);
                 f.close();
+            }
+            Icon::Flow => {
+                [(4.6, 3.8, 6.8, 8.4, 1.4), (0.9, 5.2, 2.3, 5.6, 0.7), (12.8, 5.2, 2.3, 5.6, 0.7)].into_iter().filter_map(|(x, y, w, h, r)| rounded(Rect::new(x, y, w, h), r)).for_each(|p| f.push_path(&p));
             }
             Icon::Search => {
                 l.push_circle(6.8, 6.8, 4.6);
