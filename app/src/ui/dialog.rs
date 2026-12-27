@@ -1,10 +1,16 @@
 //! What is asked in the middle of the window: a playlist's name, whether to delete one, and what an iPod says of its
 //! songs. (What is to be copied is asked elsewhere: that is about the list behind it.)
 
+use super::choices::{ChoiceSpots, Choices};
 use super::field::{Field, Go};
+use super::pad::{self, Pad};
 use super::rules::{RuleSpots, Rules};
 use super::*;
+use crate::doctor::Found;
 use crate::library::More;
+use crate::notes::{self, Note};
+use crate::tidy::Fix;
+use std::borrow::Cow;
 
 pub(super) enum What {
     NewList(Vec<Arc<Track>>),
@@ -15,7 +21,20 @@ pub(super) enum What {
     AddFolders(Vec<PathBuf>),
     /// A new one or one that is known: `rules` says which.
     Smart,
+    /// Something of [`crate::care`] goes on since then; and what comes back if it fails.
+    Looking(Care, Instant, Option<Box<Dialog>>),
+    Cure(Found),
+    /// And the songs that it is about.
+    Tidy(Vec<Fix>, Vec<mixtape_core::read::Track>),
+    Back,
+    Notes(Vec<Note>),
+    /// One of them, or a new one; and all of them, to go back to.
+    Note(Option<Note>, Vec<Note>),
+    NoteOut(Note, Vec<Note>),
 }
+
+/// So long nobody sees that something goes on: a dialog that comes and goes at once is only a flash.
+const SOON: Duration = Duration::from_millis(250);
 
 pub(super) struct Line {
     name: &'static str,
@@ -45,24 +64,28 @@ impl Line {
 }
 
 pub(super) struct Dialog {
-    place: Place,
-    what: What,
+    pub place: Place,
+    pub what: What,
     pub title: String,
     pub note: String,
     /// It is a warning.
-    warns: bool,
+    pub warns: bool,
     pub lines: Vec<Line>,
     /// Of a smart playlist.
     pub rules: Option<Box<Rules>>,
+    /// Of what was found, or what there is to choose from.
+    pub choices: Option<Box<Choices>>,
+    /// The text of a note; it comes after the lines.
+    pub pad: Option<Box<Pad>>,
     /// 0 to 5, and as it was; None if the songs differ.
     stars: Option<[Option<u8>; 2]>,
     /// The line that is written to; after them come the stars.
     pub focus: usize,
-    button: &'static str,
+    pub button: Cow<'static, str>,
     /// Songs that would be lost: they can be copied to this computer first.
-    only_there: Vec<Arc<Track>>,
+    pub only_there: Vec<Arc<Track>>,
     /// Enter is for "Cancel": what can't be undone isn't to happen by a key too many.
-    careful: bool,
+    pub careful: bool,
 }
 
 pub(super) struct Spots {
@@ -74,11 +97,13 @@ pub(super) struct Spots {
     pub go: Rect,
     pub other: Option<Rect>,
     pub rules: Option<RuleSpots>,
+    pub choices: Option<ChoiceSpots>,
+    pub pad: Option<Rect>,
 }
 
 impl Dialog {
     pub fn new(place: Place, what: What, title: impl Into<String>, button: &'static str) -> Dialog {
-        Dialog { place, what, title: title.into(), note: String::new(), warns: false, lines: vec![], rules: None, stars: None, focus: 0, button, only_there: vec![], careful: false }
+        Dialog { place, what, title: title.into(), note: String::new(), warns: false, lines: vec![], rules: None, choices: None, pad: None, stars: None, focus: 0, button: button.into(), only_there: vec![], careful: false }
     }
 
     fn for_songs(root: PathBuf, songs: Vec<Arc<Track>>) -> Dialog {
@@ -112,7 +137,10 @@ impl Dialog {
     fn is_ready(&self) -> bool {
         match &self.what {
             What::NewList(_) | What::Rename(_) => !self.lines[0].field.text().trim().is_empty(),
-            What::Delete(_) | What::DeleteSongs(_) | What::AddFolders(_) => true,
+            What::Delete(_) | What::DeleteSongs(_) | What::AddFolders(_) | What::Notes(_) | What::NoteOut(..) => true,
+            What::Looking(..) => false,
+            What::Cure(_) | What::Tidy(..) | What::Back => self.choices.as_ref().is_some_and(|c| c.is_any()),
+            What::Note(..) => !self.lines[0].field.text().trim().is_empty(),
             What::Smart => self.rules.as_ref().map(|r| r.now(&self.lines)).is_some_and(|s| !s.name.is_empty() && s.rules.iter().all(|r| r.is_good())),
             // A song without a title couldn't be found on the iPod.
             What::Edit(_) => self.lines[0].name != "Title" || !self.lines[0].field.text().trim().is_empty(),
@@ -121,13 +149,16 @@ impl Dialog {
 
     /// What is to be done; None if all is as it was.
     fn change(self) -> Option<Change> {
+        if self.choices.is_some() {
+            return self.chosen_change();
+        }
         let name = self.lines.first().map(|l| l.field.text().trim().to_string()).unwrap_or_default();
         match self.what {
             What::NewList(songs) => Some(Change::NewList(name, songs)),
             What::Rename(from) => (from.1 != name).then_some(Change::Rename(from, name)),
             What::Delete(which) => Some(Change::Delete(which)),
             What::DeleteSongs(songs) => Some(Change::DeleteSongs(songs)),
-            What::AddFolders(_) => None,
+            What::AddFolders(_) | What::Looking(..) | What::Cure(_) | What::Tidy(..) | What::Back | What::Notes(_) | What::Note(..) | What::NoteOut(..) => None,
             What::Smart => self.rules.and_then(|r| r.change(&self.lines)),
             What::Edit(songs) => {
                 let of = |name: &str| self.lines.iter().find(|l| l.name == name).and_then(Line::changed);
@@ -143,7 +174,7 @@ impl Dialog {
     }
 
     /// To another line, all of it selected.
-    fn turn_to(&mut self, i: usize) {
+    pub fn turn_to(&mut self, i: usize) {
         if let Some(line) = self.lines.get_mut(self.focus) {
             line.field.none();
         }
@@ -154,7 +185,7 @@ impl Dialog {
     }
 
     fn walk(&mut self, by: isize) {
-        let n = self.lines.len() + self.stars.is_some() as usize;
+        let n = self.lines.len() + (self.stars.is_some() || self.pad.is_some()) as usize;
         if n > 1 {
             self.turn_to((self.focus as isize + by).rem_euclid(n as isize) as usize);
         }
@@ -171,6 +202,9 @@ impl Dialog {
         match self.lines.get_mut(self.focus) {
             Some(line) => line.field.write(text),
             None => {
+                if let Some(pad) = &mut self.pad {
+                    pad.write(text);
+                }
                 if let (Some([now, _]), Ok(n @ 0..=5)) = (&mut self.stars, text.parse()) {
                     *now = Some(n);
                 }
@@ -180,6 +214,11 @@ impl Dialog {
 }
 
 impl Ui {
+    /// Something goes on that takes a while, and that is seen.
+    pub(super) fn is_looking(&self) -> bool {
+        self.dialog.as_ref().is_some_and(|d| matches!(d.what, What::Looking(..)))
+    }
+
     // ---- opening one ----
 
     /// Is there anything in the way of changing it now? Then that is said.
@@ -278,12 +317,18 @@ impl Ui {
         if let Some(rules) = &d.rules {
             return self.rule_spots(rules);
         }
+        if let Some(choices) = &d.choices {
+            return self.choice_spots(d, choices);
+        }
         let s = |v: f32| (v * self.scale).round();
         let songs = matches!(d.what, What::Edit(_));
-        let (side, high, beside) = (s(20.0), s(30.0), if songs { s(100.0) } else { 0.0 });
+        let (side, high, beside) = (s(20.0), s(30.0), if songs { s(100.0) } else if d.pad.is_some() { s(56.0) } else { 0.0 });
         let top = s(if d.note.is_empty() { 54.0 } else { 78.0 });
         let rows = d.lines.iter().filter(|l| !l.short).count() + d.lines.iter().any(|l| l.short) as usize + d.stars.is_some() as usize;
-        let (w, h) = (s(if songs { 480.0 } else { 430.0 }), top + s(35.0) * rows as f32 + s(62.0));
+        let is_looking = matches!(d.what, What::Looking(..));
+        // As high as a note that the iPod shows, if the window is high enough.
+        let text = if d.pad.is_some() { s((self.size.1 / self.scale - 24.0 - 78.0 - 35.0 - 78.0).clamp(80.0, 300.0)) } else { 0.0 };
+        let (w, h) = (s(if d.pad.is_some() { 560.0 } else if songs { 480.0 } else { 430.0 }), top + s(35.0) * rows as f32 + s(62.0) + if text > 0.0 { text + s(12.0) } else if is_looking { s(16.0) } else { 0.0 });
         let all = Rect::new(((self.size.0 - w) / 2.0).round(), ((self.size.1 - h) / 2.0).round(), w, h);
         let (left, right) = (all.x + side, all.right() - side);
         let mut y = all.y + top;
@@ -301,10 +346,14 @@ impl Ui {
         let lines: Vec<_> = lines.collect();
         let y = lines.last().map_or(y, |(_, r)| r.bottom() + s(5.0));
         let stars = d.stars.map(|_| std::array::from_fn(|i| Rect::new(left + beside + i as f32 * s(28.0), y, s(28.0), high)));
+        let pad = d.pad.as_ref().map(|_| Rect::new(left, y, right - left, text));
         let bottom = all.bottom() - s(16.0) - s(32.0);
         let go = Rect::new(right - s(110.0), bottom, s(110.0), s(32.0));
+        if is_looking {
+            return Spots { all, lines, stars, cancel: Rect::new(right - s(96.0), bottom, s(96.0), s(32.0)), go: Rect::default(), other: None, rules: None, choices: None, pad };
+        }
         let other = (!d.only_there.is_empty()).then(|| Rect::new(left, bottom, s(150.0), s(32.0)));
-        Spots { all, lines, stars, cancel: Rect::new(go.x - s(10.0) - s(96.0), bottom, s(96.0), s(32.0)), go, other, rules: None }
+        Spots { all, lines, stars, cancel: Rect::new(go.x - s(10.0) - s(96.0), bottom, s(96.0), s(32.0)), go, other, rules: None, choices: None, pad }
     }
 
     #[cfg(test)]
@@ -312,16 +361,21 @@ impl Ui {
         self.spots(self.dialog.as_ref()?).other
     }
 
+    #[cfg(test)]
+    pub(super) fn dialog_pad(&self) -> Option<Rect> {
+        self.spots(self.dialog.as_ref()?).pad
+    }
+
     /// None if the mouse is beside it.
     pub(super) fn dialog_hit(&self, d: &Dialog, p: (f32, f32)) -> Option<Hit> {
         let at = self.spots(d);
-        let field = at.lines.iter().position(|(_, r)| r.has(p)).map(|i| Hit::Field(i as u8));
+        let field = at.lines.iter().map(|l| l.1).chain(at.pad).position(|r| r.has(p)).map(|i| Hit::Field(i as u8));
         let star = at.stars.iter().flatten().position(|r| r.has(p)).map(|i| Hit::Star(i as u8 + 1));
         at.all.has(p).then(|| match () {
             () if at.cancel.has(p) => Hit::Cancel,
             () if at.go.has(p) => Hit::Go,
             () if at.other.is_some_and(|r| r.has(p)) => Hit::Other,
-            () => field.or(star).or_else(|| self.rule_hit(at.rules.as_ref()?, p)).unwrap_or(Hit::Question),
+            () => field.or(star).or_else(|| self.rule_hit(at.rules.as_ref()?, p)).or_else(|| self.choice_hit(d.choices.as_ref()?, at.choices.as_ref()?, p)).unwrap_or(Hit::Question),
         })
     }
 
@@ -332,8 +386,9 @@ impl Ui {
         let shift = self.shift;
         let Some(d) = &mut self.dialog else { return };
         match hit {
-            Hit::Cancel => self.dialog = None,
+            Hit::Cancel => self.leave_dialog(),
             Hit::Go => self.finish(acts),
+            Hit::Other if d.only_there.is_empty() => self.new_note(),
             Hit::Other => {
                 let songs = std::mem::take(&mut d.only_there);
                 self.dialog = None;
@@ -341,6 +396,18 @@ impl Ui {
             }
             Hit::Field(i) => {
                 let i = i as usize;
+                if i == d.lines.len() {
+                    d.turn_to(i);
+                    self.held = hit;
+                    self.in_pad(p, |pad, at, s| {
+                        pad.click(at, shift, s);
+                        if double {
+                            pad.click_twice();
+                        }
+                    });
+                    self.hover = hit;
+                    return;
+                }
                 if d.focus != i {
                     d.turn_to(i);
                     // A number is written anew, not into: there is no room for more digits.
@@ -358,8 +425,9 @@ impl Ui {
                 d.give(n);
             }
             Hit::AllOrAny | Hit::RuleSort | Hit::RuleAdd | Hit::RuleField(_) | Hit::RuleIs(_) | Hit::RuleOut(_) => self.click_rules(hit),
-            // Beside it: nothing that was written is lost that way.
-            Hit::None if d.lines.is_empty() => self.dialog = None,
+            Hit::Choice(_) | Hit::ChoiceMore(_) | Hit::ChoiceOut(_) => self.click_choice(hit),
+            // Beside it: nothing that was written is lost that way, or what took long to find.
+            Hit::None if d.lines.is_empty() && !matches!(d.what, What::Cure(_) | What::Tidy(..)) => self.leave_dialog(),
             _ => {}
         }
         self.hover = self.hit(p);
@@ -373,12 +441,24 @@ impl Ui {
         self.dialog = Some(d);
     }
 
+    fn in_pad(&mut self, p: (f32, f32), does: impl FnOnce(&mut Pad, (f32, f32), f32)) {
+        let Some(mut d) = self.dialog.take() else { return };
+        if let (Some(r), s) = (self.spots(&d).pad, self.scale) && let Some(pad) = &mut d.pad {
+            let room = pad::pad_room(r, s);
+            does(pad, (p.0 - room.x, p.1 - room.y), s);
+        }
+        self.dialog = Some(d);
+    }
+
     /// Where a field's letters are.
     fn inner(&self, field: Rect) -> Rect {
         field.inset((9.0 * self.scale).round(), 0.0)
     }
 
     pub(super) fn drag_field(&mut self, i: usize, p: (f32, f32)) {
+        if self.dialog.as_ref().is_some_and(|d| i == d.lines.len()) {
+            return self.in_pad(p, |pad, at, s| pad.click(at, true, s));
+        }
         self.in_field(i, p, |f, x| f.click(x, true));
     }
 
@@ -395,16 +475,39 @@ impl Ui {
 
     fn key_of_dialog(&mut self, key: Key, acts: &mut Vec<Act>) {
         let (shift, control) = (self.shift, self.control);
+        if self.choice_key(key) {
+            return;
+        }
         let Some(d) = &mut self.dialog else { return };
+        // In a text Enter is a new line; with Ctrl it is for the button.
+        if d.focus == d.lines.len() && let Some(pad) = d.pad.as_mut().filter(|_| key != Key::Enter || !control) {
+            if pad.key(key, shift, control) {
+                return;
+            }
+            if matches!(key, Key::Copy | Key::Cut) {
+                let text = pad.field.selected();
+                if !text.is_empty() {
+                    acts.push(Act::Clip(text.replace('\n', "\r\n")));
+                    if key == Key::Cut {
+                        pad.erase(false, false);
+                    }
+                }
+                return;
+            }
+        }
+        // There is nothing to say yes to.
+        if key == Key::Enter && d.buttons().1.is_none() {
+            return if d.choices.is_some() { self.leave_dialog() };
+        }
         // A question alone: the keys go from one button to the other.
-        if d.lines.is_empty() && matches!(key, Key::Tab | Key::Left | Key::Right | Key::Up | Key::Down) {
+        if d.lines.is_empty() && d.choices.is_none() && matches!(key, Key::Tab | Key::Left | Key::Right | Key::Up | Key::Down) {
             d.careful = !d.careful;
             return;
         }
         match key {
-            Key::Enter if d.careful => return self.dialog = None,
+            Key::Enter if d.careful => return self.leave_dialog(),
             Key::Enter => return self.finish(acts),
-            Key::Escape => return self.dialog = None,
+            Key::Escape => return self.leave_dialog(),
             Key::Tab => return d.walk(if shift { -1 } else { 1 }),
             Key::Up => return d.walk(-1),
             Key::Down => return d.walk(1),
@@ -447,7 +550,19 @@ impl Ui {
     /// The button at the right.
     fn finish(&mut self, acts: &mut Vec<Act>) {
         let Some(d) = self.dialog.take_if(|d| d.is_ready()) else { return };
-        if !self.may_change(&d.place) {
+        match d.what {
+            What::Notes(_) => return,
+            What::Note(..) | What::NoteOut(..) => return self.finish_note(d, acts),
+            _ => {}
+        }
+        // Going back to another list is for one that is damaged, too.
+        let copied = || d.place.as_ref().and_then(|root| self.is_copied(root)).filter(|_| matches!(d.what, What::Back));
+        if let Some(why) = copied() {
+            self.say(why);
+            self.dialog = Some(d);
+            return;
+        }
+        if !matches!(d.what, What::Back) && !self.may_change(&d.place) {
             self.dialog = Some(d);
             return;
         }
@@ -458,10 +573,10 @@ impl Ui {
         acts.extend(d.change().map(|c| Act::Change(place, c)));
     }
 
-    /// The iPod it is about has gone.
+    /// The iPod it is about has gone. What was written into a note stays: it may come back.
     pub(super) fn check_dialog(&mut self) {
         let ipods = &self.ipods;
-        self.dialog.take_if(|d| d.place.as_ref().is_some_and(|p| ipods.iter().all(|(i, _)| i.root != *p)));
+        self.dialog.take_if(|d| !matches!(d.what, What::Note(..)) && d.place.as_ref().is_some_and(|p| ipods.iter().all(|(i, _)| i.root != *p)));
     }
 
     // ---- the look ----
@@ -471,6 +586,14 @@ impl Ui {
         let (s, at) = (self.scale, self.spots(&d));
         let k = self.motion.at(Thing::Dialog, 1.0);
         c.fill(c.whole(), rgb(5, 8, 16).alpha(0.55 * k));
+        if let What::Looking(_, since, before) = &mut d.what && since.elapsed() < SOON {
+            if let Some(before) = before {
+                let at = self.spots(before);
+                self.paint_spots(c, before, &at);
+            }
+            self.dialog = Some(d);
+            return;
+        }
         c.veiled(at.all, k, 10.0 * (1.0 - k) * s, |c| self.paint_spots(c, &mut d, &at));
         self.dialog = Some(d);
     }
@@ -480,10 +603,28 @@ impl Ui {
         c.round(at.all, 12.0 * s, PANEL);
         c.outline(at.all, 12.0 * s, rgb(70, 82, 120));
         let line = |y: f32| Rect::new(at.all.x + 20.0 * s, at.all.y + y * s, at.all.w - 40.0 * s, 24.0 * s);
-        c.text(self.font(17.0, Weight::Semibold), &d.title, line(15.0), TEXT, Align::Left);
-        c.text(self.font(14.0, Weight::Regular), &d.note, line(42.0), if d.warns { WARN } else { SUBTLE }, Align::Left);
+        let (title, note) = d.choices.as_ref().and_then(|c| c.about()).unwrap_or((&d.title, &d.note));
+        c.text(self.font(17.0, Weight::Semibold), title, line(15.0), TEXT, Align::Left);
+        c.text(self.font(14.0, Weight::Regular), note, line(42.0), if d.warns { WARN } else { SUBTLE }, Align::Left);
         let ready = d.is_ready();
         self.paint_rules(c, d, at);
+        if let (Some(all), Some(at)) = (&d.choices, &at.choices) {
+            self.paint_choices(c, all, at);
+        }
+        if let (Some(pad), Some(r)) = (&mut d.pad, at.pad) {
+            self.paint_pad(c, pad, r, d.focus == d.lines.len());
+            let size = notes::size(&pad.field.text());
+            let kb = if size == 0 { 0.0 } else { (size as f64 / 1024.0).max(0.1) };
+            let (said, color) = if size > notes::MOST { (format!("{kb:.1} KB: the iPod shows only the first 4"), WARN) } else { (format!("{kb:.1} of 4 KB"), FAINT) };
+            c.text(self.font(13.0, Weight::Regular), &said, Rect::new(r.x, at.cancel.y, at.cancel.x - r.x - 12.0 * s, at.cancel.h), color, Align::Left);
+        }
+        if let What::Looking(_, since, _) = &d.what {
+            // It goes from side to side: how long it will take isn't known.
+            let r = Rect::new(at.all.x + 20.0 * s, at.all.y + 58.0 * s, at.all.w - 40.0 * s, 4.0 * s);
+            c.round(r, 2.0 * s, BORDER);
+            let to = 0.5 - 0.5 * (since.elapsed().as_secs_f32() * 2.2).cos();
+            c.round(Rect::new(r.x + to * r.w * 0.7, r.y, r.w * 0.3, r.h), 2.0 * s, ACCENT);
+        }
         for (i, (l, (name, r))) in d.lines.iter_mut().zip(&at.lines).enumerate().filter(|(_, (_, (_, r)))| r.w > 0.0) {
             c.text(self.font(13.5, Weight::Regular), l.name, *name, SUBTLE, Align::Left);
             self.paint_field(c, l, *r, d.focus == i);
@@ -503,10 +644,15 @@ impl Ui {
                 c.text(self.font(13.0, Weight::Regular), "different ones", Rect::new(all[4].right() + 6.0 * s, all[0].y, 120.0 * s, all[0].h), FAINT, Align::Left);
             }
         }
-        self.button(c, at.cancel, None, "Cancel", Hit::Cancel, d.careful, false);
-        self.button(c, at.go, None, d.button, Hit::Go, !d.careful, !ready);
-        if let Some(r) = at.other {
-            self.button(c, r, Some(Icon::Down), if d.only_there.len() == 1 { "Copy it first…" } else { "Copy them first…" }, Hit::Other, false, false);
+        let (cancel, go, other) = d.buttons();
+        if let Some(text) = cancel {
+            self.button(c, at.cancel, None, text, Hit::Cancel, d.careful, false);
+        }
+        if let Some(text) = go {
+            self.button(c, at.go, None, text, Hit::Go, !d.careful, !ready);
+        }
+        if let (Some(text), Some(r)) = (other, at.other) {
+            self.button(c, r, Some(if d.only_there.is_empty() { Icon::Plus } else { Icon::Down }), text, Hit::Other, false, false);
         }
     }
 

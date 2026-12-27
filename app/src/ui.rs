@@ -1,6 +1,7 @@
 //! What is in the window: where it is, how it looks, and what a click or a key means. It knows no window and no
 //! player; what they must do is returned as [`Act`]s.
 
+use crate::care::{Care, Seen};
 use crate::change::{Change, Edit, ListName};
 use crate::copy::{self, Order};
 use crate::draw::{Align, Canvas, Color, Icon, Rect, mix, picture, rgb};
@@ -19,7 +20,9 @@ use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 
 mod carry;
+mod choices;
 mod chosen;
+mod device;
 mod dialog;
 mod field;
 mod files;
@@ -28,6 +31,7 @@ mod grid;
 mod menu;
 pub mod mini;
 mod motion;
+mod pad;
 mod pages;
 mod prefs;
 mod question;
@@ -91,8 +95,9 @@ pub enum View {
     Artist(String),
     Playlists,
     Playlist(String),
-    /// Only on an iPod: the songs in its "Music" folder.
+    /// Only on an iPod: the songs in its "Music" folder, and what it is itself.
     Files,
+    Device,
 }
 
 /// The pages of this computer, as they stand in the rail.
@@ -152,6 +157,7 @@ enum Rows {
     Groups(Vec<Group>),
     Home(Vec<pages::Part>),
     Heard(pages::Heard),
+    Device(device::Device),
 }
 
 impl Rows {
@@ -159,7 +165,7 @@ impl Rows {
         match self {
             Rows::Songs(s) => s.len(),
             Rows::Groups(g) => g.len(),
-            Rows::Home(_) | Rows::Heard(_) => 0,
+            Rows::Home(_) | Rows::Heard(_) | Rows::Device(_) => 0,
         }
     }
 }
@@ -223,6 +229,11 @@ pub enum Act {
     Fetch(PathBuf, PathBuf, Order),
     StopCopying,
     Eject(PathBuf),
+    /// Something for that iPod that takes a while; what comes of it is for [`Ui::told`].
+    Care(PathBuf, Care),
+    /// Its drive in the Explorer; and a text file that says what it is.
+    Explore(PathBuf),
+    Report(PathBuf),
     /// So many stars for a song of this computer.
     Rate(Arc<Track>, u8),
     /// To a playlist, or to what an iPod says of its songs.
@@ -325,6 +336,10 @@ pub enum Hit {
     CopyOne,
     CopyAll,
     Cancel,
+    /// In a question about several things: one of them, what it is about, and away with it.
+    Choice(u16),
+    ChoiceMore(u16),
+    ChoiceOut(u16),
     /// In other questions: a line to write in, one of five stars, "do it", and something else first.
     Field(u8),
     Star(u8),
@@ -750,7 +765,7 @@ impl Ui {
     /// What there is to see on the iPod that is shown.
     fn tabs(&self) -> Vec<View> {
         let Some(ipod) = self.ipod() else { return vec![] };
-        let more = [(View::Playlists, ipod.playlists.is_empty() && ipod.refuses.is_some()), (View::Files, ipod.files.is_empty()), (View::Heard, !self.shelf().is_heard)];
+        let more = [(View::Playlists, ipod.playlists.is_empty() && ipod.refuses.is_some()), (View::Files, ipod.files.is_empty()), (View::Heard, !self.shelf().is_heard), (View::Device, false)];
         [View::Songs, View::Albums, View::Artists].into_iter().chain(more.into_iter().filter(|m| !m.1).map(|m| m.0)).collect()
     }
 
@@ -763,6 +778,7 @@ impl Ui {
             View::Artists => ("Artists", 39.0, Some(counts[2])),
             View::Playlists => ("Playlists", 49.0, Some(ipod.map_or(0, |i| i.playlists.len()))),
             View::Heard => ("Listening", 53.0, None),
+            View::Device => ("iPod", 27.0, None),
             _ => ("Folder", 39.0, Some(ipod.map_or(0, |i| i.files.len()))),
         };
         (name, wide, n, n.map_or(0.0, |n| 6.0 + 7.4 * n.to_string().len() as f32))
@@ -825,6 +841,17 @@ impl Ui {
         }
     }
 
+    pub fn open_page(&mut self, view: View) {
+        if self.tabs().contains(&view) {
+            self.turn(view);
+        }
+    }
+
+    /// The iPod that is shown.
+    pub fn root(&self) -> Option<PathBuf> {
+        self.ipod().map(|i| i.root.clone())
+    }
+
     fn turn(&mut self, view: View) {
         self.turn_to(self.on, view, false);
     }
@@ -876,6 +903,7 @@ impl Ui {
                 Rows::Home(self.make_home())
             }
             View::Heard => Rows::Heard(self.make_heard()),
+            View::Device => Rows::Device(self.make_device()),
             View::Songs => Rows::Songs(self.sorted(self.shelf().tracks.iter().filter(|t| found(&t.words)).cloned().collect())),
             view @ (View::Album(_) | View::Artist(_) | View::Playlist(_)) => Rows::Songs(self.songs_in(view).into_iter().filter(|t| found(&t.words)).collect()),
             View::Files => Rows::Songs(self.sorted(self.ipod().map_or(vec![], |d| d.files.iter().filter(|t| found(&t.words)).cloned().collect()))),
@@ -1508,6 +1536,7 @@ impl Ui {
             }
             Hit::Question | Hit::CopyOne | Hit::CopyAll | Hit::Cancel | Hit::Field(_) | Hit::Star(_) | Hit::Go | Hit::Other | Hit::Menu(_) | Hit::MenuEdge => {}
             Hit::AllOrAny | Hit::RuleSort | Hit::RuleAdd | Hit::RuleField(_) | Hit::RuleIs(_) | Hit::RuleOut(_) => {}
+            Hit::Choice(_) | Hit::ChoiceMore(_) | Hit::ChoiceOut(_) => {}
             Hit::Column(i) => {
                 // Of stars and plays the most come first.
                 self.sort = (i, if self.sort.0 == i { !self.sort.1 } else { i > 3 });
@@ -1607,6 +1636,7 @@ impl Ui {
         } else if self.is_asking() && !matches!(self.hover, Hit::Volume | Hit::Mute) {
             // Not the list under it.
             self.scroll_rules(steps);
+            self.scroll_choices(steps);
         } else if let Hit::Band(i) = self.hover {
             self.set_band(i, self.sound.bands[i as usize] + steps * 0.5, acts);
         } else if self.hover == Hit::FadeSeconds {
@@ -1770,7 +1800,7 @@ impl Ui {
                 let i = self.selected.or(songs.iter().position(|t| !t.gone)).unwrap_or(0);
                 self.play(i, acts);
             }
-            (None, Rows::Home(_) | Rows::Heard(_)) => {
+            (None, Rows::Home(_) | Rows::Heard(_) | Rows::Device(_)) => {
                 let songs: Vec<_> = self.sorted(self.shelf().tracks.iter().filter(|t| !t.gone).cloned().collect());
                 if !songs.is_empty() {
                     acts.push(Act::Play(songs, 0));
@@ -2039,6 +2069,7 @@ impl Ui {
             _ if let Some(ipod) = device => (Icon::Ipod, ipod.name.clone()),
             View::Home => (Icon::Home, "Home".to_string()),
             View::Heard => (Icon::Bars, "Listening".into()),
+            View::Device => (Icon::Ipod, String::new()),
             View::Songs | View::Files => (Icon::Note, "All songs".into()),
             View::Playlists => (Icon::List, "Playlists".into()),
             View::Albums => (Icon::Disc, "Albums".into()),
@@ -2528,7 +2559,7 @@ mod tests {
                 let l = ui.places();
                 let bar: Vec<Rect> = [l.art].into_iter().chain(l.tabs.first().copied()).chain([l.captions, l.list]).collect();
                 assert!(bar.windows(2).all(|p| p[0].bottom() <= p[1].y) && l.tabs.windows(2).all(|p| p[0].right() < p[1].x), "{w} {h} {scale}: {bar:?}");
-                assert!(l.tabs.iter().zip(ui.tabs()).all(|(t, v)| t.w >= (ui.tab_text(&v).1 + 20.0) * scale - 1.0 && t.right() <= l.captions.right() && t.bottom() < l.captions.y) && l.tabs.len() == if ipods > 0 { 6 } else { 0 });
+                assert!(l.tabs.iter().zip(ui.tabs()).all(|(t, v)| t.w >= (ui.tab_text(&v).1 + 20.0) * scale - 1.0 && t.right() <= l.captions.right() && t.bottom() < l.captions.y) && l.tabs.len() == if ipods > 0 { 7 } else { 0 }, "{w} {h} {scale}: {:?}", l.tabs);
                 let t = ui.strip();
                 let mut strip: Vec<Rect> = [t.logo].into_iter().chain(t.buttons.map(|b| b.1)).chain([t.deck]).chain(t.tools.iter().map(|b| b.1)).chain(t.volume).chain(t.window.iter().map(|b| b.1)).collect();
                 strip.sort_by(|a, b| a.x.total_cmp(&b.x));

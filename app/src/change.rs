@@ -3,11 +3,16 @@
 
 use crate::copy;
 use crate::days;
+use crate::doctor::{self, Cure};
+use crate::ipod;
 use crate::left::Left;
 use crate::library::Track;
 use crate::smart::{self, Put, Smart};
+use crate::tidy::{self, Fix};
 use mixtape_core::Error;
+use mixtape_core::device::Device;
 use mixtape_core::edit::TrackEdit;
+use mixtape_core::put::{self, Writer};
 use mixtape_core::read::Library;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -50,6 +55,12 @@ pub enum Change {
     Edit(Vec<Arc<Track>>, Edit),
     /// Off the iPod, with their files.
     DeleteSongs(Vec<Arc<Track>>),
+    /// Songs without a file, songs that are there twice, and files without a song go.
+    Cure(Cure),
+    /// These tags are written in the other way.
+    Tidy(Vec<Fix>),
+    /// The list as it was before the last change; or else before the very first one.
+    Restore { first: bool },
 }
 
 /// One that is being written.
@@ -76,6 +87,16 @@ impl Drop for Changing {
 fn apply(root: &Path, change: &Change, smarts: &[Smart], data: &Path) -> Result<String, String> {
     // One of them says where a good list is: it must be heard.
     let there = |why: Error| if root.join("iPod_Control").is_dir() || matches!(why, Error::NotRestored(_)) { why.to_string() } else { "The iPod was disconnected".into() };
+    if let Change::Restore { first } = change {
+        // The one that is there may be damaged: that is no reason not to go back.
+        if !ipod::may_write(root) {
+            return Err("This is a test: a real iPod is only read".into());
+        }
+        let kept = std::fs::read(&copies(root)[*first as usize]).map_err(|_| "That copy of the song list isn't there any more".to_string())?;
+        let device = Device::find(root, ipod::space(root).map_or(0, |s| s.1)).ok_or("The iPod isn't there")?;
+        let songs = put::go_back(device, &kept).map_err(there)?;
+        return Ok(format!("The earlier song list is back, with {}", count(songs)));
+    }
     let mut writer = copy::open(root)?;
     let library = writer.library().map_err(there)?;
     if let Change::DeleteSongs(songs) = change {
@@ -124,6 +145,23 @@ fn apply(root: &Path, change: &Change, smarts: &[Smart], data: &Path) -> Result<
         smart::refresh(&mut writer, smarts, days::now());
         writer.save().map_err(there)?;
         return Ok(done);
+    }
+    if let Change::Cure(wish) = change {
+        return cure(writer, wish, smarts, data).map_err(there);
+    }
+    if let Change::Tidy(fixes) = change {
+        let edits = tidy::edits(&library.tracks, fixes);
+        for (id, new) in &edits {
+            if !writer.database().edit_track(*id, &tidy::edit(new)) {
+                return Err("Its song list doesn't let these songs be changed".into());
+            }
+        }
+        if edits.is_empty() {
+            return Err("There was nothing left to tidy".into());
+        }
+        smart::refresh(&mut writer, smarts, days::now());
+        writer.save().map_err(there)?;
+        return Ok(if edits.len() == 1 { "1 song was tidied".into() } else { format!("{} were tidied", count(edits.len())) });
     }
     let db = writer.database();
     let list = |(pid, name): &ListName| library.playlists.iter().find(|p| p.pid == *pid && *pid != 0 && !p.is_master).ok_or_else(|| gone(name));
@@ -209,11 +247,69 @@ fn apply(root: &Path, change: &Change, smarts: &[Smart], data: &Path) -> Result<
                 all => format!("{} were changed", count(all.len())),
             }
         }
-        Change::DeleteSongs(_) | Change::Smart(_) | Change::Refresh(_) => unreachable!("done above"),
+        Change::DeleteSongs(_) | Change::Smart(_) | Change::Refresh(_) | Change::Cure(_) | Change::Tidy(_) | Change::Restore { .. } => unreachable!("done above"),
     };
     smart::refresh(&mut writer, smarts, days::now());
     writer.save().map_err(there)?;
     Ok(done)
+}
+
+impl Change {
+    /// The files that go with it: nothing may play them.
+    pub fn files(&self, root: &Path) -> Vec<PathBuf> {
+        match self {
+            Change::DeleteSongs(songs) => songs.iter().map(|t| t.path.clone()).collect(),
+            Change::Cure(cure) => cure.files(root),
+            _ => vec![],
+        }
+    }
+}
+
+/// The copies of an iPod's list that are kept beside it: from before the last change, and from before the very first.
+pub fn copies(root: &Path) -> [PathBuf; 2] {
+    ["iTunesDB.bak", "iTunesDB.original"].map(|name| root.join("iPod_Control").join("iTunes").join(name))
+}
+
+/// What was found is looked for once more: only what is still so is put right.
+fn cure(mut writer: Writer, wish: &Cure, smarts: &[Smart], data: &Path) -> Result<String, Error> {
+    let refused = |why: String| Error::Refused(why);
+    let mut left = Left::clean(data, &writer);
+    let library = writer.library()?;
+    let now = doctor::still(wish, &doctor::examine(writer.device(), &library, false).map_err(refused)?);
+    let extra: Vec<_> = now.copies.iter().flat_map(|c| &c.1).collect();
+    if now == Cure::default() {
+        return Err(refused("There was nothing left to put right".into()));
+    }
+    // Nothing names these: they go at once, and make room.
+    let strays: Vec<_> = now.strays.iter().map(|s| (s.location.clone(), s.size.min(u32::MAX as u64) as u32)).collect();
+    let stuck = writer.clean(strays).len();
+    doctor::merge(&mut writer, &now.copies).map_err(refused)?;
+    let ids: HashSet<u32> = now.missing.iter().chain(extra.iter().copied()).map(|t| t.id).collect();
+    left.add(writer.remove(&ids)?);
+    smart::refresh(&mut writer, smarts, days::now());
+    let root = writer.device().root.clone();
+    let saved = writer.save();
+    if root.join("iPod_Control").is_dir() && saved.as_ref().is_ok_and(|s| s.left == 0) {
+        left.settle();
+    }
+    let still = saved?.left + stuck;
+    let several = |n: usize, one: &str, all: &str| (n > 0).then(|| if n == 1 { format!("1 {one}") } else { format!("{n} {all}") });
+    let done = [
+        several(now.missing.len(), "song without a file", "songs without a file"),
+        several(extra.len(), "copy", "copies"),
+        several(now.strays.len() - stuck, "stray file", "stray files"),
+    ];
+    let done: Vec<String> = done.into_iter().flatten().collect();
+    let done = match &done[..] {
+        [] => "Nothing could be deleted".to_string(),
+        [one] => format!("Gone from the iPod: {one}"),
+        [all @ .., last] => format!("Gone from the iPod: {} and {last}", all.join(", ")),
+    };
+    Ok(match still {
+        0 => done,
+        1 => format!("{done}. One file couldn't be deleted"),
+        n => format!("{done}. {n} files couldn't be deleted"),
+    })
 }
 
 pub fn gone(list: &str) -> String {

@@ -5,7 +5,7 @@ use crate::ipod;
 const DAY: i64 = 86_400;
 const NOW: i64 = 1_800_000_000;
 
-fn rule(field: Field, is: Is, value: &str) -> Rule {
+fn rule(field: Field, is: How, value: &str) -> Rule {
     Rule { field, is, value: value.into() }
 }
 
@@ -33,22 +33,22 @@ fn what_rules_mean() {
     use Field::*;
     let one = |field, is, value: &str| found(&[rule(field, is, value)], true);
     // Texts: upper and lower case are the same, accents are not.
-    assert_eq!((one(Title, Is::Contains, " IC "), one(Title, Is::Is, "ALMA"), one(Title, Is::StartsWith, "dI"), one(Title, Is::Contains, "beka")), (vec![3], vec![2], vec![4], vec![]));
-    assert_eq!((one(Title, Is::IsNot, "alma"), one(Title, Is::NotContains, "a"), one(Genre, Is::Contains, "roll").len()), (vec![1, 3, 4], vec![4], 4));
+    assert_eq!((one(Title, How::Contains, " IC "), one(Title, How::Is, "ALMA"), one(Title, How::StartsWith, "dI"), one(Title, How::Contains, "beka")), (vec![3], vec![2], vec![4], vec![]));
+    assert_eq!((one(Title, How::IsNot, "alma"), one(Title, How::NotContains, "a"), one(Genre, How::Contains, "roll").len()), (vec![1, 3, 4], vec![4], 4));
     // Nothing asked keeps nobody out; "is nothing" finds those without.
-    for is in [Is::Contains, Is::NotContains, Is::StartsWith] {
+    for is in [How::Contains, How::NotContains, How::StartsWith] {
         assert_eq!(one(Artist, is, "").len(), 4);
     }
-    assert_eq!((one(Comment, Is::Is, "").len(), one(Genre, Is::Is, "").len()), (4, 0));
+    assert_eq!((one(Comment, How::Is, "").len(), one(Genre, How::Is, "").len()), (4, 0));
     // Numbers, and what is none.
-    assert_eq!((one(PlayCount, Is::AtLeast, "3"), one(PlayCount, Is::More, "3"), one(PlayCount, Is::AtMost, "3"), one(PlayCount, Is::Less, "3")), (vec![1, 3, 4], vec![3], vec![1, 2, 4], vec![2]));
-    assert_eq!((one(Year, Is::Is, "1992"), one(Rating, Is::IsNot, "4"), one(Bitrate, Is::More, "255,5"), one(Year, Is::AtLeast, "x"), one(Year, Is::IsNot, "")), (vec![2], vec![1, 2], vec![2, 3, 4], vec![], vec![]));
+    assert_eq!((one(PlayCount, How::AtLeast, "3"), one(PlayCount, How::More, "3"), one(PlayCount, How::AtMost, "3"), one(PlayCount, How::Less, "3")), (vec![1, 3, 4], vec![3], vec![1, 2, 4], vec![2]));
+    assert_eq!((one(Year, How::Is, "1992"), one(Rating, How::IsNot, "4"), one(Bitrate, How::More, "255,5"), one(Year, How::AtLeast, "x"), one(Year, How::IsNot, "")), (vec![2], vec![1, 2], vec![2, 3, 4], vec![], vec![]));
     // Days: one that never was isn't in the last ones.
-    assert_eq!((one(DateAdded, Is::Within, "10"), one(DateAdded, Is::NotWithin, "10"), one(LastPlayed, Is::Within, "1"), one(LastPlayed, Is::NotWithin, "1")), (vec![2, 3], vec![1, 4], vec![1], vec![2, 3, 4]));
+    assert_eq!((one(DateAdded, How::Within, "10"), one(DateAdded, How::NotWithin, "10"), one(LastPlayed, How::Within, "1"), one(LastPlayed, How::NotWithin, "1")), (vec![2, 3], vec![1, 4], vec![1], vec![2, 3, 4]));
     // What this version doesn't know.
-    assert!(one(Year, Is::Contains, "1992").is_empty() && one(Title, Is::Unknown, "a").is_empty());
+    assert!(one(Year, How::Contains, "1992").is_empty() && one(Title, How::Unknown, "a").is_empty());
 
-    let (a, b) = (rule(PlayCount, Is::Is, "3"), rule(Rating, Is::Is, "4"));
+    let (a, b) = (rule(PlayCount, How::Is, "3"), rule(Rating, How::Is, "4"));
     assert_eq!((found(&[a.clone(), b.clone()], true), found(&[a, b], false), found(&[], true).len(), found(&[], false).len()), (vec![4], vec![1, 3, 4], 4, 4));
 }
 
@@ -65,9 +65,9 @@ fn their_order_and_their_limit() {
 
 #[test]
 fn what_they_say_of_themselves() {
-    let two = Smart { match_all: true, rules: vec![rule(Field::Rating, Is::AtLeast, "4"), rule(Field::DateAdded, Is::Within, "30")], limit: 25, ..Smart::default() };
+    let two = Smart { match_all: true, rules: vec![rule(Field::Rating, How::AtLeast, "4"), rule(Field::DateAdded, How::Within, "30")], limit: 25, ..Smart::default() };
     assert_eq!(two.said(), "stars at least 4 and added in the last 30 days, 25 at most");
-    let any = Smart { match_all: false, limit: 0, rules: vec![rule(Field::Artist, Is::Contains, ""), rule(Field::Genre, Is::Is, "Rock"), rule(Field::Title, Is::IsNot, "")], ..Smart::default() };
+    let any = Smart { match_all: false, limit: 0, rules: vec![rule(Field::Artist, How::Contains, ""), rule(Field::Genre, How::Is, "Rock"), rule(Field::Title, How::IsNot, "")], ..Smart::default() };
     assert_eq!((any.said().as_str(), Smart::default().said().as_str()), ("genre is “Rock” or title isn't “”", "all songs"));
     assert!(Smart::usual().iter().all(|s| s.pid != 0 && s.rules.iter().all(Rule::is_good)) && Smart::usual()[0].pid != Smart::usual()[0].pid);
 }
@@ -86,9 +86,9 @@ fn they_are_taken_over_and_kept() {
     let mut smarts = Smarts::load(&folder, &other);
     assert_eq!(smarts.all.len(), 2);
     let first = smarts.of(17293822569102704640).unwrap().clone();
-    assert_eq!(first, Smart { pid: 17293822569102704640, name: "Kedvencek".into(), match_all: false, rules: vec![rule(Field::Rating, Is::AtLeast, "4"), rule(Field::LastPlayed, Is::NotWithin, "30")], limit: 25, sort: Sort::MostPlayed });
+    assert_eq!(first, Smart { pid: 17293822569102704640, name: "Kedvencek".into(), match_all: false, rules: vec![rule(Field::Rating, How::AtLeast, "4"), rule(Field::LastPlayed, How::NotWithin, "30")], limit: 25, sort: Sort::MostPlayed });
     let later = smarts.of(5).unwrap();
-    assert_eq!((later.rules[0].field, later.rules[0].is, later.sort), (Field::Artist, Is::Unknown, Sort::Added));
+    assert_eq!((later.rules[0].field, later.rules[0].is, later.sort), (Field::Artist, How::Unknown, Sort::Added));
 
     // Changed here: theirs doesn't come back over it, and what is new there comes.
     assert!(smarts.keep(Smart { limit: 10, ..first.clone() }) && smarts.rename(first.pid, "Legjobbak") && smarts.rename(1, "x"));
@@ -121,7 +121,7 @@ fn an_ipod_gets_them() {
         told.recv().unwrap()
     };
     let titles = |pid: u64| look().playlists.iter().find(|p| p.pid == pid).map(|p| p.songs.iter().map(|t| t.title.clone()).collect::<Vec<_>>());
-    let stars = Smart::new("Csillagos", rule(Field::Rating, Is::AtLeast, "4"), Sort::Title, 0);
+    let stars = Smart::new("Csillagos", rule(Field::Rating, How::AtLeast, "4"), Sort::Title, 0);
     let chance = Smart { sort: Sort::Random, rules: vec![], limit: 3, ..Smart::new("Bármi", Rule::default(), Sort::Random, 3) };
     assert_eq!(apply(Change::Smart(stars.clone()), &[]).unwrap(), "“Csillagos” was made");
     assert_eq!(apply(Change::Smart(chance.clone()), std::slice::from_ref(&stars)).unwrap(), "“Bármi” was made, with 3 songs");
@@ -139,14 +139,14 @@ fn an_ipod_gets_them() {
     assert_eq!(titles(stars.pid).unwrap(), ["Song 5"]);
 
     // Other rules and another name; the old ones are not to win.
-    let other = Smart { name: "Az eleje".into(), rules: vec![rule(Field::Title, Is::IsNot, "Song 5")], limit: 2, ..stars.clone() };
+    let other = Smart { name: "Az eleje".into(), rules: vec![rule(Field::Title, How::IsNot, "Song 5")], limit: 2, ..stars.clone() };
     assert_eq!(apply(Change::Smart(other.clone()), &[]).unwrap(), "“Az eleje” has 2 songs now");
     assert_eq!((titles(stars.pid).unwrap(), look().playlists[0].name.as_str()), (vec!["Song 1".to_string(), "Song 2".into()], "Az eleje"));
     // Nothing new: the list isn't written.
     let before = std::fs::read(&list).unwrap();
     assert_eq!(apply(Change::Refresh(other.clone()), &[]).unwrap(), "“Az eleje” is up to date, with 2 songs");
     assert!(std::fs::read(&list).unwrap() == before);
-    apply(Change::Delete((other.pid, other.name.clone())), &[other.clone()]).unwrap();
+    apply(Change::Delete((other.pid, other.name.clone())), std::slice::from_ref(&other)).unwrap();
     assert!(apply(Change::Refresh(other.clone()), &[]).unwrap_err().contains("isn't there any more") && titles(other.pid).is_none());
     // The master isn't one that rules may fill.
     let master = Smart { pid: 0x90, ..other };

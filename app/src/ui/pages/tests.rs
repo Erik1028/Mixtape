@@ -208,7 +208,7 @@ fn how_much_was_heard() {
     Arc::make_mut(&mut ipod.songs[2]).plays = 3;
     ui.set_ipods(vec![Arc::new(ipod.clone())]);
     assert_eq!(ui.places().tabs.len(), tabs + 1);
-    ui.open_tab(tabs as u8);
+    ui.open_tab(tabs as u8 - 1);
     assert!(matches!(&ui.rows, Rows::Heard(heard) if heard.plays == 3) && ui.on == Some(0));
     // Only what has a file is played from there.
     let artist = at(&mut ui, Spot::Bar(0, 0));

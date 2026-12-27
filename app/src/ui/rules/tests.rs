@@ -1,6 +1,6 @@
 use super::*;
 use crate::ipod::tests::sample;
-use crate::smart::Is;
+use crate::smart::How;
 
 fn ui() -> Ui {
     let mut ui = Ui::new(1.0, (1180.0, 720.0), (1, false));
@@ -13,7 +13,7 @@ fn ui() -> Ui {
     }
     ipod.playlists = vec![List { pid: 7, name: "Kedvencek".into(), songs: ipod.songs[3..].to_vec(), ..List::default() }, List { pid: 8, name: "Sima".into(), songs: ipod.songs[..2].to_vec(), ..List::default() }];
     ui.set_ipods(vec![Arc::new(ipod)]);
-    ui.smarts = vec![Smart { pid: 7, name: "Régi név".into(), match_all: true, rules: vec![Rule { field: Field::Rating, is: Is::AtLeast, value: "3".into() }], limit: 0, sort: Sort::HighestRated }];
+    ui.smarts = vec![Smart { pid: 7, name: "Régi név".into(), match_all: true, rules: vec![Rule { field: Field::Rating, is: How::AtLeast, value: "3".into() }], limit: 0, sort: Sort::HighestRated }];
     ui.show_ipod(0);
     ui.open_tab(3);
     ui
@@ -79,14 +79,14 @@ fn a_new_one_is_made() {
     click(&mut ui, r);
     assert_eq!(ui.menu_texts().len(), 13);
     choose(&mut ui, "Plays");
-    assert_eq!(now(&ui).rules[0], Rule { field: Field::PlayCount, is: Is::AtLeast, value: "1".into() });
+    assert_eq!(now(&ui).rules[0], Rule { field: Field::PlayCount, is: How::AtLeast, value: "1".into() });
     assert_eq!(count(&mut ui), 4);
     // The caret is in the value, all of it selected.
     ui.typed("3");
     let r = more(&ui).rows[0][1];
     click(&mut ui, r);
     choose(&mut ui, "more than");
-    assert_eq!((now(&ui).rules[0].clone(), count(&mut ui)), (Rule { field: Field::PlayCount, is: Is::More, value: "3".into() }, 1));
+    assert_eq!((now(&ui).rules[0].clone(), count(&mut ui)), (Rule { field: Field::PlayCount, is: How::More, value: "3".into() }, 1));
     // One more, with any of them; letters are no number.
     let r = more(&ui).add;
     click(&mut ui, r);
@@ -115,7 +115,7 @@ fn a_new_one_is_made() {
     let r = go(&ui);
     let acts = click(&mut ui, r);
     let [Act::Change(Some(root), Change::Smart(smart))] = &acts[..] else { panic!("{}", acts.len()) };
-    let rules = vec![Rule { field: Field::PlayCount, is: Is::More, value: "3".into() }, Rule { field: Field::Rating, is: Is::AtLeast, value: "2".into() }];
+    let rules = vec![Rule { field: Field::PlayCount, is: How::More, value: "3".into() }, Rule { field: Field::Rating, is: How::AtLeast, value: "2".into() }];
     assert_eq!((root.as_path(), smart), (Path::new("X:/"), &Smart { pid: smart.pid, name: "Sokat hallott".into(), match_all: false, rules, limit: 50, sort: Sort::LeastPlayed }));
     assert!(smart.pid != 0 && ui.dialog.is_none());
 }

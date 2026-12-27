@@ -71,6 +71,10 @@ pub(super) enum Spot {
     Card(usize),
     Bar(usize, usize),
     Note,
+    /// On an iPod's own page: what is said of it, what can be done, and the button for that.
+    Fact(usize),
+    Row(usize),
+    Do(usize),
 }
 
 /// So many songs of each kind.
@@ -124,7 +128,7 @@ fn most(t: &Track) -> (i64, i64) {
 impl Ui {
     /// What is shown is no list.
     pub(super) fn is_page(&self) -> bool {
-        matches!(self.view, View::Home | View::Heard)
+        matches!(self.view, View::Home | View::Heard | View::Device)
     }
 
     pub(super) fn make_home(&self) -> Vec<Part> {
@@ -225,6 +229,7 @@ impl Ui {
         match &self.rows {
             Rows::Home(parts) => parts.is_empty(),
             Rows::Heard(heard) => heard.plays == 0 && heard.cards.is_empty(),
+            Rows::Device(_) => false,
             rows => rows.len() == 0,
         }
     }
@@ -238,6 +243,7 @@ impl Ui {
         let end = match &self.rows {
             Rows::Home(parts) => self.home_spots(parts, list, top, &mut spots),
             Rows::Heard(heard) if !self.is_bare() => self.heard_spots(heard, list, top, &mut spots),
+            Rows::Device(page) => self.device_spots(page, list, top, &mut spots),
             _ => top,
         };
         (spots, end - top)
@@ -310,6 +316,7 @@ impl Ui {
         }
         let does = |spot: &Spot| match (spot, &self.rows) {
             (Spot::Tile(..) | Spot::Song(..), _) => true,
+            (Spot::Do(i), _) => self.does(*i).is_some(),
             (Spot::Bar(i, n), Rows::Heard(heard)) => !matches!(heard.cards[*i].bars[*n].goes, Goes::Stars(_)),
             _ => false,
         };
@@ -335,6 +342,9 @@ impl Ui {
     pub(super) fn click_spot(&mut self, i: usize, acts: &mut Vec<Act>) {
         let list = self.places().list;
         let Some((spot, r)) = self.laid_out(list).0.get(i).copied() else { return };
+        if let Spot::Do(i) = spot {
+            return self.does(i).into_iter().for_each(|does| self.do_care(does, acts));
+        }
         match self.leads_to(spot) {
             Leads::To(on, view) => {
                 let fly = match (spot, &self.rows) {
@@ -385,6 +395,7 @@ impl Ui {
             c.text(self.font(12.0, Weight::Regular), &name.to_uppercase(), r, FAINT, Align::Left);
         };
         match (spot, &self.rows) {
+            (_, Rows::Device(page)) => self.paint_device(c, page, spot, r, hit),
             (Spot::Name(i, n), Rows::Home(parts)) => match &parts[i] {
                 Part::Shelf(shelf) => name(c, &shelf.name, r),
                 Part::Lists(lists) => name(c, &lists[n].name, r),

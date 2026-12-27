@@ -158,6 +158,22 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// A part of a ring, so thick, inside this radius. It goes round once from 0 to 1, beginning at the top.
+    pub fn arc(&mut self, (x, y): (f32, f32), radius: f32, width: f32, from: f32, to: f32, c: Color) {
+        let r = radius - width / 2.0;
+        // Pieces so short that nobody sees that they are straight.
+        let n = (((to - from) * 160.0).ceil() as usize).max(1);
+        let mut line = PathBuilder::new();
+        for i in 0..=n {
+            let angle = (from + (to - from) * i as f32 / n as f32) * std::f32::consts::TAU;
+            let (x, y) = (x + r * angle.sin(), y - r * angle.cos());
+            if i == 0 { line.move_to(x, y) } else { line.line_to(x, y) }
+        }
+        if let Some(path) = line.finish().filter(|_| to > from) {
+            self.pixels.stroke_path(&path, &paint(c), &Stroke { width, ..Stroke::default() }, Transform::from_translate(0.0, self.lower), None);
+        }
+    }
+
     pub fn image(&mut self, image: &Pixmap, x: f32, y: f32, opacity: f32) {
         let how = PixmapPaint { opacity, ..PixmapPaint::default() };
         self.pixels.draw_pixmap(x.round() as i32, (y + self.lower).round() as i32, image.as_ref(), &how, Transform::identity(), None);
@@ -357,6 +373,7 @@ pub enum Icon {
     /// An arrow into a tray.
     Down,
     Back,
+    Tick,
     /// There is more behind it, or under it.
     More,
     Unfold,
@@ -546,6 +563,7 @@ impl Icon {
                 shape(&mut f, &points, true);
             }
             Icon::Back => shape(&mut l, &[(10.0, 3.0), (5.0, 8.0), (10.0, 13.0)], false),
+            Icon::Tick => shape(&mut l, &[(2.8, 8.4), (6.4, 12.0), (13.2, 4.6)], false),
             Icon::More => shape(&mut l, &[(6.0, 3.0), (11.0, 8.0), (6.0, 13.0)], false),
             Icon::Unfold => shape(&mut l, &[(3.0, 5.5), (8.0, 10.5), (13.0, 5.5)], false),
             Icon::Minimize => shape(&mut l, &[(2.6, 8.0), (13.4, 8.0)], false),

@@ -31,7 +31,7 @@ pub struct Smart {
 pub struct Rule {
     pub field: Field,
     #[serde(rename = "Op")]
-    pub is: Is,
+    pub is: How,
     pub value: String,
 }
 
@@ -66,7 +66,7 @@ pub enum Kind {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Is {
+pub enum How {
     #[default]
     Contains,
     NotContains,
@@ -121,11 +121,11 @@ impl Field {
 
 impl Kind {
     /// What can be asked of it; the first is the usual one.
-    pub fn all(self) -> &'static [(Is, &'static str)] {
+    pub fn all(self) -> &'static [(How, &'static str)] {
         match self {
-            Kind::Text => &[(Is::Contains, "contains"), (Is::NotContains, "doesn't contain"), (Is::Is, "is"), (Is::IsNot, "isn't"), (Is::StartsWith, "begins with")],
-            Kind::Number | Kind::Stars => &[(Is::AtLeast, "at least"), (Is::AtMost, "at most"), (Is::Is, "is"), (Is::IsNot, "isn't"), (Is::More, "more than"), (Is::Less, "less than")],
-            Kind::Days => &[(Is::Within, "in the last"), (Is::NotWithin, "not in the last")],
+            Kind::Text => &[(How::Contains, "contains"), (How::NotContains, "doesn't contain"), (How::Is, "is"), (How::IsNot, "isn't"), (How::StartsWith, "begins with")],
+            Kind::Number | Kind::Stars => &[(How::AtLeast, "at least"), (How::AtMost, "at most"), (How::Is, "is"), (How::IsNot, "isn't"), (How::More, "more than"), (How::Less, "less than")],
+            Kind::Days => &[(How::Within, "in the last"), (How::NotWithin, "not in the last")],
         }
     }
 }
@@ -179,27 +179,27 @@ impl Rule {
                 };
                 let (text, value) = (text.trim().to_lowercase(), self.value.trim().to_lowercase());
                 return match self.is {
-                    Is::Contains => text.contains(&value),
+                    How::Contains => text.contains(&value),
                     // Nothing asked is nothing to keep out.
-                    Is::NotContains => value.is_empty() || !text.contains(&value),
-                    Is::Is => text == value,
-                    Is::IsNot => text != value,
-                    Is::StartsWith => text.starts_with(&value),
+                    How::NotContains => value.is_empty() || !text.contains(&value),
+                    How::Is => text == value,
+                    How::IsNot => text != value,
+                    How::StartsWith => text.starts_with(&value),
                     _ => false,
                 };
             }
         };
         let Some(value) = self.number() else { return false };
         match (self.field.kind(), self.is) {
-            (Kind::Days, Is::Within) => days.is_some_and(|d| d <= value),
-            (Kind::Days, Is::NotWithin) => days.is_none_or(|d| d > value),
+            (Kind::Days, How::Within) => days.is_some_and(|d| d <= value),
+            (Kind::Days, How::NotWithin) => days.is_none_or(|d| d > value),
             (Kind::Days, _) => false,
-            (_, Is::AtLeast) => number >= value,
-            (_, Is::AtMost) => number <= value,
-            (_, Is::Is) => number == value,
-            (_, Is::IsNot) => number != value,
-            (_, Is::More) => number > value,
-            (_, Is::Less) => number < value,
+            (_, How::AtLeast) => number >= value,
+            (_, How::AtMost) => number <= value,
+            (_, How::Is) => number == value,
+            (_, How::IsNot) => number != value,
+            (_, How::More) => number > value,
+            (_, How::Less) => number < value,
             _ => false,
         }
     }
@@ -213,13 +213,13 @@ impl Smart {
 
     /// Those that are often wanted.
     pub fn usual() -> [Smart; 5] {
-        let of = |name: &str, field: Field, is: Is, value: &str, sort: Sort, limit: u32| Smart::new(name, Rule { field, is, value: value.into() }, sort, limit);
+        let of = |name: &str, field: Field, is: How, value: &str, sort: Sort, limit: u32| Smart::new(name, Rule { field, is, value: value.into() }, sort, limit);
         [
-            of("Recently added", Field::DateAdded, Is::Within, "14", Sort::Added, 0),
-            of("Recently played", Field::LastPlayed, Is::Within, "14", Sort::RecentlyPlayed, 0),
-            of("Top rated", Field::Rating, Is::AtLeast, "4", Sort::HighestRated, 0),
-            of("Most played", Field::PlayCount, Is::AtLeast, "1", Sort::MostPlayed, 25),
-            of("Never played", Field::PlayCount, Is::Is, "0", Sort::Added, 0),
+            of("Recently added", Field::DateAdded, How::Within, "14", Sort::Added, 0),
+            of("Recently played", Field::LastPlayed, How::Within, "14", Sort::RecentlyPlayed, 0),
+            of("Top rated", Field::Rating, How::AtLeast, "4", Sort::HighestRated, 0),
+            of("Most played", Field::PlayCount, How::AtLeast, "1", Sort::MostPlayed, 25),
+            of("Never played", Field::PlayCount, How::Is, "0", Sort::Added, 0),
         ]
     }
 
@@ -260,7 +260,7 @@ impl Smart {
             Kind::Text => format!("{} {} “{}”", r.field.name().to_lowercase(), r.word(), r.value.trim()),
             _ => format!("{} {} {}", r.field.name().to_lowercase(), r.word(), r.value.trim()),
         };
-        let rules: Vec<_> = self.rules.iter().filter(|r| r.field.kind() != Kind::Text || !r.value.trim().is_empty() || matches!(r.is, Is::Is | Is::IsNot)).map(rule).collect();
+        let rules: Vec<_> = self.rules.iter().filter(|r| r.field.kind() != Kind::Text || !r.value.trim().is_empty() || matches!(r.is, How::Is | How::IsNot)).map(rule).collect();
         let what = if rules.is_empty() { "all songs".into() } else { rules.join(if self.match_all { " and " } else { " or " }) };
         if self.limit > 0 { format!("{what}, {} at most", self.limit) } else { what }
     }

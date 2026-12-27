@@ -210,7 +210,7 @@ impl Ui {
             sort: Rect::new(left + beside, third, s(190.0), high),
             most: Rect::new(limit.x - s(60.0), third, s(60.0), high),
         };
-        Spots { all, lines, stars: None, cancel: Rect::new(go.x - s(10.0) - s(96.0), bottom, s(96.0), s(32.0)), go, other: None, rules: Some(more) }
+        Spots { all, lines, stars: None, cancel: Rect::new(go.x - s(10.0) - s(96.0), bottom, s(96.0), s(32.0)), go, other: None, rules: Some(more), choices: None, pad: None }
     }
 
     pub(super) fn rule_hit(&self, at: &RuleSpots, p: (f32, f32)) -> Option<Hit> {

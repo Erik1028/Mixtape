@@ -2,11 +2,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod care;
 mod change;
 mod clipboard;
 mod copy;
 mod cover;
 mod days;
+mod doctor;
 mod draw;
 mod fetch;
 mod ipod;
@@ -15,6 +17,7 @@ mod library;
 mod lists;
 mod lyrics;
 mod media;
+mod notes;
 mod once;
 mod plays;
 mod queue;
@@ -22,6 +25,7 @@ mod settings;
 mod smart;
 mod system;
 mod text;
+mod tidy;
 mod ui;
 mod web;
 

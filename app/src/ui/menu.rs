@@ -54,7 +54,7 @@ pub(super) enum Pick {
     AllOrAny(bool),
     Sort(smart::Sort),
     Field(u8, smart::Field),
-    Is(u8, smart::Is),
+    Is(u8, smart::How),
 }
 
 struct Item {

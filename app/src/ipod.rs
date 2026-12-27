@@ -2,10 +2,12 @@
 //! A thread of its own looks when it starts, when Windows says that a drive came or went, and when asked.
 #![allow(unsafe_code)]
 
+use crate::change::copies;
 use crate::library::{self, Found, Track};
 use mixtape_core::device::{Device, System};
 use mixtape_core::edit::Database;
 use mixtape_core::read::Library;
+use mixtape_core::sign::Scheme;
 use mixtape_core::{play_counts, put};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -50,10 +52,31 @@ pub struct Ipod {
     pub trouble: Option<String>,
     /// Why nothing can be written to it, if so.
     pub refuses: Option<String>,
+    pub facts: Facts,
     /// Sizes and times of its databases. The same again: nothing has changed.
     stamp: Vec<Option<(u64, SystemTime)>>,
     /// When it was begun to read them.
     pub read: Option<Instant>,
+}
+
+/// What its own page says of it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    /// Bytes of its songs, its videos and its photos; what is in its "Music" folder is counted with those files.
+    pub used: [u64; 3],
+    /// What told which model it is, its number, and what it is known by.
+    pub known_by: Option<&'static str>,
+    pub number: Option<String>,
+    pub serial: Option<String>,
+    pub guid: Option<String>,
+    /// By what it is, it can be written to; so a damaged list can be replaced.
+    pub writable: bool,
+    /// How its list has to be signed.
+    pub signature: &'static str,
+    /// How old the lists are that were kept: from before the last change, and from before the first one.
+    pub kept: [Option<i64>; 2],
+    /// Encore OS doesn't play all kinds of files: those that it leaves out, and how many there are.
+    pub skipped: Vec<(&'static str, usize)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -333,7 +356,25 @@ fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
     } else if !device.database().is_file() {
         refuses = refuses.or(Some("This iPod has no song list yet: it has to be set up in iTunes first".into()));
     }
-    let mut ipod = Ipod { root: root.into(), name: model.clone(), model, system: system.name(), space, refuses, stamp, read: Some(now), ..Ipod::default() };
+    let age = |file: PathBuf| std::fs::metadata(file).and_then(|m| m.modified()).ok()?.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64);
+    let facts = Facts {
+        used: [0, 0, size_of(&root.join("Photos").join("Thumbs"))],
+        known_by: device.known_by,
+        number: device.model_number.clone(),
+        serial: device.serial.clone(),
+        guid: device.guid.clone(),
+        signature: match device.scheme {
+            Scheme::None => "None needed",
+            Scheme::Hash58 => "hash58",
+            Scheme::Hash72 => "hash72",
+            Scheme::HashAb => "hashAB",
+            Scheme::Unknown => "Not known",
+        },
+        writable: refuses.is_none() && may_write(root),
+        kept: copies(root).map(age),
+        skipped: vec![],
+    };
+    let mut ipod = Ipod { facts, root: root.into(), name: model.clone(), model, system: system.name(), space, refuses, stamp, read: Some(now), ..Ipod::default() };
     let library = match std::fs::read(device.database()) {
         Ok(bytes) => Library::read(&bytes).map_err(|e| e.to_string()).map(|mut library| {
             // Stars that were given on the iPod wait there until the list is written.
@@ -347,7 +388,12 @@ fn read(root: &Path, stamp: Vec<Option<(u64, SystemTime)>>) -> Option<Ipod> {
         Err(e) => Err(e.to_string()),
     };
     match library {
-        Ok(library) => fill(&mut ipod, &device, library),
+        Ok(library) => {
+            fill(&mut ipod, &device, library);
+            if !matches!(system, System::Encore(_)) {
+                ipod.facts.skipped.clear();
+            }
+        }
         Err(why) => {
             ipod.trouble = Some(why);
             ipod.refuses = ipod.refuses.or(Some("This iPod's song list can't be read, so nothing is written to it".into()));
@@ -364,11 +410,15 @@ fn fill(ipod: &mut Ipod, device: &Device, library: Library) {
     }
     // Which files there are: some fifty folders to read, instead of asking for each song.
     let folders = std::fs::read_dir(device.root.join("iPod_Control").join("Music")).into_iter().flatten().flatten();
-    let names = |f: std::fs::DirEntry| {
+    let mut used = 0;
+    let mut there = HashSet::new();
+    for f in folders {
         let folder = f.file_name().to_string_lossy().to_lowercase();
-        std::fs::read_dir(f.path()).into_iter().flatten().flatten().map(move |f| format!("{folder}/{}", f.file_name().to_string_lossy().to_lowercase()))
-    };
-    let there: HashSet<String> = folders.flat_map(names).collect();
+        for f in std::fs::read_dir(f.path()).into_iter().flatten().flatten() {
+            used += f.metadata().map_or(0, |m| m.len()); // it came with the name
+            there.insert(format!("{folder}/{}", f.file_name().to_string_lossy().to_lowercase()));
+        }
+    }
     let is_there = |location: &str, file: &Path| match location.to_lowercase().strip_prefix(":ipod_control:music:") {
         Some(rest) => there.contains(&rest.replace(':', "/")),
         None => file.is_file(),
@@ -378,9 +428,16 @@ fn fill(ipod: &mut Ipod, device: &Device, library: Library) {
     for t in &library.tracks {
         if t.is_video() {
             ipod.videos += 1;
+            ipod.facts.used[1] += t.file_size as u64;
             continue;
         }
         let location = t.location.as_deref().unwrap_or_default();
+        if let Some(kind) = not_for_encore(t.file_type.as_deref().unwrap_or_default(), location) {
+            match ipod.facts.skipped.iter_mut().find(|s| s.0 == kind) {
+                Some((_, n)) => *n += 1,
+                None => ipod.facts.skipped.push((kind, 1)),
+            }
+        }
         let file = device.file(location);
         let gone = !file.as_deref().is_some_and(|f| is_there(location, f));
         ipod.gone += gone as usize;
@@ -390,6 +447,7 @@ fn fill(ipod: &mut Ipod, device: &Device, library: Library) {
         by_id.insert(t.id, track.clone());
         ipod.songs.push(track);
     }
+    ipod.facts.used[0] = used.saturating_sub(ipod.facts.used[1]);
     for p in &library.playlists {
         if p.is_master {
             if !p.name.trim().is_empty() {
@@ -400,6 +458,25 @@ fn fill(ipod: &mut Ipod, device: &Device, library: Library) {
         let name = if p.name.trim().is_empty() { "Without a name".into() } else { p.name.trim().to_string() };
         ipod.playlists.push(List { pid: p.pid, name, songs: p.tracks.iter().filter_map(|id| by_id.get(id).cloned()).collect(), fixed: p.is_smart || p.is_podcast || p.pid == 0, lost: 0 });
     }
+}
+
+/// Encore OS plays FLAC and Apple Lossless; None if it is one of those.
+fn not_for_encore(kind: &str, location: &str) -> Option<&'static str> {
+    let ending = location.rsplit('.').next().unwrap_or_default().to_lowercase();
+    match (ending.as_str(), kind) {
+        ("flac", _) => None,
+        (_, kind) if kind.contains("Lossless") => None,
+        ("mp3", _) => Some("MP3"),
+        ("wav", _) => Some("WAV"),
+        ("aif" | "aiff", _) => Some("AIFF"),
+        ("aa" | "aax", _) => Some("Audible"),
+        _ => Some("AAC"),
+    }
+}
+
+/// Of all files in a folder.
+fn size_of(folder: &Path) -> u64 {
+    std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|f| f.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum()
 }
 
 /// For a picture of the window: the iPod in this folder, with all its songs.

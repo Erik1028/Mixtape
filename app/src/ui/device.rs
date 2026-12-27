@@ -1,0 +1,224 @@
+//! The iPod's own page: how full it is, what it is, and what can be done for it.
+
+use super::pages::Spot;
+use super::*;
+use crate::care::Care;
+use crate::days;
+
+pub(super) struct Device {
+    /// What takes how much room, what is free, and all.
+    room: Vec<(&'static str, u64, Color)>,
+    free: u64,
+    all: u64,
+    facts: Vec<(&'static str, String)>,
+    rows: Vec<Row>,
+}
+
+struct Row {
+    name: &'static str,
+    note: String,
+    warns: bool,
+    does: Option<(Does, &'static str)>,
+    off: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Does {
+    Check,
+    Tidy,
+    Notes,
+    GoBack,
+    Show,
+    Report,
+}
+
+const HIGH: f32 = 64.0;
+const FACT: f32 = 25.0;
+const RING: f32 = 62.0;
+
+/// Sizes as on the iPod's box; small ones too.
+fn small(n: u64) -> String {
+    match n {
+        0 => "0 MB".into(),
+        n if n < 1_000_000 => format!("{} KB", n.div_ceil(1000)),
+        n => bytes(n),
+    }
+}
+
+impl Ui {
+    pub(super) fn make_device(&self) -> Device {
+        let Some(ipod) = self.ipod() else { return Device { room: vec![], free: 0, all: 0, facts: vec![], rows: vec![] } };
+        let facts = &ipod.facts;
+        let (free, all) = ipod.space.unwrap_or_default();
+        let folder: u64 = ipod.files.iter().map(|t| t.size()).sum();
+        let [music, videos, photos] = facts.used;
+        let known = music + folder + videos + photos;
+        let room = [("Music", music + folder, ACCENT), ("Videos", videos, rgb(236, 130, 190)), ("Photos", photos, rgb(240, 190, 90)), ("Other", all.saturating_sub(free + known), rgb(110, 122, 160))];
+
+        let said = |s: &Option<String>| s.clone().filter(|s| !s.is_empty());
+        let songs = count(ipod.songs.len(), "song") + &if ipod.videos > 0 { format!(", {}", count(ipod.videos, "video")) } else { String::new() };
+        let skipped: usize = facts.skipped.iter().map(|s| s.1).sum();
+        let plays = || match ipod.songs.len() - skipped {
+            n if skipped == 0 => format!("All {n}"),
+            n => format!("{n} of {}, not {}", ipod.songs.len(), facts.skipped.iter().map(|(kind, n)| format!("{n} {kind}")).collect::<Vec<_>>().join(", ")),
+        };
+        let is_encore = ipod.system.as_ref().is_some_and(|s| s.starts_with("Encore"));
+        let lines = [
+            ("Model", Some(ipod.model.clone())),
+            ("Number", said(&facts.number)),
+            ("System", Some(ipod.system.clone().unwrap_or("Apple's own".into()))),
+            ("In its list", Some(songs)),
+            ("Encore plays", (is_encore && !ipod.songs.is_empty()).then(plays)),
+            ("In its folder", (!ipod.files.is_empty()).then(|| count(ipod.files.len(), "song"))),
+            ("Signature", Some(facts.signature.into())),
+            ("Serial number", said(&facts.serial)),
+            ("FireWire GUID", said(&facts.guid)),
+        ];
+        let lines = lines.into_iter().filter_map(|(name, value)| Some((name, value?))).collect();
+
+        let row = |name, note: &str, does, off| Row { name, note: note.into(), warns: false, does: Some(does), off };
+        let refuses = ipod.refuses.is_some();
+        let broken = ipod.trouble.is_some() || ipod.damaged > 0;
+        let kept = match facts.kept.iter().flatten().next() {
+            None => "Before each change the list is kept as it was. There is no such copy yet.".to_string(),
+            Some(_) => format!("Before each change the list is kept as it was. The last copy: {}.", when(facts.kept[0].or(facts.kept[1]).unwrap_or(0))),
+        };
+        let mut rows = vec![];
+        if let Some(why) = ipod.trouble.as_ref().or(ipod.refuses.as_ref()) {
+            rows.push(Row { name: "Its songs can't be changed here", note: why.clone(), warns: true, does: None, off: false });
+        }
+        rows.extend([
+            row("Library Doctor", "Looks for songs without a file, songs that are there twice, and files that belong to no song.", (Does::Check, "Check…"), broken),
+            row("Tidy tags", "Finds spaces too many, and artists or albums that are written in several ways.", (Does::Tidy, "Look…"), refuses || broken),
+            row("Notes", "Short texts that the iPod shows under Extras, Notes.", (Does::Notes, "Notes…"), false),
+            row("Its song list", &kept, (Does::GoBack, "Go back…"), !facts.writable || facts.kept == [None, None]),
+            row("Files", "What is on the iPod, in Windows' Explorer.", (Does::Show, "Show"), false),
+            row("Report", "A text file that says what this iPod is and why it can be written to or not. It names the serial number.", (Does::Report, "Save…"), false),
+        ]);
+        Device { room: room.into(), free, all, facts: lines, rows }
+    }
+
+    // ---- where things are ----
+
+    pub(super) fn device_spots(&self, page: &Device, list: Rect, top: f32, spots: &mut Vec<(Spot, Rect)>) -> f32 {
+        let s = |v: f32| (v * self.scale).round();
+        let (x, wide, gap) = (list.x + s(6.0), list.w - s(12.0), s(14.0));
+        let y = top + s(14.0);
+        let beside = wide >= s(620.0);
+        let w = if beside { ((wide - gap) / 2.0).floor() } else { wide };
+        let facts = s(40.0) + page.facts.len() as f32 * s(FACT) + s(12.0);
+        let ring = s(2.0 * RING + 34.0 + 28.0);
+        let (first, second) = if beside { (Rect::new(x, y, w, ring.max(facts)), Rect::new(x + w + gap, y, w, ring.max(facts))) } else { (Rect::new(x, y, w, ring), Rect::new(x, y + ring + gap, w, facts)) };
+        spots.extend([(Spot::Card(0), first), (Spot::Card(1), second)]);
+        spots.extend((0..page.facts.len()).map(|i| (Spot::Fact(i), Rect::new(second.x + s(16.0), second.y + s(38.0) + i as f32 * s(FACT), second.w - s(32.0), s(FACT)))));
+        let third = Rect::new(x, second.bottom() + gap, wide, s(40.0) + page.rows.len() as f32 * s(HIGH) + s(6.0));
+        spots.push((Spot::Card(2), third));
+        for i in 0..page.rows.len() {
+            let r = Rect::new(third.x + s(16.0), third.y + s(38.0) + i as f32 * s(HIGH), third.w - s(32.0), s(HIGH));
+            spots.push((Spot::Row(i), r));
+            spots.push((Spot::Do(i), Rect::new(r.right() - s(104.0), r.y + s(16.0), s(104.0), s(32.0))));
+        }
+        third.bottom() + s(14.0)
+    }
+
+    pub(super) fn does(&self, i: usize) -> Option<Does> {
+        let Rows::Device(page) = &self.rows else { return None };
+        page.rows.get(i).filter(|r| !r.off).and_then(|r| r.does).map(|d| d.0)
+    }
+
+    // ---- the mouse ----
+
+    pub(super) fn do_care(&mut self, does: Does, acts: &mut Vec<Act>) {
+        let Some(root) = self.ipod().map(|i| i.root.clone()) else { return };
+        match does {
+            Does::Check => self.look_at(Care::Check, acts),
+            Does::Tidy => self.look_at(Care::Tidy, acts),
+            Does::Notes => self.look_at(Care::Notes, acts),
+            Does::GoBack => self.ask_back(),
+            Does::Show => acts.push(Act::Explore(root)),
+            Does::Report => acts.push(Act::Report(root)),
+        }
+    }
+
+    // ---- the look ----
+
+    pub(super) fn paint_device(&self, c: &mut Canvas, page: &Device, spot: Spot, r: Rect, hit: Hit) {
+        let s = self.scale;
+        let (name, small_font) = (self.font(14.5, Weight::Semibold), self.font(13.0, Weight::Regular));
+        match spot {
+            Spot::Card(i) => {
+                c.round(r, 10.0 * s, PANEL);
+                c.text(self.font(12.0, Weight::Regular), ["STORAGE", "THIS IPOD", "CARE"][i], Rect::new(r.x + 16.0 * s, r.y + 10.0 * s, r.w - 32.0 * s, 24.0 * s), FAINT, Align::Left);
+                if i == 0 {
+                    self.paint_ring(c, page, r);
+                }
+            }
+            Spot::Fact(i) => {
+                let (what, value) = &page.facts[i];
+                let wide = (112.0 * s).round();
+                c.text(small_font, what, Rect::new(r.x, r.y, wide, r.h), SUBTLE, Align::Left);
+                c.text(self.font(13.0, Weight::Semibold), value, Rect::new(r.x + wide, r.y, r.w - wide, r.h), TEXT, Align::Left);
+            }
+            Spot::Row(i) => {
+                let row = &page.rows[i];
+                if i > 0 {
+                    c.fill(Rect::new(r.x, r.y, r.w, 1.0), mix(PANEL, BORDER, 0.9));
+                }
+                let wide = r.w - if row.does.is_some() { 124.0 * s } else { 0.0 };
+                let mut lines = stage::wrap(c, small_font, &row.note, wide);
+                if lines.len() > 2 {
+                    let rest = lines.split_off(1).join(" ");
+                    lines.push(rest);
+                }
+                let top = r.y + (r.h - 20.0 * s - lines.len() as f32 * 17.0 * s) / 2.0;
+                c.text(name, row.name, Rect::new(r.x, top, wide, 20.0 * s), TEXT, Align::Left);
+                for (i, line) in lines.iter().enumerate() {
+                    c.text(small_font, line, Rect::new(r.x, top + 20.0 * s + i as f32 * 17.0 * s, wide, 17.0 * s), if row.warns { WARN } else { SUBTLE }, Align::Left);
+                }
+            }
+            Spot::Do(i) => {
+                if let Some((_, text)) = page.rows[i].does {
+                    self.button(c, r, None, text, hit, false, page.rows[i].off);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn paint_ring(&self, c: &mut Canvas, page: &Device, card: Rect) {
+        let s = self.scale;
+        let (r, thick) = (RING * s, 19.0 * s);
+        let grown = soft(self.motion.at(Thing::Grow, 1.0));
+        let text = 172.0 * s;
+        let x = card.x + ((card.w - 2.0 * r - 26.0 * s - text) / 2.0).max(16.0 * s) + r;
+        let y = card.y + 34.0 * s + (card.h - 34.0 * s - 12.0 * s) / 2.0;
+        let free = rgb(58, 68, 100);
+        c.arc((x, y), r, thick, 0.0, 1.0, free);
+        let mut at = 0.0;
+        for (_, n, color) in page.room.iter().filter(|p| p.1 > 0 && page.all > 0) {
+            let part = (*n as f64 / page.all as f64) as f32 * grown;
+            c.arc((x, y), r, thick, at, (at + part).min(1.0), *color);
+            at = (at + part).min(1.0);
+        }
+        let middle = |y: f32, h: f32| Rect::new(x - r + thick, y, 2.0 * (r - thick), h);
+        if page.all > 0 {
+            c.text(self.font(17.0, Weight::Semibold), &small(page.free), middle(y - 21.0 * s, 24.0 * s), TEXT, Align::Centre);
+            c.text(self.font(12.0, Weight::Regular), "free", middle(y + 2.0 * s, 17.0 * s), SUBTLE, Align::Centre);
+        }
+        let lines: Vec<_> = page.room.iter().filter(|p| p.1 > 0).map(|p| (p.0, p.1, p.2)).chain([("Free", page.free, free), ("In all", page.all, PANEL)]).collect();
+        let high = 23.0 * s;
+        let left = x + r + 26.0 * s;
+        let wide = text.min(card.right() - 16.0 * s - left);
+        for (i, (what, n, color)) in lines.iter().enumerate() {
+            let line = Rect::new(left, y + (i as f32 - lines.len() as f32 / 2.0) * high, wide, high);
+            c.circle(line.x + 5.0 * s, line.y + line.h / 2.0, 4.5 * s, *color);
+            c.text(self.font(13.0, Weight::Regular), what, Rect::new(line.x + 18.0 * s, line.y, line.w, line.h), SUBTLE, Align::Left);
+            c.text(self.font(13.0, Weight::Semibold), &small(*n), line, TEXT, Align::Right);
+        }
+    }
+}
+
+/// "Today, 14:03".
+pub(super) fn when(unix: i64) -> String {
+    format!("{}, {}", days::said(days::day(unix), days::day(days::now())), days::clock(unix))
+}

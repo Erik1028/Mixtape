@@ -9,6 +9,8 @@ pub(super) struct Field {
     /// No more letters than this are taken, and maybe only digits.
     most: usize,
     digits: bool,
+    /// It may have several lines, see [`super::pad`].
+    long: bool,
     /// How far from the left each place between letters is, in pixels; empty until it is painted.
     pub stops: Vec<f32>,
     /// So much is out of sight at the left.
@@ -29,6 +31,18 @@ impl Field {
         let mut field = Field { letters: text.chars().collect(), most, digits, ..Field::default() };
         field.all();
         field
+    }
+
+    pub fn long(text: &str) -> Field {
+        Field { letters: text.chars().collect(), most: 100_000, long: true, ..Field::default() }
+    }
+
+    /// The caret goes there; `more`: what is between is selected.
+    pub fn put(&mut self, at: usize, more: bool) {
+        self.caret = at.min(self.letters.len());
+        if !more {
+            self.none();
+        }
     }
 
     pub fn text(&self) -> String {
@@ -65,7 +79,8 @@ impl Field {
 
     /// Instead of what is selected.
     pub fn write(&mut self, text: &str) {
-        let new: Vec<char> = text.chars().filter(|c| if self.digits { c.is_ascii_digit() } else { !c.is_control() }).collect();
+        let takes = |c: &char| if self.digits { c.is_ascii_digit() } else { !c.is_control() || self.long && *c == '\n' };
+        let new: Vec<char> = text.chars().map(|c| if c == '\t' && self.long { ' ' } else { c }).filter(takes).collect();
         if new.is_empty() {
             return;
         }

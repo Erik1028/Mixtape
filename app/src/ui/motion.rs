@@ -235,6 +235,10 @@ impl Ui {
         if self.ask_files() {
             dirty = Dirty::All;
         }
+        if self.is_looking() {
+            again.push(FRAME);
+            dirty = Dirty::All;
+        }
         if self.is_carrying() {
             again.push(FRAME);
             if self.scroll_along(passed) {
@@ -397,7 +401,7 @@ impl Ui {
             if self.flies.is_some() {
                 m.begin(Thing::Fly, 320, slow_at_both_ends);
             }
-            if now.view == View::Heard {
+            if matches!(now.view, View::Heard | View::Device) {
                 m.begin(Thing::Grow, 520, |t| t);
             }
         }

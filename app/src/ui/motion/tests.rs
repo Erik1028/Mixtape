@@ -1,6 +1,8 @@
 use super::*;
 use crate::ipod::Ipod;
 use crate::lyrics::{Answer, parse};
+use crate::care::Seen as Told;
+use crate::notes::Note;
 
 const MS: Duration = Duration::from_millis(1);
 
@@ -263,6 +265,7 @@ fn whatever_is_done() {
     let ipod = |name: &str, n: usize| {
         let mut ipod = Ipod::default();
         (ipod.root, ipod.name, ipod.songs) = (format!("{name}:/").into(), name.into(), songs[..n].to_vec());
+        (ipod.facts.writable, ipod.facts.kept, ipod.space) = (true, [Some(5), Some(3)], Some((1 << 30, 3 << 30)));
         Arc::new(ipod)
     };
     ui.set_ipods(vec![ipod("Y", 30), ipod("X", 0)]);
@@ -274,11 +277,22 @@ fn whatever_is_done() {
     let mut held = false;
     let (mut minis, mut stages, mut sheets, mut bars, mut carries) = (0, 0, 0, 0, 0);
     let mut last = vec![];
+    let mut cares: Vec<(PathBuf, Care)> = vec![];
+    let mut cared = 0;
     for step in 0..steps {
         let mut acts = vec![];
         let p = (any(ui.size.0 as usize + 20) as f32 - 10.0, if any(3) == 0 { 39.0 } else { any(ui.size.1 as usize + 20) as f32 - 10.0 });
         // Rather often on a button of the strip.
         let p = if any(4) == 0 { let t = ui.strip(); middle(t.tools.iter().chain(&t.buttons).nth(any(12) % (t.tools.len() + 5)).unwrap().1) } else { p };
+        // And on those of an iPod's page, and in what is asked.
+        let p = match &ui.dialog {
+            Some(_) if any(2) == 0 => (ui.size.0 / 2.0 + any(600) as f32 - 300.0, ui.size.1 / 2.0 + any(400) as f32 - 200.0),
+            None if ui.view == View::Device && !ui.mini && any(2) == 0 => {
+                let spots = ui.laid_out(ui.places().list).0;
+                spots.iter().find(|s| s.0 == pages::Spot::Do(any(6))).map_or(p, |s| middle(s.1))
+            }
+            _ => p,
+        };
         let what = any(20);
         last.push((what, p));
         (ui.shift, ui.control) = (any(5) == 0, any(5) == 0);
@@ -308,7 +322,27 @@ fn whatever_is_done() {
                 (ui.now.playing, ui.now.seconds, ui.now.at) = (any(3) > 0, 100.0, any(100) as f64);
                 (ui.waiting, ui.coming, ui.heard) = (songs[..any(5)].to_vec(), songs[5..5 + any(30)].to_vec(), songs[40..40 + any(9)].to_vec());
             }
+            // What was looked for is told sooner or later.
+            17 | 19 if !cares.is_empty() => {
+                let (root, care) = cares.remove(0);
+                let note = |i: usize| Note { file: format!("{i}.txt"), name: format!("Note {i}"), text: "a few words\nand more\n".repeat(i), size: 9 };
+                let told = match care {
+                    _ if any(5) == 0 => Err("it didn't work".into()),
+                    Care::Check => Ok(Told::Found(choices::tests::found())),
+                    Care::Tidy => {
+                        let tracks: Vec<_> = ["a", "A", "A", "b  c"].iter().map(|a| mixtape_core::read::Track { artist: Some(a.to_string()), ..Default::default() }).collect();
+                        Ok(Told::Tidy(crate::tidy::plan(&tracks), tracks))
+                    }
+                    _ => Ok(Told::Notes((0..any(40)).map(note).collect())),
+                };
+                ui.told(&root, &care, told);
+                cared += 1;
+            }
             17 if any(4) == 0 => ui.set_words([Answer::Found(words.clone()), Answer::Nothing, Answer::NotAsked, Answer::Unheard][any(4)].clone(), 0.3),
+            18 if any(6) == 0 && !ui.ipods.is_empty() && !ui.mini && !ui.is_asking() => {
+                ui.show_ipod(0);
+                ui.open_page(View::Device);
+            }
             18 if any(4) == 0 => match any(5) {
                 4 => ui.set_lists(vec![list(1, &songs[..any(50)]), list(2, &songs[any(50)..])]),
                 0 => ui.set_ipods([vec![], vec![ipod("Y", 30)], vec![ipod("Y", 12), ipod("X", 3)]][any(3)].clone()),
@@ -338,6 +372,9 @@ fn whatever_is_done() {
                 Act::Play(songs, i) => assert!(i < songs.len(), "{last:?}"),
                 Act::Volume(v) => ui.now.volume = Some(v).filter(|v| (0.0..=1.0).contains(v)).unwrap(),
                 Act::Seek(at) => assert!((-0.001..=105.1).contains(&at), "{at}"),
+                Act::Care(root, care) => cares.push((root, care)),
+                Act::Change(_, Change::Cure(cure)) => assert!(cure.missing.len() + cure.copies.len() + cure.strays.len() > 0),
+                Act::Change(_, Change::Tidy(fixes)) => assert!(!fixes.is_empty()),
                 Act::Copy(root, _) | Act::Fetch(root, ..) | Act::Eject(root) => assert!(ui.ipods.iter().any(|i| i.0.root == root)),
                 _ => {}
             }
@@ -360,5 +397,6 @@ fn whatever_is_done() {
             }
         }
     }
-    assert!(minis > steps / 400 && stages > steps / 100 && sheets > steps / 100 && bars > steps / 200 && carries > steps / 400, "{minis} {stages} {sheets} {bars} {carries}");
+    assert!(cared > steps / 2000, "{cared}");
+    assert!(minis > steps / 400 && stages > steps / 100 && sheets > steps / 100 && bars > steps / 200 && carries > steps / 500, "{minis} {stages} {sheets} {bars} {carries}");
 }

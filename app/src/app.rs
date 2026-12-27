@@ -1,6 +1,7 @@
 //! The window, and everything between it, the player and the files.
 
 use crate::draw::Canvas;
+use crate::care::{self, Care, Seen};
 use crate::change::{Change, Changing};
 use crate::clipboard;
 use crate::copy::{self, Copying, Order, Outcome, Piece, Told, Wanted};
@@ -60,6 +61,10 @@ enum Msg {
     /// What was dropped on this iPod's page.
     Dropped(PathBuf, Vec<Arc<Track>>),
     Converter(Option<PathBuf>),
+    /// What came of something for that iPod.
+    Care(PathBuf, Care, Result<Seen, String>),
+    /// Where the report of an iPod is now, or why it isn't; None if nobody wants it any more.
+    Report(Option<Result<PathBuf, String>>),
     /// Windows ends.
     Leaving,
 }
@@ -534,13 +539,17 @@ impl App {
     fn change(&mut self, place: Place, change: Change) {
         match place {
             Some(root) => {
-                if let Change::DeleteSongs(songs) = &change {
-                    let gone: HashSet<&Path> = songs.iter().map(|t| t.path.as_path()).collect();
-                    self.let_go(&gone);
-                    self.ui.say(match &songs[..] {
+                let gone = change.files(&root);
+                if !gone.is_empty() {
+                    self.let_go(&gone.iter().map(PathBuf::as_path).collect());
+                }
+                match &change {
+                    Change::DeleteSongs(songs) => self.ui.say(match &songs[..] {
                         [one] => format!("Deleting “{}”…", one.title),
                         all => format!("Deleting {} songs…", all.len()),
-                    });
+                    }),
+                    Change::Cure(_) | Change::Tidy(_) | Change::Restore { .. } => self.ui.say("Writing to the iPod…".into()),
+                    _ => {}
                 }
                 self.ui.begin(&root, &change);
                 self.changes.push_back((root, change));
@@ -573,7 +582,7 @@ impl App {
     fn next_change(&mut self) {
         if self.changing.is_none() && let Some((root, change)) = self.changes.pop_front() {
             let proxy = self.proxy.clone();
-            let going = if let Change::DeleteSongs(songs) = &change { songs.iter().map(|t| t.path.clone()).collect() } else { HashSet::new() };
+            let going = change.files(&root).into_iter().collect();
             let own = if let Change::Smart(s) | Change::Refresh(s) = &change { s.pid } else { 0 };
             let smarts = self.smarts.all.iter().filter(|s| s.pid != own).cloned().collect();
             let start = Changing::start(root.clone(), change.clone(), smarts, self.data.clone(), move |done| drop(proxy.send_event(Msg::Changed(done))));
@@ -900,6 +909,19 @@ impl App {
                 let _ = self.ask.send(Ask::Eject(root));
             }
             Act::Change(place, change) => self.change(place, change),
+            Act::Care(root, what) => {
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let seen = care::care(&root, what.clone());
+                    let _ = proxy.send_event(Msg::Care(root, what, seen));
+                });
+            }
+            Act::Explore(root) => {
+                if !self.away && let Err(e) = std::process::Command::new(explorer()).arg(&root).spawn() {
+                    self.ui.say(format!("The Explorer doesn't start: {e}"));
+                }
+            }
+            Act::Report(root) => self.save_report(root),
             Act::Clip(text) => clipboard::put(&text),
             Act::Close if self.is_busy() => {
                 // What was copied has to be listed first; that takes a moment.
@@ -955,6 +977,17 @@ impl App {
         }
         let proxy = self.proxy.clone();
         std::thread::spawn(move || drop(proxy.send_event(Msg::Converter(dialog.pick_file()))));
+    }
+
+    fn save_report(&mut self, root: PathBuf) {
+        let Some((window, _)) = self.window.as_ref().filter(|_| !self.choosing && !self.away) else { return };
+        self.choosing = true;
+        let dialog = rfd::FileDialog::new().set_title("Where to save the report?").set_file_name("iPod report.txt").add_filter("Text", &["txt"]).set_parent(&**window);
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let saved = dialog.save_file().map(|file| std::fs::write(&file, care::report(&root)).map(|()| file).map_err(|e| e.to_string()));
+            let _ = proxy.send_event(Msg::Report(saved));
+        });
     }
 
     // ---- the window ----
@@ -1344,6 +1377,19 @@ impl ApplicationHandler<Msg> for App {
                 self.ui.ask_for_files(root, songs);
                 self.dirty = Dirty::All;
             }
+            Msg::Care(root, what, seen) => {
+                self.ui.told(&root, &what, seen);
+                self.dirty = Dirty::All;
+            }
+            Msg::Report(saved) => {
+                self.choosing = false;
+                match saved {
+                    Some(Ok(file)) => self.ui.say(format!("Saved as “{}”", Ui::folder_name(&file))),
+                    Some(Err(why)) => self.ui.say(format!("The report can't be saved: {why}")),
+                    None => {}
+                }
+                self.dirty = Dirty::All;
+            }
             Msg::Converter(file) => {
                 self.choosing = false;
                 self.dirty = Dirty::All;
@@ -1564,12 +1610,15 @@ impl ApplicationHandler<Msg> for App {
 }
 
 /// The file in its folder, in Windows' own window for that.
+fn explorer() -> PathBuf {
+    std::env::var_os("SystemRoot").map_or("explorer.exe".into(), |r| Path::new(&r).join("explorer.exe"))
+}
+
 fn reveal(path: &Path) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let explorer = std::env::var_os("SystemRoot").map_or("explorer.exe".into(), |r| Path::new(&r).join("explorer.exe"));
-        let _ = std::process::Command::new(explorer).raw_arg(selecting(path)).spawn();
+        let _ = std::process::Command::new(explorer()).raw_arg(selecting(path)).spawn();
     }
     #[cfg(not(windows))]
     let _ = selecting(path);
@@ -1662,7 +1711,34 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
             }
         }
         "home" => ui.show(View::Home),
-        "heard" => if ipods_shown { (0..9).rev().any(|i| { ui.open_tab(i); ui.page().1 == View::Heard }); } else { ui.show(View::Heard) },
+        "heard" => if ipods_shown { ui.open_page(View::Heard) } else { ui.show(View::Heard) },
+        "ipod" | "ipod-end" | "doctor" | "doctor-more" | "tidy" | "notes" | "note" | "back" => {
+            ui.open_page(View::Device);
+            let (care, place) = match page {
+                "doctor" | "doctor-more" => (Some(Care::Check), 0),
+                "tidy" => (Some(Care::Tidy), 0),
+                "notes" | "note" => (Some(Care::Notes), 0),
+                "back" => (None, 3),
+                _ => (None, 0),
+            };
+            if page == "ipod-end" {
+                ui.key(Key::End, &mut acts);
+            }
+            if let Some(care) = care {
+                ui.look_at(care.clone(), &mut acts);
+                if let Some(root) = ui.root() {
+                    let seen = care::care(&root, care.clone());
+                    ui.told(&root, &care, seen);
+                }
+                match page {
+                    "doctor-more" => [Key::Down, Key::Right].into_iter().for_each(|k| ui.key(k, &mut acts)),
+                    "note" => [Key::Down, Key::Enter].into_iter().for_each(|k| ui.key(k, &mut acts)),
+                    _ => {}
+                }
+            } else if place > 0 {
+                ui.ask_back();
+            }
+        }
         "albums" => ui.show(View::Albums),
         "artists" => ui.show(View::Artists),
         "album" => {
@@ -1789,6 +1865,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
     let mut pixels = vec![0u8; (size.0 * size.1 * 4.0) as usize];
     let mut text = Text::new();
     let start = Instant::now();
+    ui.settle();
     let mut times = [Duration::ZERO; 3];
     for (i, time) in times.iter_mut().enumerate() {
         if i == 1 {

@@ -67,6 +67,12 @@ pub fn said(day: i64, today: i64) -> String {
     }
 }
 
+/// The clock at that time: "18:30".
+pub fn clock(unix: i64) -> String {
+    let s = (unix + ahead(unix)).rem_euclid(86_400);
+    format!("{}:{:02}", s / 3600, s / 60 % 60)
+}
+
 /// "2026-12-24T18:30:01.123+01:00" and the like; without what is after the seconds it is the time here.
 pub fn read(text: &str) -> Option<i64> {
     let (date, time) = text.trim().split_once(['T', ' '])?;
@@ -108,6 +114,7 @@ mod tests {
         assert!(["", "2026-12-24", "2026-13-24T12:00:00", "x-12-24T12:00:00", "2026-12-24T12:00", "2026-12-24T12:00:00+1"].iter().all(|t| read(t).is_none()));
         // In any zone midday is on the same day as ten minutes later.
         assert_eq!(day(noon), day(noon + 600));
+        assert_eq!(read(&format!("2026-12-24T{}:07", clock(noon + 240))), Some(noon + 247));
         assert!((ahead(noon) % 900 == 0) && ahead(noon).abs() <= 14 * 3600 && now() > noon);
     }
 }

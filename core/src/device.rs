@@ -225,11 +225,15 @@ impl Device {
 
     /// Where a song's file is on this computer: the database says ":iPod_Control:Music:F12:ABCD.mp3".
     pub fn file(&self, location: &str) -> Option<PathBuf> {
-        let parts: Vec<&str> = location.trim_start_matches(':').split(':').collect();
-        // Nothing that leads out of the iPod.
-        let good = |p: &&str| !p.is_empty() && **p != *"." && **p != *".." && !p.contains(['/', '\\', '\0']);
-        parts.iter().all(good).then(|| parts.iter().fold(self.root.clone(), |path, p| path.join(p)))
+        file_at(&self.root, location)
     }
+}
+
+pub fn file_at(root: &Path, location: &str) -> Option<PathBuf> {
+    let parts: Vec<&str> = location.trim_start_matches(':').split(':').collect();
+    // Nothing that leads out of the iPod.
+    let good = |p: &&str| !p.is_empty() && **p != *"." && **p != *".." && !p.contains(['/', '\\', '\0']);
+    parts.iter().all(good).then(|| parts.iter().fold(root.to_path_buf(), |path, p| path.join(p)))
 }
 
 fn plain_guid(text: &str) -> Option<String> {

@@ -39,15 +39,20 @@ fn write_by(database: &Path, bytes: &[u8], expected: Expected, put: &dyn Fn(&Pat
     let had_one = database.exists();
     let was = if had_one { fs::read(database)? } else { vec![] };
     let is_first = had_one && !original.exists();
+    // A copy is as old as what it was made of: that says which list it is.
+    let age = fs::metadata(database).and_then(|m| m.modified());
+    let aged = |copy: &Path| age.as_ref().is_ok_and(|age| File::options().write(true).open(copy).is_ok_and(|f| f.set_modified(*age).is_ok()));
     let all = |keep_original: bool| {
         // The first one ever written over is kept for good, and has its name only when it is whole; the backup is always
         // the last one.
         if keep_original {
             put(&begun, &was)?;
             fs::rename(&begun, &original)?;
+            aged(&original);
         }
         if had_one {
             put(&backup, &was)?;
+            aged(&backup);
         }
         put(&new, bytes)
     };

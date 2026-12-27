@@ -4,11 +4,11 @@
 use crate::device::{Device, Generation, Generation::*, System};
 use crate::edit::{Database, NewTrack, TrackEdit};
 use crate::play_counts::{self, Entry};
-use crate::read::Library;
+use crate::read::{Library, Track};
 use crate::safe_write::{self, Expected};
 use crate::sign::{self, Scheme};
 use crate::{Error, Result, mac_time};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Write};
@@ -60,6 +60,8 @@ pub struct Writer {
     /// The database as it was, to see that nobody else has written it meanwhile.
     was: Vec<u8>,
     warnings: usize,
+    /// So many master playlists there are to be once it is written.
+    masters: usize,
     /// The iPod's own count of plays is in the new database, so its file has to go.
     counted: bool,
     /// The lists that were made on the iPod itself, and their files. It forgets them when its database changes. They are
@@ -124,7 +126,7 @@ impl Writer {
         if folders.is_empty() {
             folders = (0..20).map(|i| (format!("F{i:02}"), 0)).collect();
         }
-        Ok(Writer { device, database, was, warnings: library.warnings.len(), counted, on_the_go, folders, copied: vec![], leaving: vec![] })
+        Ok(Writer { masters: database.master_count(), device, database, was, warnings: library.warnings.len(), counted, on_the_go, folders, copied: vec![], leaving: vec![] })
     }
 
     /// The iPod was pulled out once, and these files may have been left that nothing names: delete them. Those that
@@ -185,6 +187,30 @@ impl Writer {
     /// What it will list once it is saved, all changes so far included.
     pub fn library_now(&self) -> Result<Library> {
         Library::read(&self.database.to_bytes()?)
+    }
+
+    /// Go back to a list that was kept, instead of all changes so far. What was heard since stays counted.
+    fn restore(&mut self, then: &Library, mut database: Database) -> Result<()> {
+        let now = self.library_now()?;
+        let known: HashMap<u64, &Track> = then.tracks.iter().filter(|t| t.dbid != 0).map(|t| (t.dbid, t)).collect();
+        for (new, old) in now.tracks.iter().filter_map(|t| Some((t, *known.get(&t.dbid)?))) {
+            let (plays, last) = (new.play_count.max(old.play_count), new.last_played.max(old.last_played));
+            if (plays, last) != (old.play_count, old.last_played) {
+                database.edit_track(old.id, &TrackEdit { play_count: Some(plays), last_played: Some(last), ..TrackEdit::default() });
+            }
+        }
+        // The numbers of the songs may be others there.
+        let ids: HashMap<u32, u32> = now.tracks.iter().filter_map(|t| Some((t.id, known.get(&t.dbid)?.id))).collect();
+        for (_, songs) in &mut self.on_the_go {
+            *songs = songs.iter().filter_map(|id| ids.get(id).copied()).collect();
+        }
+        (self.masters, self.database) = (database.master_count(), database);
+        Ok(())
+    }
+
+    /// Where its lists are, and what it is.
+    pub fn device(&self) -> &Device {
+        &self.device
     }
 
     /// To change what it says of the songs and playlists it has.
@@ -275,7 +301,7 @@ impl Writer {
             bytes = self.database.to_bytes()?;
         }
         sign::sign(&mut bytes, self.device.scheme, self.device.guid.as_deref())?;
-        let expected = Expected { tracks: self.database.track_count(), masters: Database::parse(&self.was)?.master_count(), warnings: self.warnings };
+        let expected = Expected { tracks: self.database.track_count(), masters: self.masters, warnings: self.warnings };
         match safe_write::write(&place, &bytes, expected) {
             Ok(()) => {}
             Err(why) => {
@@ -323,6 +349,41 @@ impl Writer {
     }
 }
 
+/// Go back to a list that was kept: how many songs it has. The one that is there now, which may be damaged, is kept as
+/// any other that is written over.
+pub fn go_back(device: Device, kept: &[u8]) -> Result<usize> {
+    if let Some(why) = refusal(&device, &System::find(&device.root)) {
+        return Err(Error::Refused(why));
+    }
+    let good = || {
+        let (library, database) = (Library::read(kept).ok()?, Database::parse(kept).ok()?);
+        (library.warnings.is_empty() && library.tracks.len() == database.track_count() && database.master_count() > 0).then_some((library, database))
+    };
+    let (library, database) = good().ok_or_else(|| Error::Refused("That copy of the song list is damaged, so the present one was left alone".into()))?;
+    // The copy itself may be written over now, and the iPod may be pulled out in the middle of it.
+    let place = device.database();
+    let safe = place.with_file_name("iTunesDB.kept");
+    fs::write(&safe, kept).and_then(|()| File::options().write(true).open(&safe)?.sync_all())?;
+    let songs = library.tracks.len();
+    let done = match Writer::open(device.clone()) {
+        Ok(mut writer) => writer.restore(&library, database).and_then(|()| writer.save()).map(drop),
+        Err(_) => {
+            let mut bytes = kept.to_vec();
+            sign::sign(&mut bytes, device.scheme, device.guid.as_deref())?;
+            let done = safe_write::write(&place, &bytes, Expected { tracks: songs, masters: database.master_count(), warnings: 0 });
+            // Its plays are by place in a list that nobody could read.
+            if done.is_ok() {
+                let counts = counts_file(&device);
+                let _ = fs::rename(&counts, counts.with_extension("bak"));
+            }
+            done
+        }
+    };
+    done?;
+    let _ = fs::remove_file(safe);
+    Ok(songs)
+}
+
 impl Drop for Writer {
     fn drop(&mut self) {
         self.copied.iter().for_each(|f| drop(fs::remove_file(f)));
@@ -336,7 +397,7 @@ pub const WAV: &str = "WAV audio file";
 pub const AIFF: &str = "AIFF audio file";
 
 /// To compare places: an iPod doesn't tell large letters from small ones, nor how many colons are in front.
-fn plain(location: &str) -> String {
+pub fn plain(location: &str) -> String {
     location.trim_start_matches(':').to_lowercase()
 }
 
