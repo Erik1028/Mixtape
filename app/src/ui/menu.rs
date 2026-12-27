@@ -421,8 +421,38 @@ impl Ui {
         let Some(row) = self.selected.filter(|i| *i < self.rows.len()) else { return };
         match &self.rows {
             Rows::Songs(_) => self.ask_info(self.chosen_songs()),
-            Rows::Groups(groups) if self.view == View::Playlists && let Some(list) = groups.get(row).and_then(|g| self.list_name(&g.key)) => self.ask_name(self.place(), list),
+            Rows::Groups(groups) if self.view == View::Playlists => {
+                if let Some(list) = groups.get(row).and_then(|g| self.list_name(&g.key)) {
+                    self.ask_name(self.place(), list);
+                }
+            }
+            Rows::Groups(_) => self.ask_info(self.selected_songs()),
             _ => {}
+        }
+    }
+
+    /// Is there anything that [`Ui::edit`] could ask about?
+    pub(super) fn can_edit(&self) -> bool {
+        match (&self.view, &self.rows) {
+            (View::Playlists, Rows::Groups(groups)) => self.selected.and_then(|i| groups.get(i)).is_some_and(|g| self.list_name(&g.key).is_some()),
+            _ => self.selected_songs().iter().any(|t| t.more.is_some()),
+        }
+    }
+
+    /// Is there anything that [`Ui::delete`] could take away?
+    pub(super) fn can_delete(&self) -> bool {
+        match &self.view {
+            View::Playlist(key) => self.selected.is_some() && self.list(key).is_some_and(|l| self.is_free(&self.place(), l)),
+            _ => self.can_edit(),
+        }
+    }
+
+    /// The selected songs, or those of the selected album or artist.
+    fn selected_songs(&self) -> Vec<Arc<Track>> {
+        match (&self.rows, self.selected) {
+            (Rows::Songs(songs), Some(row)) if row < songs.len() => self.chosen_songs(),
+            (Rows::Groups(groups), Some(row)) if self.view != View::Playlists => groups.get(row).map_or(vec![], |g| self.songs_in(&self.inside(&g.key))),
+            _ => vec![],
         }
     }
 

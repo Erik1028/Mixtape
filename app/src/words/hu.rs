@@ -562,7 +562,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("Stopped", "Leállítva"),
     ("{}, {} free", "{0}, {1} szabad"),
     ("&File", "&Fájl"),
-    ("&Edit", "&Szerkesztés"),
+    ("&Edit", "S&zerkesztés"),
     ("&View", "&Nézet"),
     ("&Play", "&Lejátszás"),
     ("&Help", "&Súgó"),
@@ -761,6 +761,13 @@ pub const WORDS: &[(&str, &str)] = &[
     // core: edit.rs
     ("The database has no song list to add to.", "Az adatbázisban nincs dallista, amelyhez hozzá lehetne adni."),
     ("The database would be over 4 GB.", "Az adatbázis nagyobb lenne 4 GB-nál."),
+    // core: pictures.rs
+    ("Part of the iPod's list of pictures isn't understood, so it was left alone", "Az iPod képlistájának egy része ismeretlen, ezért érintetlen maradt"),
+    ("This iPod shows no pictures", "Ez az iPod nem jelenít meg képeket"),
+    ("Another program has changed the iPod's pictures meanwhile, so they were left alone", "Egy másik program közben megváltoztatta az iPod képeit, ezért érintetlenek maradtak"),
+    ("The written list of pictures is not right: {}. The earlier one is back in place.", "A kiírt képlista hibás: {0}. A korábbi visszakerült a helyére."),
+    ("{} pictures instead of {}", "{0} kép {1} helyett"),
+    ("a picture is missing in {}", "egy kép hiányzik ebből: {0}"),
     // core: put.rs
     ("This iPod runs {}, and its songs can't be changed from here yet", "Ezen az iPodon {0} fut, és a dalai innen még nem módosíthatók"),
     ("It isn't known which iPod this is, so nothing is written to it", "Nem tudni, milyen iPod ez, ezért a Mixtape nem ír rá"),
@@ -778,10 +785,12 @@ pub const WORDS: &[(&str, &str)] = &[
     ("Not an iTunesDB: the file does not start with an 'mhbd' header.", "Ez nem iTunesDB: a fájl nem „mhbd” fejléccel kezdődik."),
     ("iTunesDB mhbd header length 0x{} is invalid for a {}-byte file.", "Az iTunesDB „mhbd” fejlécének hossza (0x{0}) érvénytelen egy {1} bájtos fájlnál."),
     // core: safe_write.rs
-    ("The iPod is so full that its song list can't be written: that needs {} MB. Nothing was changed", "Az iPod annyira tele van, hogy a dallistája sem írható ki: {0} MB kellene hozzá. Semmi sem változott"),
-    ("The iTunesDB could not be written, and putting the earlier one back failed too. A good copy is at \"{}\": copy it over \"{}\". ({}; {})", "Az iTunesDB írása nem sikerült, és a korábbit sem sikerült visszatenni. Egy jó másolat itt van: „{0}”. Másold erre: „{1}”. ({2}; {3})"),
+    ("song list", "dallistája"),
+    ("list of pictures", "képlistája"),
+    ("The iPod is so full that its {} can't be written: that needs {} MB. Nothing was changed", "Az iPod annyira tele van, hogy a {0} sem írható ki: {1} MB kellene hozzá. Semmi sem változott"),
+    ("The iPod's {} is not what was written. The earlier one is back in place.", "Az iPod {0} nem az, ami ki lett írva. A korábbi visszakerült a helyére."),
+    ("The iPod's {} could not be written, and putting the earlier one back failed too. A good copy is at \"{}\": copy it over \"{}\". ({}; {})", "Az iPod {0} nem írható ki, és a korábbit sem sikerült visszatenni. Egy jó másolat itt van: „{1}”. Másold erre: „{2}”. ({3}; {4})"),
     ("The written database is not right: {}. The earlier one is back in place.", "A kiírt adatbázis hibás: {0}. A korábbi visszakerült a helyére."),
-    ("it isn't what was written", "nem az van benne, ami ki lett írva"),
     ("{} songs instead of {}", "{1} helyett {0} dal"),
     ("{} master playlists instead of {}", "{1} helyett {0} fő lejátszási lista"),
     // core: sign.rs

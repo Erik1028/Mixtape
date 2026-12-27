@@ -201,14 +201,79 @@ fn letters_are_as_wide_as_they_are_drawn() {
     for size in [11, 12, 13, 14, 16, 18, 20, 24, 27, 30, 40] {
         for weight in [Weight::Regular, Weight::Semibold] {
             let font = Font(size, weight, crate::text::Face::Pixel);
-            for words in ["Árvíztűrő tükörfúrógép", "雨の音 II", "“New list” makes one…", "← → ↑ ↓", "Žluťoučký kůň", "plain"] {
+            for words in ["Árvíztűrő tükörfúrógép", "雨の音 II", "“New list” makes one…", "← → ↑ ↓", "Žluťoučký kůň", "plain", "Late nights… and „Kék” 🎵 mornings"] {
                 let wide = text.width(font, words);
                 let stops = text.stops(font, words);
                 let mask = text.mask(font, words, 2000);
                 let last = (0..mask.width).rev().find(|x| (0..mask.height).any(|y| mask.cover[y * mask.width + x] != [0; 3]));
                 assert!(last.is_some_and(|x| x as i32 <= wide + 1 && x as i32 >= wide - size), "{size} {words}: {last:?} of {wide}");
                 assert!(stops.len() == words.chars().count() + 1 && stops.is_sorted(), "{size} {words}: {stops:?}");
+                assert!((stops[stops.len() - 1] - wide as f32).abs() <= 1.0, "{size} {words}: {stops:?} of {wide}");
             }
         }
     }
+}
+
+#[test]
+fn captions_are_pressed_where_they_are_seen() {
+    let mut ui = ui();
+    let l = ui.places();
+    let heads = ui.heads(&l);
+    assert!(heads.len() >= 4 && heads[0].1.x == l.captions.x && heads.windows(2).all(|p| p[0].1.right() == p[1].1.x));
+    for (i, r) in &heads {
+        for x in [r.x + 1.0, r.right() - 1.0] {
+            assert_eq!(ui.hit((x, r.y + 5.0)), Hit::Column(*i as u8), "{x} in {r:?}");
+        }
+    }
+    let last = heads[heads.len() - 1].1;
+    assert_eq!(ui.hit((last.right() + 3.0, last.y + 5.0)), Hit::None);
+    click(&mut ui, (heads[1].1.x + 2.0, last.y + 5.0));
+    assert_eq!(ui.sort.0, heads[1].0 as u8);
+}
+
+#[test]
+fn only_what_can_be_done_is_offered() {
+    let mut ui = sized((1180.0, 720.0), 1.0, 1);
+    let offered = |ui: &mut Ui| {
+        assert!(ui.open_by_letter("e"));
+        let texts = ui.menu_texts();
+        ui.menu = None;
+        ["Edit…", "Delete…"].map(|t| texts.iter().any(|i| i.split('\t').next() == Some(t)))
+    };
+    // Songs of this computer are neither edited nor deleted here, and its albums aren't.
+    assert_eq!(offered(&mut ui), [false, false]);
+    ui.choose(Some(3));
+    assert_eq!(offered(&mut ui), [false, false]);
+    let mut acts = vec![];
+    ui.click(Hit::Nav(2), (0.0, 0.0), false, &mut acts);
+    ui.selected = Some(0);
+    assert_eq!(offered(&mut ui), [false, false]);
+    // Those of an iPod are.
+    ui.click(Hit::Ipod(0), (0.0, 0.0), false, &mut acts);
+    let songs = ui.places().tabs.len();
+    for tab in 0..songs {
+        ui.click(Hit::Tab(tab as u8), (0.0, 0.0), false, &mut acts);
+        if matches!(ui.view, View::Songs | View::Albums | View::Artists) {
+            assert_eq!(offered(&mut ui), [false, false], "nothing is selected on {:?}", ui.view);
+            ui.selected = Some(0);
+            assert_eq!(offered(&mut ui), [true, true], "{:?}", ui.view);
+            ui.edit();
+            assert!(ui.dialog.take().is_some(), "{:?}", ui.view);
+        }
+    }
+}
+
+#[test]
+fn a_tip_comes_without_motion() {
+    let mut ui = ui();
+    ui.set_motion(true);
+    assert!(ui.motion.calm);
+    let gear = middle(ui.strip().tool(Hit::Settings));
+    ui.mouse_moved(gear, &mut vec![]);
+    let now = Instant::now();
+    let (_, again) = ui.step(now);
+    assert!(again.is_some() && !ui.is_tipped());
+    let (dirty, _) = ui.step(now + again.unwrap());
+    assert!(dirty == Dirty::All && ui.is_tipped());
+    assert_eq!(ui.step(now + again.unwrap() * 2).0, Dirty::No);
 }

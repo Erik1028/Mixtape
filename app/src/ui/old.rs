@@ -20,7 +20,7 @@ const SHADOW: Color = rgb(128, 128, 128);
 const DARK: Color = rgb(0, 0, 0);
 
 /// The menus at the top. What comes after "&" is their letter.
-const NAMES: [&str; 5] = ["&File", "&Edit", "&View", "&Play", "&Help"];
+pub(crate) const NAMES: [&str; 5] = ["&File", "&Edit", "&View", "&Play", "&Help"];
 
 const UP: [&str; 4] = ["...k...", "..kkk..", ".kkkkk.", "kkkkkkk"];
 const DOWN: [&str; 4] = ["kkkkkkk", ".kkkkk.", "..kkk..", "...k..."];
@@ -513,8 +513,8 @@ impl Ui {
             }
             1 => {
                 m.add(Pick::Press(Key::All), t("Select all").to_string() + "\tCtrl+A", songs && any);
-                m.add(Pick::Press(Key::Edit), t("Edit…").to_string() + "\tF2", any && self.selected.is_some());
-                m.add(Pick::Press(Key::Delete), t("Delete…").to_string() + "\tDel", any && self.selected.is_some());
+                m.add(Pick::Press(Key::Edit), t("Edit…").to_string() + "\tF2", any && self.can_edit());
+                m.add(Pick::Press(Key::Delete), t("Delete…").to_string() + "\tDel", any && self.can_delete());
                 m.group(|m| m.add(Pick::Press(Key::Find), t("Search").to_string() + "\tCtrl+F", true));
             }
             2 => {
@@ -645,16 +645,24 @@ impl Ui {
         c.clip = clip;
     }
 
-    /// The captions of a list are buttons.
-    pub(super) fn paint_heads(&self, c: &mut Canvas, l: &Places, captions: &[&str]) {
-        let (s, font) = (self.scale, self.font(12.0, Weight::Regular));
-        let mut last = l.captions.x;
-        let mut order: Vec<usize> = (0..captions.len()).filter(|i| l.columns[*i].w > 0.0).collect();
+    /// The captions of a list are buttons, side by side: which one is where.
+    pub(super) fn heads(&self, l: &Places) -> Vec<(usize, Rect)> {
+        let (s, mut last) = (self.scale, l.captions.x);
+        let mut order: Vec<usize> = (0..l.columns.len()).filter(|i| l.columns[*i].w > 0.0).collect();
         order.sort_by(|a, b| l.columns[*a].x.total_cmp(&l.columns[*b].x));
-        for i in order {
+        order.into_iter().map(|i| {
             // The first one also stands over the pictures.
             let end = if l.columns[i].right() < l.captions.right() - s { l.columns[i].right() - 7.0 * s } else { l.columns[i].right() };
             let r = Rect::new(last, l.captions.y, end - last, l.captions.h);
+            last = r.right();
+            (i, r)
+        }).collect()
+    }
+
+    pub(super) fn paint_heads(&self, c: &mut Canvas, l: &Places, captions: &[&str]) {
+        let (s, font) = (self.scale, self.font(12.0, Weight::Regular));
+        let mut last = l.captions.x;
+        for (i, r) in self.heads(l) {
             last = r.right();
             let at = self.plate_of(c, r, self.pressed == Hit::Column(i as u8), false, false);
             let words = Rect::new(l.columns[i].x + at.x - r.x, at.y, l.columns[i].w - if i == 3 { 10.0 } else { 14.0 } * s, at.h);

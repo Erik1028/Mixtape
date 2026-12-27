@@ -21,14 +21,23 @@ pub struct Expected {
 
 /// `kept`: what the copy of the present list is to say, if that is more than the list itself.
 pub fn write(database: &Path, bytes: &[u8], kept: Option<&[u8]>, expected: Expected) -> Result<()> {
-    write_by(database, bytes, kept, expected, &|to, bytes| {
-        let mut file = File::create(to)?;
-        file.write_all(bytes)?;
-        file.sync_all()
-    })
+    write_by(database, bytes, kept, words::t("song list"), &|there| check(there, expected), &put)
 }
 
-fn write_by(database: &Path, bytes: &[u8], kept: Option<&[u8]>, expected: Expected, put: &dyn Fn(&Path, &[u8]) -> io::Result<()>) -> Result<()> {
+/// A list of pictures in the same way; `is_right` looks at what is there then.
+pub fn write_pictures(database: &Path, bytes: &[u8], is_right: &dyn Fn(&[u8]) -> Result<()>) -> Result<()> {
+    write_by(database, bytes, None, words::t("list of pictures"), is_right, &put)
+}
+
+fn put(to: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::create(to)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+type Put<'a> = &'a dyn Fn(&Path, &[u8]) -> io::Result<()>;
+
+fn write_by(database: &Path, bytes: &[u8], kept: Option<&[u8]>, name: &str, is_right: &dyn Fn(&[u8]) -> Result<()>, put: Put) -> Result<()> {
     let beside = |ending: &str| -> PathBuf {
         let mut name = database.as_os_str().to_owned();
         name.push(ending);
@@ -69,17 +78,21 @@ fn write_by(database: &Path, bytes: &[u8], kept: Option<&[u8]>, expected: Expect
         // The list is as it was, and these only take up room.
         let _ = (fs::remove_file(&new), fs::remove_file(&backup));
         let needed = (was.len() + bytes.len()) as f64 / 1e6;
-        return Err(Error::Refused(crate::say!("The iPod is so full that its song list can't be written: that needs {} MB. Nothing was changed", crate::words::dec(needed, 1))));
+        return Err(Error::Refused(crate::say!("The iPod is so full that its {} can't be written: that needs {} MB. Nothing was changed", name, crate::words::dec(needed, 1))));
     }
     done.inspect_err(|_| drop(fs::remove_file(&new)))?;
 
-    let written = swap_in(&new, database).and_then(|()| check(database, bytes, expected));
+    let written = swap_in(&new, database).and_then(|()| match fs::read(database)? {
+        there if there == bytes => is_right(&there),
+        _ => Err(Error::NotVerified(crate::say!("The iPod's {} is not what was written. The earlier one is back in place.", name))),
+    });
     let Err(why) = written else { return Ok(()) };
     if !had_one {
         let _ = fs::remove_file(database);
     } else if let Err(e) = fs::write(database, &was) {
         return Err(Error::NotRestored(crate::say!(
-            "The iTunesDB could not be written, and putting the earlier one back failed too. A good copy is at \"{}\": copy it over \"{}\". ({}; {})",
+            "The iPod's {} could not be written, and putting the earlier one back failed too. A good copy is at \"{}\": copy it over \"{}\". ({}; {})",
+            name,
             backup.display(),
             database.display(),
             why,
@@ -99,17 +112,13 @@ fn swap_in(new: &Path, database: &Path) -> Result<()> {
     Ok(())
 }
 
-fn check(database: &Path, bytes: &[u8], expected: Expected) -> Result<()> {
-    let there = fs::read(database)?;
+fn check(there: &[u8], expected: Expected) -> Result<()> {
     let fail = |what: String| Err(Error::NotVerified(crate::say!("The written database is not right: {}. The earlier one is back in place.", what)));
-    if there != bytes {
-        return fail(words::t("it isn't what was written").into());
-    }
-    let library = Library::read(&there)?;
+    let library = Library::read(there)?;
     if library.tracks.len() != expected.tracks {
         return fail(crate::say!("{} songs instead of {}", library.tracks.len(), expected.tracks));
     }
-    let masters = Database::parse(&there)?.master_count();
+    let masters = Database::parse(there)?.master_count();
     if masters != expected.masters {
         return fail(crate::say!("{} master playlists instead of {}", masters, expected.masters));
     }
@@ -137,7 +146,7 @@ mod tests {
                 fs::remove_file(f.path()).unwrap();
             }
             fs::write(&list, &old).unwrap();
-            let done = write_by(&list, &new, None, expected, &|to, bytes| {
+            let done = write_by(&list, &new, None, "song list", &|there| check(there, expected), &|to, bytes| {
                 let there: u64 = fs::read_dir(&folder).unwrap().flatten().filter(|f| f.path() != to).map(|f| f.metadata().unwrap().len()).sum();
                 let fits = there as usize + bytes.len() <= room;
                 fs::write(to, &bytes[..if fits { bytes.len() } else { 9 }]).unwrap();

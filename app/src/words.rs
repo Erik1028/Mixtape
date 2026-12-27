@@ -78,6 +78,17 @@ mod tests {
         all
     }
 
+    /// Alt with its letter opens a menu, so each needs its own.
+    #[test]
+    fn menus_have_letters_of_their_own() {
+        let letter = |name: &str| name.split_once('&').and_then(|n| n.1.to_lowercase().chars().next());
+        let names = crate::ui::old::NAMES;
+        for texts in [names.to_vec(), names.iter().map(|n| hu::WORDS.iter().find(|w| w.0 == *n).unwrap().1).collect()] {
+            let letters: std::collections::HashSet<_> = texts.iter().map(|n| letter(n).unwrap()).collect();
+            assert_eq!(letters.len(), names.len(), "{texts:?}");
+        }
+    }
+
     #[test]
     fn the_table_is_right() {
         let mut seen = std::collections::HashSet::new();

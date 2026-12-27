@@ -216,6 +216,7 @@ impl Ui {
     /// It is `now`: move what moves. What has to be painted for that, and when to look again, if there is something.
     pub fn step(&mut self, now: Instant) -> (Dirty, Option<Duration>) {
         let passed = now.saturating_duration_since(self.motion.clock);
+        let was_tipped = self.is_tipped();
         self.motion.clock = now;
         let mut again = vec![];
         let mut dirty = Dirty::No;
@@ -277,6 +278,10 @@ impl Ui {
             if !left.is_zero() {
                 again.push(left);
             }
+        }
+        // Without motion nothing else says that it comes.
+        if self.is_tipped() != was_tipped {
+            dirty = Dirty::All;
         }
         if self.thumbs.borrow_mut().is_moving(now) {
             dirty = Dirty::All;
@@ -397,6 +402,8 @@ impl Ui {
         }
         let places = self.places();
         let (cards, cyber) = (self.is_grid(), self.look.is_cyber());
+        let has_marks = |hit: Hit| self.marks.borrow().contains(&hit);
+        let marked = (has_marks(now.hover), has_marks(now.pressed));
         let pages = was.prefs.zip(now.prefs).filter(|(a, b)| a != b).map(|(a, b)| (self.page_spot(a).y, self.page_spot(b).y));
         let m = &mut self.motion;
         if let Some((from, to)) = pages {
@@ -411,7 +418,7 @@ impl Ui {
             }
             if lights(now.hover) {
                 m.go(Thing::Hover(now.hover), 0.0, 1.0, 90, softer);
-                if cyber {
+                if marked.0 {
                     m.begin(Thing::Band(now.hover), 420, soft);
                 }
             }
@@ -422,7 +429,7 @@ impl Ui {
             }
             if now.pressed != Hit::None {
                 m.go(Thing::Press(now.pressed), 0.0, 1.0, 80, soft);
-                if cyber {
+                if marked.1 {
                     m.begin(Thing::Flash(now.pressed), 260, |t| t);
                 }
             }

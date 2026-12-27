@@ -42,6 +42,20 @@ fn paint(ui: &mut Ui) {
 }
 
 #[test]
+fn light_goes_only_over_buttons() {
+    let mut ui = ui();
+    ui.look = Look::of(Style::Cyber, "", "");
+    paint(&mut ui);
+    let l = ui.places();
+    for (r, long) in [(l.nav[2], false), (l.play_all, true)] {
+        ui.mouse_moved(middle(r), &mut vec![]);
+        wait(&mut ui, 1);
+        wait(&mut ui, 200);
+        assert_eq!(ui.step(ui.motion.clock + MS).0 == Dirty::All, long, "{:?}", ui.hover);
+    }
+}
+
+#[test]
 fn a_button_lights_up_and_says_what_it_is_for() {
     let mut ui = ui();
     let gear = middle(ui.strip().tool(Hit::Settings));

@@ -221,7 +221,8 @@ impl Ui {
             () if at.more.has(p) && self.now.track.is_some() => Hit::StageMore,
             () if stage.is_timed() && let Some(i) = at.shift.iter().position(|r| r.has(p)) => Hit::Shift(i as u8),
             () if self.can_allow(stage) && at.look.has(p) => Hit::WordsOn,
-            () if stage.is_timed() && at.words.has(p) => {
+            // In the old look they are only seen inside their field.
+            () if stage.is_timed() && at.words.has(p) && (!self.look.is_classic() || self.white_field(&at).has(p)) => {
                 let y = p.1 - self.words_top(&at, stage);
                 let row = stage.rows.iter().position(|r| (r.y - 6.0 * self.scale..r.y + r.h + 6.0 * self.scale).contains(&y) && !r.parts.is_empty());
                 row.map_or(Hit::Stage, |i| Hit::Word(i as u16))

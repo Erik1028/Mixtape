@@ -392,7 +392,8 @@ impl Ui {
     fn paint_spot(&self, c: &mut Canvas, spot: Spot, r: Rect, hit: Hit) {
         let s = self.scale;
         let name = |c: &mut Canvas, name: &str, r: Rect| {
-            self.caption(c, &name.to_uppercase(), r);
+            // The old look has no capitals, and would take those of an iPod's name for ours.
+            if self.look.is_classic() { self.caption(c, name, r) } else { self.caption(c, &name.to_uppercase(), r) };
         };
         match (spot, &self.rows) {
             (_, Rows::Device(page)) => self.paint_device(c, page, spot, r, hit),

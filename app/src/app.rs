@@ -886,6 +886,11 @@ impl App {
                 [self.settings.background, self.settings.accent] = self.ui.colors.clone().map(Some);
                 (self.settings.look, self.settings.coarse) = (Some(self.ui.look.style.name().into()), self.ui.look.coarse);
                 self.keep();
+                #[cfg(windows)]
+                for (window, _) in self.window.iter().chain(&self.mini) {
+                    use winit::platform::windows::WindowExtWindows;
+                    window.set_corner_preference(self.corners());
+                }
             }
             Act::Converter => self.choose_converter(),
             Act::Data => {
@@ -1110,6 +1115,13 @@ impl App {
         self.dirty = Dirty::All;
     }
 
+    /// Only the modern look has round windows.
+    #[cfg(windows)]
+    fn corners(&self) -> winit::platform::windows::CornerPreference {
+        use winit::platform::windows::CornerPreference::{DoNotRound, Round};
+        if self.ui.look.style == Style::Modern { Round } else { DoNotRound }
+    }
+
     fn open_mini(&mut self, events: &ActiveEventLoop, big: &Window) -> Option<Rc<Window>> {
         let at = big.outer_position().unwrap_or_default();
         let (x, y, wide) = self.settings.mini.filter(|(x, y, w)| is_seen(events, *x, *y, *w)).unwrap_or((at.x + 40, at.y + 80, 0));
@@ -1130,8 +1142,8 @@ impl App {
         }
         #[cfg(windows)]
         {
-            use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
-            look = look.with_class_name(once::CLASS).with_undecorated_shadow(true).with_corner_preference(CornerPreference::Round).with_skip_taskbar(self.away);
+            use winit::platform::windows::WindowAttributesExtWindows;
+            look = look.with_class_name(once::CLASS).with_undecorated_shadow(true).with_corner_preference(self.corners()).with_skip_taskbar(self.away);
         }
         let window = Rc::new(events.create_window(look).ok()?);
         let context = softbuffer::Context::new(window.clone()).ok()?;
@@ -1181,8 +1193,8 @@ impl App {
             .with_inner_size(LogicalSize::new(1180.0, 720.0));
         #[cfg(windows)]
         {
-            use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
-            look = look.with_class_name(once::CLASS).with_undecorated_shadow(true).with_corner_preference(CornerPreference::Round).with_skip_taskbar(self.away);
+            use winit::platform::windows::WindowAttributesExtWindows;
+            look = look.with_class_name(once::CLASS).with_undecorated_shadow(true).with_corner_preference(self.corners()).with_skip_taskbar(self.away);
         }
         if let Some((x, y, w, h)) = self.settings.window.filter(|(x, y, w, _)| is_seen(events, *x, *y, *w)) {
             look = look.with_position(PhysicalPosition::new(x, y)).with_inner_size(LogicalSize::new(w, h));

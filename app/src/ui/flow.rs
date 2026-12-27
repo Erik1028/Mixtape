@@ -562,7 +562,7 @@ impl Ui {
     /// What stands for a cover that isn't there yet: the small one of the lists, or only its color.
     fn flow_stand_in(&self, item: &Item) -> Option<Cover> {
         self.shown_cover(&item.song, |p| Cover::new(p, self.look.panel)).or_else(|| {
-            if self.look.is_cyber() {
+            if self.look.style != Style::Modern {
                 return self.plate(64).map(|p| Cover::new(&p, self.look.panel));
             }
             let (from, to) = grid::colors(self.look.accent, grid::color_of(&self.flow_name(item).1));
@@ -574,7 +574,7 @@ impl Ui {
     fn flow_letters(&self, c: &mut Canvas, item: &Item, size: u32) -> Option<Cover> {
         let (name, key) = self.flow_name(item);
         let (from, to) = grid::colors(self.look.accent, grid::color_of(&key));
-        let mut picture = if self.look.is_cyber() { self.plate(size)? } else { tile(size, Shape::Round, 0.0, from, to, 0.0)? };
+        let mut picture = if self.look.style != Style::Modern { self.plate(size)? } else { tile(size, Shape::Round, 0.0, from, to, 0.0)? };
         if let Some(mut on) = Canvas::new(picture.data_mut(), size, size, c.text) {
             self.paint_letters(&mut on, name, Rect::new(0.0, 0.0, size as f32, size as f32), size as f32);
         }

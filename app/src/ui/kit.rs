@@ -156,6 +156,7 @@ impl Ui {
     /// Four small corners come nearer under the mouse, light goes over it, and it flashes under a click.
     fn paint_marks(&self, c: &mut Canvas, r: Rect, hit: Hit, warm: f32, color: Color) {
         let s = self.scale;
+        self.marks.borrow_mut().insert(hit);
         if warm > 0.0 && r.h >= 22.0 * s {
             let (long, thick) = ((5.0 * s).round(), (1.5 * s).max(1.0));
             let at = r.inset((8.0 - 5.0 * warm) * s, (8.0 - 5.0 * warm) * s);

@@ -46,6 +46,7 @@ impl Ui {
         if is_other {
             self.motion.rest();
             self.set_motion(self.moves);
+            self.measure_dialogs();
             self.settle();
         }
     }

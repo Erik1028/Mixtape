@@ -141,6 +141,19 @@ impl Text {
     pub fn stops(&mut self, font: Font, text: &str) -> Vec<f32> {
         let font = faced(font, text);
         self.choose(font);
+        if matches!(font.2, Face::Pixel | Face::Wide) {
+            // It is drawn with other letters here and there, and letters from another font are counted wrong: one after
+            // the other then.
+            let (mut end, mut wides) = (0, HashMap::new());
+            let after = |c: char| {
+                let mut of = [0; 4];
+                let one: &str = if c < ' ' { " " } else { c.encode_utf8(&mut of) };
+                // Bold ones reach a pixel further at the end of a text: so two less one.
+                end += *wides.entry(c).or_insert_with(|| self.size(font, &mut letters(font, &one.repeat(2))).cx - self.size(font, &mut letters(font, one)).cx);
+                end as f32
+            };
+            return [0.0].into_iter().chain(text.chars().map(after)).collect();
+        }
         // As it is drawn: a tab is a space.
         let wide: Vec<u16> = text.encode_utf16().map(|c| if c < 32 { 32 } else { c }).collect();
         let mut ends = vec![0i32; wide.len()];
@@ -148,14 +161,6 @@ impl Text {
         if !wide.is_empty() {
             // SAFETY: there is one number for each letter that is passed.
             let _ = unsafe { GetTextExtentExPointW(self.dc, PCWSTR(wide.as_ptr()), wide.len() as i32, 0, None, Some(ends.as_mut_ptr()), &mut size) };
-        }
-        if font.2 == Face::Pixel && !wide.is_empty() {
-            // Letters from another font are counted wrong: one after the other then.
-            let (mut end, mut wides) = (0, HashMap::new());
-            for (to, letter) in ends.iter_mut().zip(&wide) {
-                end += *wides.entry(*letter).or_insert_with(|| self.size(font, &mut [*letter]).cx);
-                *to = end;
-            }
         }
         let mut n = 0;
         let after = |c: char| {

@@ -36,7 +36,7 @@ mod looks;
 mod menu;
 pub mod mini;
 mod motion;
-mod old;
+pub(crate) mod old;
 mod pad;
 mod pages;
 mod prefs;
@@ -583,6 +583,8 @@ pub struct Ui {
     waits: Vec<carry::Wait>,
     /// The selected row is on its way out of the list.
     taken: bool,
+    /// The buttons over which light goes in the Cyber look, as they were painted last.
+    marks: RefCell<HashSet<Hit>>,
     /// So long the list stays where it is, though it has become shorter.
     rests: Option<Instant>,
     /// Of the cards.
@@ -675,7 +677,7 @@ impl Ui {
         let look = Look::new("Midnight", "Blue");
         Ui {
             colors: ["Midnight".into(), "Blue".into()], moves: false, finish: true, look, scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, flow: None, flow_mode: 1, online: true, finds_covers: true, discord: OnDiscord::default(), discord_is: Default::default(), motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
-            query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), tops: Default::default(), carry: None, files_over: false, waits: vec![], taken: false, rests: None, top: None, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, over_star: None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
+            query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), tops: Default::default(), carry: None, files_over: false, waits: vec![], taken: false, marks: RefCell::default(), rests: None, top: None, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, over_star: None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo: strip::logo(look.accent), logo_picture: None, scanning: None, folders: vec![], message: None,
         }
     }
@@ -1055,10 +1057,15 @@ impl Ui {
             self.target = self.scroll;
         }
         (self.pictures, self.old_pictures, self.logo_picture) = (None, None, None);
-        self.dialog.iter_mut().for_each(Dialog::measure);
-        self.aside.iter_mut().map(|a| &mut a.2).chain(&mut self.unwritten).for_each(|d| d.measure());
+        self.measure_dialogs();
         self.close_menu();
         self.settle();
+    }
+
+    /// Letters are as wide as their font: those of the lines that can be written in are looked at again.
+    fn measure_dialogs(&mut self) {
+        self.dialog.iter_mut().for_each(Dialog::measure);
+        self.aside.iter_mut().map(|a| &mut a.2).chain(&mut self.unwritten).for_each(|d| d.measure());
     }
 
     /// The window has another size: stay inside the list. The big picture may have another place, too.
@@ -1328,7 +1335,8 @@ impl Ui {
             return Hit::Back;
         }
         if l.captions.has(p) && self.is_sorted() && songs {
-            return l.columns.iter().position(|r| r.has(p)).map_or(Hit::None, |i| Hit::Column(i as u8));
+            let heads = if self.look.is_classic() { self.heads(&l) } else { l.columns.into_iter().enumerate().collect() };
+            return heads.iter().find(|(_, r)| r.has(p)).map_or(Hit::None, |(i, _)| Hit::Column(*i as u8));
         }
         if self.handle(l.list).is_some() && p.0 >= l.list.right() - 2.0 * s && p.1 >= l.list.y {
             return Hit::Scrollbar;
@@ -2005,6 +2013,7 @@ impl Ui {
     pub fn paint(&mut self, c: &mut Canvas) {
         c.shape = self.look.shape();
         self.thumbs.borrow_mut().begin();
+        self.marks.borrow_mut().clear();
         if self.mini {
             return self.paint_mini(c);
         }
