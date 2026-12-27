@@ -486,6 +486,11 @@ impl Ui {
         }
     }
 
+    pub(super) fn flow_cover_came(&mut self, album: &str) {
+        let sources = self.flow.iter_mut().flat_map(|f| f.sources.iter_mut());
+        sources.filter(|(name, s)| s.letters && name.ends_with(album)).for_each(|(_, s)| s.size = 0);
+    }
+
     /// As with all that moves: whether it has to be painted, and when to look again.
     pub(super) fn step_flow(&mut self) -> (bool, Option<Duration>) {
         let now = self.motion.clock;

@@ -1,13 +1,9 @@
 //! Asks a server on the internet something, with what Windows has for that.
 #![allow(unsafe_code)]
 
-/// More than this isn't an answer to anything that is asked here.
+/// What `https://<host><path>` says: its number (200 is good) and its bytes, which are to be no more than `most`.
 #[cfg(windows)]
-const MOST: usize = 2 << 20;
-
-/// What `https://<host><path>` says: its number (200 is good) and its bytes.
-#[cfg(windows)]
-pub fn get(host: &str, path: &str) -> Result<(u32, Vec<u8>), String> {
+pub fn get(host: &str, path: &str, most: usize) -> Result<(u32, Vec<u8>), String> {
     use std::ffi::c_void;
     use windows::Win32::Networking::WinHttp::*;
     use windows::core::{HSTRING, PCWSTR, w};
@@ -27,7 +23,7 @@ pub fn get(host: &str, path: &str) -> Result<(u32, Vec<u8>), String> {
     let said = |e: windows::core::Error| e.to_string();
     // SAFETY: all handles and strings live as long as the calls; what is read goes into a buffer whose length is told.
     unsafe {
-        let session = Handle::new(WinHttpOpen(w!("music player"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
+        let session = Handle::new(WinHttpOpen(w!("MusicPlayer/1.0"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
         WinHttpSetTimeouts(session.0, 8000, 8000, 8000, 8000).map_err(said)?;
         let server = Handle::new(WinHttpConnect(session.0, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT, 0))?;
         let request = Handle::new(WinHttpOpenRequest(server.0, w!("GET"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE))?;
@@ -43,7 +39,7 @@ pub fn get(host: &str, path: &str) -> Result<(u32, Vec<u8>), String> {
                 return Ok((number, all));
             }
             all.extend_from_slice(&part[..read as usize]);
-            if all.len() > MOST {
+            if all.len() > most {
                 return Err("the answer is too long".into());
             }
         }
@@ -51,6 +47,6 @@ pub fn get(host: &str, path: &str) -> Result<(u32, Vec<u8>), String> {
 }
 
 #[cfg(not(windows))]
-pub fn get(_: &str, _: &str) -> Result<(u32, Vec<u8>), String> {
+pub fn get(_: &str, _: &str, _: usize) -> Result<(u32, Vec<u8>), String> {
     Err("not there yet".into())
 }

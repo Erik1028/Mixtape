@@ -297,7 +297,7 @@ fn ask(path: &str, wanted: &dyn Fn() -> bool) -> Result<(u32, Vec<u8>), String> 
     if !wanted() {
         return Err("not wanted any more".into());
     }
-    let said = crate::web::get("lrclib.net", path);
+    let said = crate::web::get("lrclib.net", path, 2 << 20);
     *last = Some(Instant::now());
     said
 }

@@ -9,7 +9,7 @@ use crate::ipod::{Ipod, List};
 use crate::library::{Track, fold};
 use crate::look::Look;
 use crate::queue::Repeat;
-use crate::settings::Sound;
+use crate::settings::{OnDiscord, Sound};
 use crate::smart::Smart;
 use crate::text::{Font, Weight};
 use image::RgbaImage;
@@ -184,6 +184,8 @@ pub enum Act {
     WordsShift(f64),
     /// Whether they may be looked for on the internet has changed.
     Online,
+    /// The same for covers, or what Discord is told.
+    Internet,
     /// The small window instead of the big one, or the other way.
     Mini,
     /// Rows are high or low now.
@@ -277,6 +279,10 @@ pub enum Hit {
     Hues,
     PrefsClose,
     Covers,
+    FindCovers,
+    OnDiscord,
+    DiscordId,
+    DiscordCover,
     Converter,
     Data,
     /// Cover Flow: its button on the strip, that of a page, and what is on it.
@@ -498,6 +504,10 @@ pub struct Ui {
     pub flow_mode: u8,
     /// They may be looked for on the internet.
     pub online: bool,
+    /// Those covers, too; and what Discord is told.
+    pub finds_covers: bool,
+    pub discord: OnDiscord,
+    pub discord_is: crate::discord::State,
     /// The names of the background and the accent, and what follows from them.
     pub colors: [String; 2],
     look: Look,
@@ -593,8 +603,12 @@ pub struct Ui {
 const NO_ALBUM: &str = "Unknown album";
 const NO_ARTIST: &str = "Unknown artist";
 
-fn album_key(t: &Track) -> String {
-    format!("{}\u{1}{}", fold(&t.album), fold(&t.album_artist))
+pub fn album_key(t: &Track) -> String {
+    key_of_album(&t.album, &t.album_artist)
+}
+
+pub fn key_of_album(name: &str, artist: &str) -> String {
+    format!("{}\u{1}{}", fold(name), fold(artist))
 }
 
 pub fn clock(seconds: f64) -> String {
@@ -649,7 +663,7 @@ impl Ui {
     pub fn new(scale: f32, size: (f32, f32), sort: (u8, bool)) -> Ui {
         let look = Look::new("Midnight", "Blue");
         Ui {
-            colors: ["Midnight".into(), "Blue".into()], look, scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, flow: None, flow_mode: 1, online: true, motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
+            colors: ["Midnight".into(), "Blue".into()], look, scale, size, maximized: false, now: Now::default(), sound: Sound::default(), flyout: None, side: false, waiting: vec![], coming: vec![], heard: vec![], past: false, queue_scroll: (0.0, 0.0), drag: None, sleeps: None, prefs: None, mini: false, tall: false, cards: false, flies: None, left: false, links: Default::default(), keyed: false, came_from: 0.0, opened_on: None, made_on: 0, stage: None, flow: None, flow_mode: 1, online: true, finds_covers: true, discord: OnDiscord::default(), discord_is: Default::default(), motion: Motion::new(), leaving: None, bars: [0.0; 4], phase: 0.0, thumbs: RefCell::default(), question: None, dialog: None, aside: vec![], unwritten: vec![], menu: None, shift: false, control: false, copying: None, changing: vec![], smarts: vec![], can_convert: false, converter: None, data: PathBuf::new(), here: Shelf::default(), lists: vec![], ipods: vec![], chosen: PathBuf::new(), on: None, view: View::Songs, rows: Rows::Songs(vec![]), sort,
             query: String::new(), typing: false, selected: None, several: BTreeSet::new(), anchor: None, bar_spots: RefCell::default(), carry: None, files_over: false, waits: vec![], taken: false, rests: None, top: None, files_read: vec![], scroll: 0.0, target: 0.0, hover: Hit::None, over_star: None, held: Hit::None, pressed: Hit::None, tip: (Hit::None, None), mouse: (0.0, 0.0), grip: 0.0, seeking: None,
             cover: None, pictures: None, old_pictures: None, covers: 0, logo: strip::logo(look.accent), logo_picture: None, scanning: None, folders: vec![], message: None,
         }
@@ -1463,7 +1477,7 @@ impl Ui {
             }
             Hit::Settings => self.open_prefs(),
             Hit::Mini => acts.push(Act::Mini),
-            Hit::Prefs | Hit::PrefsPage(_) | Hit::Ground(_) | Hit::Accent(_) | Hit::Hues | Hit::PrefsClose | Hit::Covers | Hit::Converter | Hit::Data => {}
+            Hit::Prefs | Hit::PrefsPage(_) | Hit::Ground(_) | Hit::Accent(_) | Hit::Hues | Hit::PrefsClose | Hit::Covers | Hit::Converter | Hit::Data | Hit::FindCovers | Hit::OnDiscord | Hit::DiscordId | Hit::DiscordCover => {}
             Hit::Panel => {}
             Hit::Stage | Hit::StageClose | Hit::StageMore | Hit::Word(_) | Hit::Shift(_) | Hit::WordsOn => self.click_stage(hit, acts),
             Hit::QueueTab(_) | Hit::QueueClear | Hit::QueueDrop(_) | Hit::Waits(_) | Hit::Comes(_) | Hit::Heard(_) => self.click_queue(hit, double, p, acts),

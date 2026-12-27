@@ -19,6 +19,8 @@ pub(super) enum What {
     Edit(Vec<Arc<Track>>),
     DeleteSongs(Vec<Arc<Track>>),
     AddFolders(Vec<PathBuf>),
+    /// The number of the application on Discord.
+    Discord,
     /// A new one or one that is known: `rules` says which.
     Smart,
     /// Something of [`crate::care`] goes on since then; and what comes back if it fails.
@@ -140,7 +142,7 @@ impl Dialog {
     fn is_ready(&self) -> bool {
         match &self.what {
             What::NewList(_) | What::Rename(_) => !self.lines[0].field.text().trim().is_empty(),
-            What::Delete(_) | What::DeleteSongs(_) | What::AddFolders(_) | What::Notes(_) | What::NoteOut(..) => true,
+            What::Delete(_) | What::DeleteSongs(_) | What::AddFolders(_) | What::Notes(_) | What::NoteOut(..) | What::Discord => true,
             What::Looking(..) => false,
             What::Cure(_) | What::Tidy(..) | What::Back(_) => self.choices.as_ref().is_some_and(|c| c.is_any()),
             What::Note(..) => !self.lines[0].field.text().trim().is_empty(),
@@ -161,7 +163,7 @@ impl Dialog {
             What::Rename(from) => (from.1 != name).then_some(Change::Rename(from, name)),
             What::Delete(which) => Some(Change::Delete(which)),
             What::DeleteSongs(songs) => Some(Change::DeleteSongs(songs)),
-            What::AddFolders(_) | What::Looking(..) | What::Cure(_) | What::Tidy(..) | What::Back(_) | What::Notes(_) | What::Note(..) | What::NoteOut(..) => None,
+            What::AddFolders(_) | What::Discord | What::Looking(..) | What::Cure(_) | What::Tidy(..) | What::Back(_) | What::Notes(_) | What::Note(..) | What::NoteOut(..) => None,
             What::Smart => self.rules.and_then(|r| r.change(&self.lines)),
             What::Edit(songs) => {
                 let of = |name: &str| self.lines.iter().find(|l| l.name == name).and_then(Line::changed);
@@ -293,6 +295,14 @@ impl Ui {
             all => (format!("Add {}?", count(all.len(), "folder")), "All music in them comes into the library. No file is moved."),
         };
         self.dialog = Some(Dialog { note: note.into(), ..Dialog::new(None, What::AddFolders(folders), title, "Add") });
+    }
+
+    /// The settings are there again after it.
+    pub(super) fn ask_discord(&mut self) {
+        self.prefs = None;
+        let note = "Make a free application at discord.com/developers and copy its “Application ID” here. It is no secret.".into();
+        let lines = vec![Line::new("", Some(self.discord.id.clone()), 40)];
+        self.dialog = Some(Dialog { note, lines, ..Dialog::new(None, What::Discord, "Discord application", "Save") });
     }
 
     pub(super) fn ask_delete(&mut self, place: Place, list: ListName) {
@@ -609,8 +619,15 @@ impl Ui {
             self.dialog = Some(d);
             return;
         }
-        if let What::AddFolders(folders) = d.what {
-            return acts.push(Act::AddFolders(folders));
+        match d.what {
+            What::AddFolders(folders) => return acts.push(Act::AddFolders(folders)),
+            What::Discord => {
+                // Whatever is copied with it.
+                self.discord.id = d.lines[0].field.text().chars().filter(char::is_ascii_digit).collect();
+                self.prefs = Some(prefs::NET);
+                return acts.push(Act::Internet);
+            }
+            _ => {}
         }
         let place = d.place.clone();
         acts.extend(d.change().map(|c| Act::Change(place, c)));

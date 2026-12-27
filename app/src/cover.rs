@@ -1,4 +1,4 @@
-//! The picture of a song: from its file, or beside it in the folder.
+//! The picture of a song: from its file, or beside it in the folder; and if it has none, from the internet.
 
 use crate::draw::picture;
 use crate::library::Track;
@@ -16,7 +16,7 @@ const MOST: u32 = 512;
 
 pub fn find(song: &Track) -> Option<RgbaImage> {
     let good = |find: &dyn Fn() -> Option<RgbaImage>| guarded(find).flatten();
-    good(&|| inside(&song.path)).or_else(|| good(&|| on_ipod(song))).or_else(|| good(&|| beside(&song.path)))
+    good(&|| inside(&song.path)).or_else(|| good(&|| on_ipod(song))).or_else(|| good(&|| beside(&song.path))).or_else(|| crate::art::find(song))
 }
 
 /// iTunes leaves the pictures out of the files and gives the iPod small ones of its own.
@@ -43,7 +43,7 @@ fn beside(song: &Path) -> Option<RgbaImage> {
     files.filter(|f| is_cover(&f.file_name().to_string_lossy().to_lowercase())).find_map(|f| decode(&std::fs::read(f.path()).ok()?))
 }
 
-fn decode(bytes: &[u8]) -> Option<RgbaImage> {
+pub fn decode(bytes: &[u8]) -> Option<RgbaImage> {
     let image = image::load_from_memory(bytes).ok()?;
     let image = if image.width().max(image.height()) > MOST { image.resize(MOST, MOST, image::imageops::FilterType::Triangle) } else { image };
     Some(image.to_rgba8())

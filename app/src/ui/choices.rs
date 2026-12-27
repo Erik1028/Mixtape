@@ -433,6 +433,8 @@ impl Ui {
         } else if let Some(all) = d.choices.as_mut().filter(|a| a.open.is_some()) {
             (all.open, all.first) = (None, 0);
             self.dialog = Some(d);
+        } else if let What::Discord = d.what {
+            self.prefs = Some(prefs::NET);
         } else if let What::Note(_, notes) | What::NoteOut(_, notes) = d.what {
             self.dialog = Some(Dialog { whose: d.whose, ..Dialog::of_notes(d.place, notes) });
         }

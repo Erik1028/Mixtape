@@ -2,12 +2,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod art;
 mod care;
 mod change;
 mod clipboard;
 mod copy;
 mod cover;
 mod days;
+mod discord;
 mod doctor;
 mod draw;
 mod fetch;

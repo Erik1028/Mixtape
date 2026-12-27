@@ -18,7 +18,9 @@ use crate::text::Text;
 use crate::ui::mini::{WIDE, WIDTHS};
 use crate::ui::{Act, Dirty, Flyout, Hit, Key, Place, Progress, STRIP, Ui, View};
 use crate::{cover, days, once};
+use crate::art::{self, Album};
 use crate::cover::Loader;
+use crate::discord::Discord;
 use crate::lyrics::{self, Answer, Kept, Other};
 use image::RgbaImage;
 use mixtape_player::output::Speakers;
@@ -50,6 +52,9 @@ enum Msg {
     /// The words of a song: for the how manyth question; and others that it could have.
     Words(u64, Answer),
     Others(u64, Option<Vec<Other>>),
+    /// One has come from the internet.
+    Art(Album),
+    Discord(crate::discord::State),
     /// A small one.
     Thumb((String, u32), Option<tiny_skia::Pixmap>),
     /// All that are connected.
@@ -122,6 +127,11 @@ struct App {
     /// When the bars were moved last.
     heard: Instant,
     loader: Loader,
+    /// What it shows; and the pipe that leads there.
+    discord: Option<Discord>,
+    pipe: String,
+    /// Something has played since the start: until then there is nothing to show.
+    played: bool,
     /// Where the words of songs are kept, and the how manyth time some are looked for.
     kept: Kept,
     words: Arc<AtomicU64>,
@@ -175,6 +185,7 @@ fn ui(settings: &Settings, library: &[Arc<Track>], lists: &Lists, size: (f32, f3
     ui.sound = settings.sound.clone().unwrap_or_default();
     ui.side = settings.side;
     ui.online = settings.online.unwrap_or(true);
+    (ui.finds_covers, ui.discord) = (settings.covers.unwrap_or(true), settings.discord.clone().unwrap_or_default());
     ui.set_look(settings.background.as_deref().unwrap_or("Midnight"), settings.accent.as_deref().unwrap_or("Blue"));
     ui.set_tracks(library.to_vec());
     ui.set_lists(lists.show(library));
@@ -200,7 +211,7 @@ impl App {
         let loader = Loader::new(move |key, picture| drop(tell.send_event(Msg::Thumb(key, picture))));
         let mut app = App {
             queue: Queue::new(settings.shuffle, repeat(settings.repeat), random),
-            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, smarts, plays, ear: Ear::default(), copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, noting: vec![], window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, past: vec![], ebbs: None,
+            proxy, data, kept, words: Arc::default(), settings, ui, text: Text::new(), player, scanner: Scanner::default(), library, ipods: vec![], ask, lists, smarts, plays, ear: Ear::default(), copying: None, wanted: vec![], changing: None, changes: VecDeque::new(), lost: None, closing: false, noting: vec![], window: None, mini: None, lifted: None, left_at: (-1.0, -1.0), dirty: Dirty::All, drawn: now, heard: now, loader, discord: None, pipe: std::env::var("MIXTAPE_DISCORD_PIPE").unwrap_or("discord-ipc".into()), played: false, past: vec![], ebbs: None,
             mouse: (0.0, 0.0), clicked: (now, (-99.0, -99.0)), asked: (now, (-99.0, -99.0)), keys: ModifiersState::empty(), in_text: false, choosing: false, away: false, with_media: false, media: None, unsaved: None, moved: false, dropped: vec![],
         };
         app.set_volume();
@@ -217,7 +228,28 @@ impl App {
             }
         }
         app.scan();
+        let tell = app.proxy.clone();
+        art::begin(&app.data, move |album| drop(tell.send_event(Msg::Art(album))));
+        art::allow(app.ui.finds_covers);
+        app.join_discord();
         app
+    }
+
+    /// Discord is told what plays from now on, or nothing any more.
+    fn join_discord(&mut self) {
+        let (d, tell) = (self.ui.discord.clone(), self.proxy.clone());
+        self.discord = (d.on && !d.id.is_empty()).then(|| Discord::new(&d.id, d.cover, self.pipe.clone(), move |s| drop(tell.send_event(Msg::Discord(s)))));
+        self.ui.discord_is = Default::default();
+    }
+
+    /// Get the picture of the song that plays.
+    fn find_cover(&self, track: Arc<Track>) {
+        let (proxy, others) = (self.proxy.clone(), self.ui.album_of(&track));
+        std::thread::spawn(move || {
+            // In the lists it has that of its album as well.
+            let cover = cover::find(&track).or_else(|| others.iter().find_map(|t| cover::find(t)));
+            let _ = proxy.send_event(Msg::Cover(track.path.clone(), cover));
+        });
     }
 
     // ---- the player ----
@@ -284,12 +316,7 @@ impl App {
         }
         self.ui.now.track = Some(track.clone());
         self.name_windows(&title(Some(&track)));
-        let (proxy, others) = (self.proxy.clone(), self.ui.album_of(&track));
-        std::thread::spawn(move || {
-            // In the lists it has that of its album as well.
-            let cover = cover::find(&track).or_else(|| others.iter().find_map(|t| cover::find(t)));
-            let _ = proxy.send_event(Msg::Cover(track.path.clone(), cover));
-        });
+        self.find_cover(track);
         self.show_queue();
         if self.ui.no_words() {
             self.find_words(false);
@@ -809,6 +836,19 @@ impl App {
                 if self.ui.online && self.ui.no_words() {
                     self.find_words(false);
                 }
+            }
+            Act::Internet => {
+                self.settings.covers = Some(self.ui.finds_covers);
+                self.keep();
+                art::allow(self.ui.finds_covers);
+                if self.settings.discord.as_ref() != Some(&self.ui.discord) {
+                    self.settings.discord = Some(self.ui.discord.clone());
+                    self.join_discord();
+                }
+                if self.ui.finds_covers {
+                    self.ui.look_for_covers();
+                }
+                self.dirty = Dirty::All;
             }
             Act::Rate(track, stars) => {
                 self.plays.rate(&track.path, stars);
@@ -1369,6 +1409,19 @@ impl ApplicationHandler<Msg> for App {
                     self.dirty = Dirty::All;
                 }
             }
+            Msg::Art(album) => {
+                self.ui.cover_came(&crate::ui::key_of_album(&album.name, &album.artist));
+                if let Some(track) = self.ui.now.track.clone().filter(|t| self.ui.cover.is_none() && Album::of(t).as_ref() == Some(&album)) {
+                    self.find_cover(track);
+                }
+                self.dirty = Dirty::All;
+            }
+            Msg::Discord(state) => {
+                self.ui.discord_is = state;
+                if self.ui.prefs.is_some() {
+                    self.dirty = Dirty::All;
+                }
+            }
             Msg::Thumb(key, picture) => {
                 self.ui.set_thumb(key, picture);
                 self.dirty = Dirty::All;
@@ -1602,6 +1655,11 @@ impl ApplicationHandler<Msg> for App {
         {
             media.show_playing(self.ui.now.playing);
         }
+        if let Some(discord) = &self.discord {
+            let now = &self.ui.now;
+            discord.show(now.track.as_ref().filter(|_| now.playing || self.played).map(|t| (t, now.at, now.seconds, now.playing)));
+            self.played |= now.playing;
+        }
         if ticked && self.dirty < Dirty::Strip {
             // The line under the song moves a few times a second; the bars much more often.
             if now.duration_since(self.drawn) >= Duration::from_millis(240) || !self.ui.has_motion() {
@@ -1829,7 +1887,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
             (ui.waiting, ui.coming) = (songs.iter().skip(8).take(4).cloned().collect(), songs.iter().skip(4).take(20).cloned().collect());
             if page == "side" { ui.side = true } else { ui.flyout = Some(Flyout::Queue) }
         }
-        "settings" | "settings1" | "settings2" | "settings3" | "settings4" => {
+        "settings" | "settings1" | "settings2" | "settings3" | "settings4" | "settings5" => {
             ui.data = data.into();
             ui.prefs = Some(page.as_bytes().get(8).map_or(0, |n| n - b'0'));
         }

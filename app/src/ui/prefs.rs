@@ -1,14 +1,16 @@
 //! The settings: a few pages over the window. What is changed there counts at once.
 
 use super::*;
+use crate::discord::State;
 use crate::draw::Icon::{Info, Keys, Palette};
 
-pub(super) const PAGES: [(&str, Icon); 5] = [("Music", Icon::Note), ("Appearance", Palette), ("iPod", Icon::Ipod), ("Keys", Keys), ("About", Info)];
+pub(super) const PAGES: [(&str, Icon); 6] = [("Music", Icon::Note), ("Appearance", Palette), ("iPod", Icon::Ipod), ("Internet", Icon::Globe), ("Keys", Keys), ("About", Info)];
 const MUSIC: u8 = 0;
 pub(super) const LOOKS: u8 = 1;
 const IPOD: u8 = 2;
-const HELP: u8 = 3;
-const ABOUT: u8 = 4;
+pub(super) const NET: u8 = 3;
+const HELP: u8 = 4;
+const ABOUT: u8 = 5;
 
 const KEYS: [(&str, &str); 14] = [
     ("Space", "Play or pause"),
@@ -47,7 +49,7 @@ type Button = (Hit, Rect);
 pub(super) struct Sheet {
     all: Rect,
     close: Rect,
-    pages: [Rect; 5],
+    pages: [Rect; 6],
     /// Right of the pages' names, under the title.
     pub body: Rect,
 }
@@ -86,7 +88,23 @@ impl Ui {
                     pref(if self.folders.len() > 1 { "Music folders" } else { "Music folder" }, path, Does::Button(Hit::Folder, if folder.is_some() { "Change…" } else { "Choose…" })),
                     pref("Songs", read, if folder.is_some() { Does::Button(Hit::Rescan, "Read again") } else { Does::Nothing }),
                     pref("Covers in the lists", "Off: lower rows, so more of them fit into the window.", Does::Switch(Hit::Covers)),
-                    pref("Lyrics from the internet", "For songs that have none of their own. The artist, the title and the length go to lrclib.net, nothing else.", Does::Switch(Hit::WordsOn)),
+                ]
+            }
+            NET => {
+                let d = &self.discord;
+                let (note, warns) = match self.discord_is {
+                    _ if d.id.is_empty() => ("Make a free application at discord.com/developers and put its number here. Its name is what Discord shows.".into(), d.on),
+                    State::Refused if d.on => (format!("{}: Discord doesn't know this number.", d.id), true),
+                    State::Connected if d.on => (format!("{}. Connected to Discord.", d.id), false),
+                    State::Looking if d.on => (format!("{}. Discord isn't running now.", d.id), false),
+                    _ => (d.id.clone(), false),
+                };
+                vec![
+                    pref("Lyrics", "For songs that have none of their own. The artist, the title and the length go to lrclib.net, nothing else.", Does::Switch(Hit::WordsOn)),
+                    pref("Missing covers", "Apple's music search and the Cover Art Archive are asked, with the artist and the album. What isn't clearly the same isn't used.", Does::Switch(Hit::FindCovers)),
+                    pref("Show on Discord", "The song that plays, its artist and how far it is, to those who see your profile.", Does::Switch(Hit::OnDiscord)),
+                    Pref { warns, ..pref("Discord application", note, Does::Button(Hit::DiscordId, if d.id.is_empty() { "Enter…" } else { "Change…" })) },
+                    pref("The cover on Discord", "Discord shows only pictures from the internet: so it is looked for as the missing ones are.", Does::Switch(Hit::DiscordCover)),
                 ]
             }
             IPOD => {
@@ -108,7 +126,7 @@ impl Ui {
             }
             ABOUT => vec![
                 pref("Settings and playlists", self.data.display().to_string(), Does::Button(Hit::Data, "Show")),
-                pref("Lyrics", "Those from the internet come from lrclib.net, which everybody can add to.", Does::Nothing),
+                pref("From the internet", "The lyrics are from lrclib.net, the covers from Apple's music search and the Cover Art Archive.", Does::Nothing),
             ],
             _ => vec![],
         }
@@ -176,6 +194,19 @@ impl Ui {
                 self.online = !self.online;
                 acts.push(Act::Online);
             }
+            Hit::FindCovers | Hit::OnDiscord | Hit::DiscordCover => {
+                let what = match hit {
+                    Hit::FindCovers => &mut self.finds_covers,
+                    Hit::OnDiscord => &mut self.discord.on,
+                    _ => &mut self.discord.cover,
+                };
+                *what = !*what;
+                acts.push(Act::Internet);
+                if hit == Hit::OnDiscord && self.discord.on && self.discord.id.is_empty() {
+                    self.ask_discord();
+                }
+            }
+            Hit::DiscordId => self.ask_discord(),
             Hit::Ground(_) | Hit::Accent(_) => self.click_looks(hit, acts),
             Hit::PrefsClose | Hit::None => self.prefs = None,
             _ => {}

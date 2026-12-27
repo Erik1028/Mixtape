@@ -137,6 +137,18 @@ impl Ui {
         self.thumbs.borrow().have.get(&self.big_key(song)).and_then(|t| t.picture.as_ref()).map(look)
     }
 
+    /// Those that are missing may be looked for now.
+    pub fn look_for_covers(&mut self) {
+        self.thumbs.borrow_mut().look_again();
+        self.flow_cover_came("");
+    }
+
+    /// The cover of an album has come from the internet: what stood for it goes.
+    pub fn cover_came(&mut self, album: &str) {
+        self.thumbs.borrow_mut().have.retain(|(name, _), t| t.picture.is_some() || !name.ends_with(album));
+        self.flow_cover_came(album);
+    }
+
     fn big_key(&self, song: &Track) -> (String, u32) {
         (key(song), (BIG * self.scale).round() as u32)
     }

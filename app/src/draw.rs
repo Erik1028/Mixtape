@@ -402,6 +402,7 @@ pub enum Icon {
     Person,
     /// Four squares.
     Grid,
+    Globe,
     /// One cover, and others behind it at both sides.
     Flow,
     /// Lines with a note at the end: a playlist.
@@ -560,6 +561,13 @@ impl Icon {
                 f.cubic_to(11.3, 2.0, 14.0, 4.7, 14.0, 8.0);
                 f.cubic_to(14.0, 11.3, 11.3, 14.0, 8.0, 14.0);
                 f.close();
+            }
+            Icon::Globe => {
+                l.push_circle(8.0, 8.0, 6.2);
+                l.move_to(8.0, 1.8);
+                l.cubic_to(4.4, 5.2, 4.4, 10.8, 8.0, 14.2);
+                l.cubic_to(11.6, 10.8, 11.6, 5.2, 8.0, 1.8);
+                shape(&mut l, &[(1.8, 8.0), (14.2, 8.0)], false);
             }
             Icon::Flow => {
                 [(4.6, 3.8, 6.8, 8.4, 1.4), (0.9, 5.2, 2.3, 5.6, 0.7), (12.8, 5.2, 2.3, 5.6, 0.7)].into_iter().filter_map(|(x, y, w, h, r)| rounded(Rect::new(x, y, w, h), r)).for_each(|p| f.push_path(&p));
