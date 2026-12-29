@@ -396,18 +396,27 @@ impl Ui {
             self.old_tool(c, r, icon, size, hit, on, off);
         }
         self.paint_deck(c, &l);
-        let sound = &self.sound;
         for (hit, r) in &l.tools {
-            let (icon, on) = match hit {
-                Hit::Lyrics => (Icon::Lyrics, self.has_stage()),
-                Hit::Flows => (Icon::Flow, self.has_flow()),
-                Hit::Queue => (Icon::Queue, self.flyout == Some(Flyout::Queue) || self.has_side()),
-                Hit::Wand => (Icon::Wand, self.flyout == Some(Flyout::Wand) || sound.fade || sound.even || sound.mono || self.sleeps.is_some()),
-                Hit::Sound => (Icon::Sound, self.flyout == Some(Flyout::Sound) || sound.eq),
-                Hit::Mute => (if self.now.muted || self.now.volume == 0.0 { Icon::Muted } else { Icon::Speaker }, self.now.muted),
-                _ => (Icon::Gear, self.prefs.is_some()),
+            let icon = match hit {
+                Hit::Lyrics => Icon::Lyrics,
+                Hit::Flows => Icon::Flow,
+                Hit::Queue => Icon::Queue,
+                Hit::AddPlaying => Icon::AddTo,
+                Hit::Wand => Icon::Wand,
+                Hit::Sound => Icon::Sound,
+                Hit::Mute => if self.now.muted || self.now.volume == 0.0 { Icon::Muted } else { Icon::Speaker },
+                _ => Icon::Gear,
             };
-            self.old_tool(c, *r, icon, 16.0, *hit, on, false);
+            // The loudspeaker is no button there, only a picture beside its line.
+            if *hit == Hit::Mute {
+                c.icon(icon, *r, 16.0 * s, self.look.text);
+                continue;
+            }
+            let (open, on) = self.tool_is(*hit);
+            self.old_tool(c, *r, icon, 16.0, *hit, open || on && *hit != Hit::Queue, false);
+        }
+        if let Some(r) = l.stars {
+            self.paint_rated(c, r);
         }
         if let Some(r) = l.volume {
             self.old_slider(c, r, if self.now.muted { 0.0 } else { self.now.volume }, true);

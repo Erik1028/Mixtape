@@ -1,5 +1,6 @@
 //! The small window: the strip alone, over all other windows. What opens under a button makes it higher for as long.
 
+use super::strip::{BUTTONS, LINE, TOOL};
 use super::*;
 
 /// Its width at first, and how narrow and how wide it can be made.
@@ -25,29 +26,34 @@ impl Ui {
         let s = |v: f32| (v * self.scale).round();
         let all = Rect::new(0.0, 0.0, self.size.0, s(STRIP));
         let middle = all.h / 2.0;
-        let square = |x: f32, d: f32| Rect::new(x, (middle - s(d) / 2.0).round(), s(d), s(d));
-        let mut x = s(14.0);
-        let buttons = transport(|d| {
-            let r = square(x, d);
-            x += r.w + s(3.0);
-            r
-        });
-        let close = square(all.w - s(12.0) - s(32.0), 32.0);
-        let mut right = close.x - s(2.0);
-        let mut volume = None;
-        let mut tools: Vec<_> = [Hit::Mute, Hit::Sound, Hit::Wand, Hit::Queue].into_iter().map(|hit| {
-            if hit == Hit::Mute && all.w >= s(780.0) {
-                volume = Some(Rect::new(right - s(88.0), middle - s(12.0), s(84.0), s(24.0)));
-                right -= s(94.0);
-            }
-            right -= s(32.0);
-            let r = square(right, 32.0);
-            right -= s(1.0);
+        let at = |x: f32, w: f32, h: f32| Rect::new(s(x), (middle - s(h) / 2.0).round(), s(w), s(h));
+        let mut x = 14.0;
+        let mut buttons = BUTTONS.map(|(hit, d, gap)| {
+            let r = at(x, d, d);
+            x += d + gap;
             (hit, r)
-        }).collect();
+        });
+        let wide = all.w / self.scale;
+        let mut to = wide - 12.0 - TOOL.0;
+        let close = at(to, TOOL.0, TOOL.0);
+        to -= 10.0;
+        let volume = (wide >= 780.0).then(|| {
+            to -= LINE + 10.0;
+            at(to + 10.0, LINE, 24.0)
+        });
+        let mut tools = vec![(Hit::Mute, at(to - 20.0, 20.0, 22.0))];
+        to -= 20.0 + 12.0;
+        for hit in [Hit::Sound, Hit::Wand, Hit::Queue] {
+            to -= TOOL.0;
+            tools.push((hit, at(to, TOOL.0, TOOL.0)));
+            to -= TOOL.1;
+        }
         tools.reverse();
-        let (left, right) = (x + s(11.0), right - s(11.0));
-        let deck = Rect::new(left, s(11.0), right - left, all.h - s(22.0));
+        if self.look.is_classic() {
+            buttons[1..4].iter_mut().for_each(|(_, r)| *r = r.inset(s(2.0), s(2.0)));
+        }
+        let (left, right) = (x + 16.0, to - 8.0);
+        let deck = at(left, right - left, 54.0);
         Strip::new(self, all, Rect::default(), false, buttons, deck, tools, volume, vec![(Hit::Close, close)])
     }
 

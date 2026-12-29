@@ -26,9 +26,7 @@ fn everything_has_its_place() {
     for (wide, scale) in [(WIDTHS.0, 1.0), (WIDE, 1.25), (780.0, 1.5), (WIDTHS.1, 1.0)] {
         let ui = ui(wide, scale);
         let t = ui.strip();
-        let mut all: Vec<Rect> = t.buttons.iter().map(|b| b.1).chain([t.deck]).chain(t.tools.iter().map(|b| b.1)).chain(t.volume).chain(t.window.iter().map(|b| b.1)).collect();
-        all.sort_by(|a, b| a.x.total_cmp(&b.x));
-        assert!(all.windows(2).all(|p| p[0].right() <= p[1].x) && all[0].x > 0.0 && all[all.len() - 1].right() <= ui.size.0, "{wide}");
+        strip::tests::lies_well(&ui, 220.0);
         assert!(t.deck.w > 220.0 * scale && t.volume.is_some() == (wide >= 780.0), "{wide}: {}", t.deck.w);
     }
 }

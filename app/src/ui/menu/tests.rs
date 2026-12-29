@@ -187,7 +187,7 @@ fn links_on_the_playing_card() {
     paint(&mut ui);
     let [artist, album, time] = ui.links;
     let deck = ui.strip().deck;
-    assert!(artist.x == ui.strip().seek.x && artist.right() < album.x && album.right() < deck.right() && time.x > album.x && time.bottom() <= album.y + 4.0, "{artist:?} {album:?} {time:?}");
+    assert!(artist.x == ui.strip().seek.x + 3.0 && artist.right() < album.x && album.right() < time.x && time.right() < deck.right() && time.bottom() < ui.strip().seek.bottom(), "{artist:?} {album:?} {time:?}");
     assert!(click(&mut ui, album).is_empty() && ui.view == View::Album(album_key(&neon)) && ui.selected == Some(1));
     assert!(click(&mut ui, artist).is_empty() && ui.view == View::Artist(fold("Verges")) && ui.rows.len() == 3);
     // What is left; and then again how long it is.

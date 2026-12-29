@@ -62,7 +62,7 @@ use photos::Viewer;
 use queue::Drag;
 use screen::Screen;
 pub use stage::Stage;
-use strip::{Strip, transport};
+use strip::Strip;
 use thumbs::Thumbs;
 pub use pictures::picture_key;
 pub use thumbs::{Shown, Wish};
@@ -284,6 +284,9 @@ pub enum Hit {
     Lyrics,
     Queue,
     Wand,
+    /// The song that plays: to a playlist, and how many stars it gets.
+    AddPlaying,
+    Stars(u8),
     Sound,
     Mute,
     Volume,
@@ -1508,9 +1511,7 @@ impl Ui {
     }
 
     /// The same star again: none.
-    fn rate(&mut self, i: usize, n: u8, acts: &mut Vec<Act>) {
-        let Rows::Songs(songs) = &self.rows else { return };
-        let Some(song) = songs.get(i).cloned() else { return };
+    fn rate(&mut self, song: Arc<Track>, n: u8, acts: &mut Vec<Act>) {
         let n = if self.stars_of(&song) == n { 0 } else { n };
         match self.home_of(&song).map(|i| self.ipods[i].0.root.clone()) {
             None => acts.push(Act::Rate(song, n)),
@@ -1652,6 +1653,18 @@ impl Ui {
                 acts.push(Act::Side);
             }
             Hit::Queue => self.open_flyout(Flyout::Queue),
+            Hit::AddPlaying => {
+                let r = self.strip().tool(hit);
+                self.flyout = None;
+                if let Some(song) = self.now.track.clone() {
+                    self.menu_of_lists((r.x, r.bottom() + 4.0 * self.scale), false, vec![song]);
+                }
+            }
+            Hit::Stars(n) => {
+                if let Some(song) = self.now.track.clone() {
+                    self.rate(song, n, acts);
+                }
+            }
             Hit::Art if self.mini => acts.push(Act::Mini),
             Hit::Art if self.has_screen() => drop(self.close_screen()),
             Hit::Art if self.now.track.as_ref().is_some_and(|t| t.film) => acts.push(Act::Film),
@@ -1718,8 +1731,8 @@ impl Ui {
                 self.take(i, p, false);
             }
             Hit::Row(_) if let Some((i, n)) = self.star_at(p).filter(|_| !self.shift && !self.control) => {
-                if !double {
-                    self.rate(i, n, acts);
+                if let Rows::Songs(songs) = &self.rows && !double && let Some(song) = songs.get(i).cloned() {
+                    self.rate(song, n, acts);
                 }
             }
             Hit::Row(i) => {
@@ -1808,7 +1821,7 @@ impl Ui {
     }
 
     fn is_on_strip(hit: Hit) -> bool {
-        matches!(hit, Hit::Strip | Hit::Shuffle | Hit::Previous | Hit::Play | Hit::Next | Hit::Repeat | Hit::Seek | Hit::Time | Hit::Art | Hit::Volume | Hit::Mute | Hit::Minimize | Hit::Maximize | Hit::Close) || Ui::opens(hit)
+        matches!(hit, Hit::Strip | Hit::Shuffle | Hit::Previous | Hit::Play | Hit::Next | Hit::Repeat | Hit::Seek | Hit::Time | Hit::Art | Hit::Volume | Hit::Mute | Hit::AddPlaying | Hit::Stars(_) | Hit::Minimize | Hit::Maximize | Hit::Close) || Ui::opens(hit)
     }
 
     /// Something else comes to be seen.
@@ -2720,7 +2733,7 @@ impl Ui {
         }
         if let (None, Some(cover)) = (&self.pictures, &self.cover) {
             let make = |size: u32, radius| picture(cover, size, self.look.shape(), radius);
-            self.pictures = make((44.0 * s) as u32, 5.0 * s).zip(make(size, 8.0 * s));
+            self.pictures = make((strip::ART * s) as u32, 5.0 * s).zip(make(size, 8.0 * s));
         }
     }
 
@@ -2949,9 +2962,7 @@ mod tests {
                 assert!(bar.windows(2).all(|p| p[0].bottom() <= p[1].y) && l.tabs.windows(2).all(|p| p[0].right() < p[1].x), "{w} {h} {scale}: {bar:?}");
                 assert!(l.tabs.iter().zip(ui.tabs()).all(|(t, v)| t.w >= (ui.tab_text(&v).1 + 20.0) * scale - 1.0 && t.right() <= l.captions.right() && t.bottom() < l.captions.y) && l.tabs.len() == if ipods > 0 { 7 } else { 0 }, "{w} {h} {scale}: {:?}", l.tabs);
                 let t = ui.strip();
-                let mut strip: Vec<Rect> = [t.logo].into_iter().chain(t.buttons.map(|b| b.1)).chain([t.deck]).chain(t.tools.iter().map(|b| b.1)).chain(t.volume).chain(t.window.iter().map(|b| b.1)).collect();
-                strip.sort_by(|a, b| a.x.total_cmp(&b.x));
-                assert!(strip.windows(2).all(|p| p[0].right() <= p[1].x + 0.5) && strip.iter().all(|r| r.w > 0.0) && t.deck.w >= 190.0 * scale, "{w} {h} {scale}: {strip:?}");
+                strip::tests::lies_well(&ui, 190.0);
                 let rail: Vec<Rect> = [l.search].into_iter().chain(l.nav).chain(l.ipods.clone()).chain(l.cover).chain([l.rescan]).collect();
                 assert!(rail.windows(2).all(|p| p[0].bottom() < p[1].y) && l.rescan.right() < l.folder.x, "{w} {h} {scale}: {rail:?}");
                 assert!(l.card.right() < w && l.card.bottom() < h && l.list.h > 100.0 * scale && l.columns[3].right() <= l.list.right() + 0.5);

@@ -392,8 +392,7 @@ impl Ui {
 
     fn add_lists(&self, menu: &mut Menu) {
         // Songs in an iPod's folder are in no list of iTunes', and so in no playlist.
-        let listed = |t: &Arc<Track>| t.more.is_some() || self.home_of(t).is_none();
-        if menu.songs.iter().all(listed) {
+        if menu.songs.iter().all(|t| self.is_listed(t)) {
             menu.add(Pick::AddTo, t("Add to playlist"), !menu.songs.is_empty());
         }
     }

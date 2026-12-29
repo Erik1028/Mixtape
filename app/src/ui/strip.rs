@@ -55,24 +55,37 @@ pub(super) struct Strip {
     pub deck: Rect,
     pub art: Rect,
     pub seek: Rect,
-    /// Lyrics, queue, wand, equalizer, loudspeaker, settings, small window; or as many of them as there are.
+    /// Cover Flow, to a playlist, lyrics, queue, wand, equalizer, loudspeaker, settings.
     pub tools: Vec<(Hit, Rect)>,
+    /// The stars of the song that plays, if it can have some.
+    pub stars: Option<Rect>,
     pub volume: Option<Rect>,
     pub window: Vec<(Hit, Rect)>,
 }
 
-/// The five buttons for the music, by how big they are.
-pub(super) fn transport(mut place: impl FnMut(f32) -> Rect) -> [(Hit, Rect); 5] {
-    [(Hit::Shuffle, 32.0), (Hit::Previous, 34.0), (Hit::Play, 40.0), (Hit::Next, 34.0), (Hit::Repeat, 32.0)].map(|(hit, d)| (hit, place(d)))
-}
+/// The picture of the song.
+pub(super) const ART: f32 = 40.0;
+/// How big the five buttons for the music are, and what is left free after each.
+pub(super) const BUTTONS: [(Hit, f32, f32); 5] = [(Hit::Shuffle, 26.0, 8.0), (Hit::Previous, 30.0, 6.0), (Hit::Play, 36.0, 6.0), (Hit::Next, 30.0, 8.0), (Hit::Repeat, 26.0, 0.0)];
+/// How big a tool is, what is between two of them, and how wide the line for the volume is.
+pub(super) const TOOL: (f32, f32) = (24.0, 8.0);
+pub(super) const LINE: f32 = 84.0;
+/// One star, and how far they are from what is before them.
+const STARS: (f32, f32) = (17.0, 15.0);
+/// How wide the song's card is at least, if everything is in one row, and at most.
+const CARD: (f32, f32) = (300.0, 520.0);
+/// What is free at both sides of the card.
+const ASIDE: f32 = 22.0;
+/// How far the two rows are from the middle, if there are two.
+const ROW: f32 = 13.0;
 
 impl Strip {
     #[allow(clippy::too_many_arguments)]
     pub fn new(ui: &Ui, all: Rect, logo: Rect, word: bool, buttons: [(Hit, Rect); 5], deck: Rect, tools: Vec<(Hit, Rect)>, volume: Option<Rect>, window: Vec<(Hit, Rect)>) -> Strip {
         let s = |v: f32| (v * ui.scale).round();
-        let art = Rect::new(deck.x + s(6.0), deck.y + s(6.0), s(44.0), s(44.0));
-        let seek = Rect::new(deck.x + s(62.0), deck.bottom() - s(15.0), deck.w - s(76.0), s(14.0));
-        Strip { all, logo, word, buttons, deck, art, seek, tools, volume, window }
+        let art = Rect::new(deck.x + s(7.0), deck.y + s(7.0), s(ART), s(ART));
+        let seek = Rect::new(deck.x + s(59.0), deck.bottom() - s(12.0), deck.w - s(73.0), s(13.0));
+        Strip { all, logo, word, buttons, deck, art, seek, tools, stars: None, volume, window }
     }
 
     pub fn tool(&self, hit: Hit) -> Rect {
@@ -81,6 +94,8 @@ impl Strip {
 }
 
 impl Ui {
+    /// If there is room, everything is in one row. Else shuffle and repeat are over each other, and the tools in two
+    /// rows: nothing is left out, down to the smallest window.
     pub(super) fn strip(&self) -> Strip {
         if self.mini {
             return self.mini_strip();
@@ -89,55 +104,101 @@ impl Ui {
         let old = self.look.is_classic();
         let all = if old { self.old_strip() } else { Rect::new(0.0, 0.0, self.size.0, s(STRIP)) };
         let middle = all.y + all.h / 2.0;
-        let square = |x: f32, d: f32| Rect::new(x, (middle - s(d) / 2.0).round(), s(d), s(d));
-        let close = all.w - s(14.0) - s(38.0);
-        let window = [(Hit::Mini, 3.0), (Hit::Minimize, 2.0), (Hit::Maximize, 1.0), (Hit::Close, 0.0)].map(|(hit, n)| (hit, Rect::new(close - n * s(38.0), (middle - s(26.0) / 2.0).round(), s(38.0), s(26.0)))).to_vec();
+        // So much is left when all else has its place and the card is as narrow as it may be.
+        let left = if old { 10.0 } else { 152.0 };
+        let right = all.w / self.scale - if old { 68.0 } else { 234.0 };
+        let (music, tools) = (BUTTONS.iter().map(|b| b.1 + b.2).sum::<f32>(), 4.0 * (TOOL.0 + TOOL.1) + 12.0 + 20.0 + 10.0 + LINE);
+        let single = right - left - music - tools - 2.0 * ASIDE >= CARD.0;
+        let row = if single { 0.0 } else { ROW };
+        let word = !old && (single || right - left - 144.0 - 120.0 - 2.0 * ASIDE >= CARD.0);
+        let left = if old || word { left } else { 66.0 };
+
+        // The middle of a thing's row, where it begins, and how big it is.
+        let at = |row: f32, x: f32, w: f32, h: f32| Rect::new(all.x + s(x), (middle + s(row) - s(h) / 2.0).round(), s(w), s(h));
+        let close = all.right() - s(14.0) - s(38.0);
+        let window = [(Hit::Mini, 3.0), (Hit::Minimize, 2.0), (Hit::Maximize, 1.0), (Hit::Close, 0.0)].map(|(hit, n)| (hit, Rect { x: close - n * s(38.0), ..at(-row, 0.0, 38.0, 26.0) })).to_vec();
         let window = if old { self.title_buttons() } else { window };
-        // The song needs its room most; then the volume, then the name.
-        let (word, volume) = match () {
-            () if all.w >= s(1060.0) => (true, true),
-            () if all.w >= s(980.0) => (false, true),
-            () => (false, false),
-        };
-        let (word, logo) = if old { (false, Rect::new(s(6.0), s(5.0), s(16.0), s(16.0))) } else { (word, Rect::new(s(24.0), 0.0, s(if word { 116.0 } else { 22.0 }), all.h)) };
-        let mut x = if old { all.x + s(6.0) } else { logo.right() + s(12.0) };
-        let mut buttons = transport(|d| {
-            let r = square(x, d);
-            x += r.w + s(3.0);
-            r
-        });
-        let mut right = if old { all.right() - s(6.0) } else { window[0].1.x - s(4.0) };
-        let mut slider = None;
-        let mut tools = [Hit::Settings, Hit::Mute, Hit::Sound, Hit::Wand, Hit::Queue, Hit::Flows, Hit::Lyrics].into_iter().filter(|hit| *hit != Hit::Flows || all.w >= s(1160.0)).map(|hit| {
-            if hit == Hit::Mute {
-                right -= s(8.0);
-                if volume {
-                    slider = Some(Rect::new(right - s(84.0), middle - s(12.0), s(84.0), s(24.0)));
-                    right -= s(90.0);
-                }
+        let gear = if old { all.right() - s(6.0) - s(34.0) } else { window[0].1.x - s(4.0) - s(34.0) };
+        let gear = Rect { x: gear, ..at(if old { 0.0 } else { -row }, 0.0, 34.0, 26.0) };
+        let logo = if old { Rect::new(s(6.0), s(5.0), s(16.0), s(16.0)) } else { Rect::new(s(24.0), 0.0, s(if word { 116.0 } else { 20.0 }), all.h) };
+
+        // The music.
+        let mut x = left;
+        let mut buttons = BUTTONS.map(|(hit, d, gap)| {
+            let r = at(0.0, x, d, d);
+            if single || !matches!(hit, Hit::Shuffle | Hit::Repeat) {
+                x += d + gap;
             }
-            let wide = if hit == Hit::Settings && !old { 34.0 } else { 32.0 };
-            right -= s(wide);
-            let r = if wide == 34.0 { Rect::new(right, window[0].1.y, s(wide), window[0].1.h) } else { square(right, wide) };
-            right -= s(1.0);
             (hit, r)
-        }).collect::<Vec<_>>();
+        });
+        if !single {
+            x += 2.0;
+            (buttons[0].1, buttons[4].1) = (at(-row, x, 26.0, 25.0), at(row, x, 26.0, 25.0));
+            x += 26.0;
+        }
+
+        // The tools, from the right.
+        let volume = Some(at(-row, right - LINE, LINE, 24.0));
+        let mut to = right - LINE - 10.0 - 20.0;
+        let mut tools = vec![(Hit::Settings, gear), (Hit::Mute, at(-row, to, 20.0, 22.0))];
+        to = if single { to - 12.0 } else { right };
+        for hit in [Hit::Sound, Hit::Wand, Hit::Queue, Hit::Lyrics] {
+            to -= TOOL.0;
+            tools.push((hit, at(row, to, TOOL.0, TOOL.0)));
+            to -= TOOL.1;
+        }
+
+        // What is for the song that plays: at the end of the tools, or under the window's buttons.
+        let (listed, rated) = (self.now.track.as_ref().is_some_and(|t| self.is_listed(t)), self.can_rate_playing());
+        let wide = TOOL.0 + if listed { TOOL.1 + TOOL.0 } else { 0.0 } + if rated { STARS.1 + 5.0 * STARS.0 } else { 0.0 };
+        let from = if single { to - wide } else { all.w / self.scale - 10.0 - wide };
+        let fits = if single { from - TOOL.1 - 2.0 * ASIDE - x >= CARD.0 } else { !old };
+        let mut stars = None;
+        if fits {
+            if listed {
+                tools.push((Hit::AddPlaying, at(row, from + TOOL.0 + TOOL.1, TOOL.0, TOOL.0)));
+            }
+            tools.push((Hit::Flows, at(row, from, TOOL.0, TOOL.0)));
+            stars = rated.then(|| at(row, from + wide - 5.0 * STARS.0, 5.0 * STARS.0, 20.0));
+            if single {
+                to = from - 14.0;
+            }
+        }
+        // From the left to the right, as they are seen.
         tools.reverse();
         if old {
-            // There is always something between two buttons.
-            buttons.iter_mut().chain(&mut tools).for_each(|(_, r)| *r = r.inset(s(3.0), s(3.0)));
+            // There is always something between two of its buttons.
+            buttons[1..4].iter_mut().for_each(|(_, r)| *r = r.inset(s(2.0), s(2.0)));
         }
-        let (left, right) = (x + s(13.0), right - s(13.0));
-        let wide = (right - left).min(s(620.0));
-        let deck = if old { s(5.0) } else { s(11.0) };
-        let deck = Rect::new(((left + right - wide) / 2.0).round(), all.y + deck, wide, all.h - 2.0 * deck);
-        Strip::new(self, all, logo, word, buttons, deck, tools, slider, window)
+        if !single {
+            to = right - 128.0;
+        }
+        let (from, to) = (x + ASIDE, to - ASIDE);
+        let wide = (to - from).min(CARD.1);
+        let deck = at(0.0, from + (to - from - wide) / 2.0, wide, 54.0);
+        Strip { stars, ..Strip::new(self, all, logo, word, buttons, deck, tools, volume, window) }
+    }
+
+    /// Is it in a list that playlists are made of? What only lies in an iPod's folder isn't.
+    pub(super) fn is_listed(&self, t: &Track) -> bool {
+        t.more.is_some() || self.home_of(t).is_none()
+    }
+
+    pub(super) fn can_rate_playing(&self) -> bool {
+        self.now.track.as_ref().is_some_and(|t| self.home_of(t).is_none_or(|i| t.more.is_some() && self.why_not(&self.ipods[i].0.root).is_none()))
     }
 
     pub(super) fn strip_hit(&self, p: (f32, f32)) -> Hit {
         let (l, s) = (self.strip(), self.scale);
         if let Some((hit, _)) = l.buttons.iter().chain(&l.window).chain(&l.tools).find(|(_, r)| r.has(p)) {
             return *hit;
+        }
+        // One needn't hit them that well: what is between two belongs to one of them.
+        if let Some((hit, _)) = l.tools.iter().find(|(_, r)| r.inset(-4.0 * s, -1.0 * s).has(p)) {
+            return *hit;
+        }
+        if let Some(r) = l.stars.filter(|r| r.has(p)) {
+            return Hit::Stars(((p.0 - r.x) / r.w * 5.0).clamp(0.0, 4.0) as u8 + 1);
         }
         match () {
             () if let Some(i) = self.top_at(p) => Hit::Top(i),
@@ -168,6 +229,7 @@ impl Ui {
             Hit::Flows | Hit::OpenFlow => if self.has_flow() { "Close Cover Flow" } else { "Cover Flow" },
             Hit::FlowClose => t("Close"),
             Hit::Queue => t("Up next"),
+            Hit::AddPlaying => t("Add to playlist"),
             Hit::Wand => t("Crossfade, mono, sleep timer"),
             Hit::Sound => t("Equalizer"),
             Hit::Mute => if self.now.muted { t("Sound on") } else { t("Mute") },
@@ -229,17 +291,102 @@ impl Ui {
         });
     }
 
-    /// A button that is only a picture.
-    fn tool(&self, c: &mut Canvas, hit: Hit, r: Rect, (icon, size, color, open): (Icon, f32, Color, bool)) {
+    /// What is behind a button when it is open, or when the mouse is on it.
+    fn chip(&self, c: &mut Canvas, hit: Hit, r: Rect, open: bool) {
         let (s, warm, pressed) = (self.scale, self.warm(hit), self.pressed(hit));
-        let chip = r.inset(pressed * s, pressed * s);
+        let r = r.inset(pressed * s, pressed * s);
+        // The two round ones beside the big button.
+        let radius = if matches!(hit, Hit::Previous | Hit::Next) && !self.look.is_cyber() { r.w / 2.0 } else { 8.0 * s };
         if open {
-            c.round(chip, 8.0 * s, self.look.accent.alpha(0.18 + 0.08 * warm));
-        } else if warm > 0.0 {
-            c.round(chip, 8.0 * s, self.look.hover.alpha(warm));
+            c.round(r, radius, self.look.accent.alpha(0.18 + 0.08 * warm));
+        } else if warm > 0.0 && hit != Hit::Mute {
+            c.round(r, radius, self.look.hover.alpha(warm));
         }
-        let color = if open { self.look.bright } else if color == self.look.subtle { mix(self.look.subtle, self.look.text, warm) } else { color };
-        c.icon(icon, r, size * (1.0 - 0.1 * pressed) * s, color);
+    }
+
+    /// The picture of a tool. Each is made for a field of 24 by 24, the loudspeaker for one of 20 by 22.
+    fn sign_of(&self, c: &mut Canvas, hit: Hit, r: Rect, color: Color, lit: Color) {
+        let k = self.scale * (1.0 - 0.1 * self.pressed(hit));
+        let (w, h) = if hit == Hit::Mute { (20.0, 22.0) } else { (TOOL.0, TOOL.0) };
+        let (x, y) = (r.x + (r.w - w * k) / 2.0, r.y + (r.h - h * k) / 2.0);
+        let p = |(px, py): (f32, f32)| (x + px * k, y + py * k);
+        let line = |c: &mut Canvas, points: &[(f32, f32)], wide: f32, color| c.line(&points.iter().map(|q| p(*q)).collect::<Vec<_>>(), wide * k, color);
+        let spark = |c: &mut Canvas, (x, y): (f32, f32), far: f32, near: f32, color| {
+            c.shape_of(&[(0.0, -far), (near, -near), (far, 0.0), (near, near), (0.0, far), (-near, near), (-far, 0.0), (-near, -near)].map(|(a, b)| p((x + a, y + b))), color);
+        };
+        match hit {
+            Hit::Lyrics => {
+                c.ring_of(Rect::new(p((4.0, 0.0)).0, p((0.0, 4.0)).1, 16.0 * k, 12.0 * k), 4.0 * k, 1.5 * k, color);
+                // What hangs at it covers its edge there.
+                c.shape_of(&[p((8.4, 15.2)), p((7.0, 19.0)), p((11.6, 15.2))], self.look.card);
+                line(c, &[(8.0, 16.0), (7.0, 19.0), (12.0, 16.0)], 1.5, color);
+                line(c, &[(7.0, 8.0), (15.0, 8.0)], 1.6, lit);
+                line(c, &[(7.0, 11.0), (17.0, 11.0)], 1.4, color);
+            }
+            Hit::Queue => [(8.0, 18.0), (12.0, 18.0), (16.0, 12.0)].into_iter().for_each(|(y, to)| line(c, &[(6.0, y), (to, y)], 2.0, color)),
+            Hit::AddPlaying => {
+                [8.0, 12.0, 16.0].into_iter().for_each(|y| line(c, &[(5.0, y), (11.0, y)], 2.0, color));
+                line(c, &[(16.0, 12.0), (16.0, 20.0)], 2.0, color);
+                line(c, &[(12.0, 16.0), (20.0, 16.0)], 2.0, color);
+            }
+            Hit::Wand => {
+                line(c, &[(6.5, 17.5), (13.3, 10.2)], 2.4, color);
+                spark(c, (15.5, 8.0), 4.6, 1.5, color);
+                spark(c, (8.5, 6.5), 2.4, 0.8, color.alpha(0.67));
+            }
+            Hit::Sound => {
+                for (x, y) in [(7.0, 13.0), (12.0, 9.0), (17.0, 15.0)] {
+                    line(c, &[(x, 6.0), (x, 18.0)], 2.0, color);
+                    let (x, y) = p((x, y));
+                    c.circle(x, y, 2.6 * k, color);
+                }
+            }
+            Hit::Mute => {
+                c.shape_of(&[(0.0, 8.0), (5.0, 8.0), (10.0, 4.0), (10.0, 18.0), (5.0, 14.0), (0.0, 14.0)].map(p), color);
+                if self.now.muted || self.now.volume == 0.0 {
+                    line(c, &[(13.0, 6.0), (19.0, 16.0)], 1.6, color);
+                    line(c, &[(19.0, 6.0), (13.0, 16.0)], 1.6, color);
+                } else {
+                    // Parts of two ovals, higher than wide.
+                    for (middle, wide, high, most) in [(13.0, 4.0, 5.0, 55.0f32), (15.0, 6.0, 8.0, 50.0)] {
+                        let points: Vec<_> = (-8..=8).map(|i| (i as f32 / 8.0 * most).to_radians()).map(|a| (middle + wide * a.cos(), 11.0 + high * a.sin())).collect();
+                        line(c, &points, 1.6, color);
+                    }
+                }
+            }
+            Hit::Flows => c.icon(Icon::Flow, r, 25.0 * k, color),
+            _ => c.icon(Icon::Gear, r, 16.0 * k, color),
+        }
+    }
+
+    /// The five stars of the song that plays; under the mouse those that it could have.
+    pub(super) fn paint_rated(&self, c: &mut Canvas, r: Rect) {
+        let Some(track) = &self.now.track else { return };
+        let (s, n) = (self.scale, self.stars_of(track));
+        let over = if let Hit::Stars(n) = self.hover { n } else { 0 };
+        let old = self.look.is_classic();
+        let one = r.w / 5.0;
+        // A line between the two buttons and what the song is worth.
+        let line = Rect::new((r.x - 7.0 * s).round(), r.y + 3.0 * s, s.round().max(1.0), r.h - 6.0 * s);
+        c.fill(line, if old { self.look.faint } else { WHITE.alpha(0.12) });
+        for k in 0..5u8 {
+            let cell = Rect::new(r.x + k as f32 * one, r.y, one, r.h);
+            let on = if over > 0 { over > k } else { n > k };
+            if old {
+                c.icon(Icon::Star, cell, 11.0 * s, if on { self.look.accent } else { mix(self.look.card, self.look.edge, 0.5) });
+                continue;
+            }
+            let points: [(f32, f32); 10] = std::array::from_fn(|i| {
+                let (angle, far) = (i as f32 * std::f32::consts::PI / 5.0, if i % 2 == 0 { 6.6 } else { 2.8 } * s);
+                (cell.x + one / 2.0 + far * angle.sin(), cell.y + r.h / 2.0 - far * angle.cos())
+            });
+            if on {
+                c.shape_of(&points, if over > 0 { self.look.bright } else { self.look.accent });
+            } else {
+                let around: Vec<_> = points.iter().chain(&points[..2]).copied().collect();
+                c.line(&around, 1.3 * s, self.look.faint.alpha(if over > 0 { 0.6 } else { 0.45 }));
+            }
+        }
     }
 
     /// It is painted alone when only the time has moved.
@@ -258,35 +405,39 @@ impl Ui {
             c.image(logo, l.logo.x, (l.all.h - logo.height() as f32) / 2.0, 1.0);
         }
         if l.word {
-            c.text(self.font(20.0, Weight::Semibold), "Mixtape", Rect::new(l.logo.x + 28.0 * s, 0.0, l.logo.w - 28.0 * s, l.all.h), self.look.text, Align::Left);
+            c.text(self.font(20.0, Weight::Semibold), "Mixtape", Rect::new(l.logo.x + 32.0 * s, 0.0, l.logo.w - 32.0 * s, l.all.h), self.look.text, Align::Left);
         }
         for (hit, r) in l.buttons {
-            let (icon, on) = match hit {
-                Hit::Shuffle => (Icon::Shuffle, Some(self.now.shuffle)),
-                Hit::Previous => (Icon::Previous, None),
+            let (icon, size, on) = match hit {
+                Hit::Shuffle => (Icon::Shuffle, 15.0, self.now.shuffle),
+                Hit::Previous => (Icon::Previous, 16.0, false),
                 Hit::Play => {
                     self.paint_play(c, hit, r);
                     continue;
                 }
-                Hit::Next => (Icon::Next, None),
-                _ => (if self.now.repeat == Repeat::One { Icon::RepeatOne } else { Icon::Repeat }, Some(self.now.repeat != Repeat::Off)),
+                Hit::Next => (Icon::Next, 16.0, false),
+                _ => (if self.now.repeat == Repeat::One { Icon::RepeatOne } else { Icon::Repeat }, 15.0, self.now.repeat != Repeat::Off),
             };
-            self.tool(c, hit, r, (icon, 15.0, on.map_or(self.look.subtle, |on| if on { self.look.bright } else { self.look.faint }), false));
+            self.chip(c, hit, r, false);
+            let color = if on { self.look.accent } else { mix(self.look.subtle, self.look.text, self.warm(hit)) };
+            c.icon(icon, r, size * (1.0 - 0.1 * self.pressed(hit)) * s, color);
         }
         self.paint_deck(c, &l);
-        let quiet = self.now.muted || self.now.volume == 0.0;
         for (hit, r) in l.tools {
-            let lit = |on: bool| if on { self.look.bright } else { self.look.subtle };
-            let look = match hit {
-                Hit::Lyrics => (Icon::Lyrics, 17.0, self.look.subtle, self.has_stage()),
-                Hit::Flows => (Icon::Flow, 17.0, self.look.subtle, self.has_flow()),
-                Hit::Queue => (Icon::Queue, 16.0, lit(!self.waiting.is_empty()), self.flyout == Some(Flyout::Queue) || self.has_side()),
-                Hit::Wand => (Icon::Wand, 16.0, lit(self.sound.fade || self.sound.even || self.sound.mono || self.sleeps.is_some()), self.flyout == Some(Flyout::Wand)),
-                Hit::Sound => (Icon::Sound, 16.0, lit(self.sound.eq), self.flyout == Some(Flyout::Sound)),
-                Hit::Mute => (if quiet { Icon::Muted } else { Icon::Speaker }, 17.0, if quiet { self.look.faint } else { self.look.subtle }, false),
-                _ => (Icon::Gear, 16.0, mix(rgb(205, 210, 214), self.look.text, self.warm(hit)), self.prefs.is_some()),
+            let (open, on) = self.tool_is(hit);
+            self.chip(c, hit, r, open);
+            let warm = self.warm(hit);
+            let color = match () {
+                () if open => self.look.bright,
+                () if hit == Hit::Mute && on => self.look.faint,
+                () if on => self.look.accent,
+                () if hit == Hit::Settings => mix(rgb(205, 210, 214), self.look.text, warm),
+                () => mix(self.look.subtle, self.look.text, warm),
             };
-            self.tool(c, hit, r, look);
+            self.sign_of(c, hit, r, color, mix(mix(color, self.look.accent, 0.6), self.look.accent, warm));
+        }
+        if let Some(r) = l.stars {
+            self.paint_rated(c, r);
         }
         if let Some(r) = l.volume {
             self.slider(c, r, if self.now.muted { 0.0 } else { self.now.volume }, 5.0 + self.warm(Hit::Volume) * 1.5, self.look.accent);
@@ -308,6 +459,21 @@ impl Ui {
         }
     }
 
+    /// Is what it opens open, and does what is behind it do something?
+    pub(super) fn tool_is(&self, hit: Hit) -> (bool, bool) {
+        let sound = &self.sound;
+        match hit {
+            Hit::Lyrics => (self.has_stage(), false),
+            Hit::Flows => (self.has_flow(), false),
+            Hit::Queue => (self.flyout == Some(Flyout::Queue) || self.has_side(), !self.waiting.is_empty()),
+            Hit::Wand => (self.flyout == Some(Flyout::Wand), sound.fade || sound.even || sound.mono || self.sleeps.is_some()),
+            Hit::Sound => (self.flyout == Some(Flyout::Sound), sound.eq),
+            Hit::Mute => (false, self.now.muted || self.now.volume == 0.0),
+            Hit::Settings => (self.prefs.is_some(), false),
+            _ => (false, false),
+        }
+    }
+
     /// The big round button: one picture goes while the other comes.
     pub(super) fn paint_play(&self, c: &mut Canvas, hit: Hit, r: Rect) {
         let (s, warm, pressed) = (self.scale, self.warm(hit), self.pressed(hit));
@@ -319,10 +485,16 @@ impl Ui {
         }
         let sign = if self.look.is_cyber() && self.now.track.is_none() { self.look.subtle } else { self.look.on_accent };
         let k = self.motion.at(Thing::Plays, self.now.playing as u8 as f32);
-        // A triangle's middle is not the middle of its box.
-        for (icon, k, r) in [(Icon::Play, 1.0 - k, Rect::new(r.x + 0.8 * s, r.y, r.w, r.h)), (Icon::Pause, k, r)] {
-            if k > 0.0 {
-                c.icon(icon, r, 16.0 * (0.7 + 0.3 * k) * (1.0 - 0.1 * pressed) * s, sign.alpha(k));
+        let (x, y, big) = (r.x + r.w / 2.0, r.y + r.h / 2.0, (1.0 - 0.1 * pressed) * s);
+        if k < 1.0 {
+            // A triangle's middle is not the middle of its box.
+            let z = big * (1.0 - 0.3 * k);
+            c.shape_of(&[(-5.0, -6.5), (8.0, 0.0), (-5.0, 6.5)].map(|(a, b)| (x + a * z, y + b * z)), sign.alpha(1.0 - k));
+        }
+        if k > 0.0 {
+            let z = big * (0.7 + 0.3 * k);
+            for left in [-5.25, 1.75] {
+                c.shape_of(&[(left, -6.5), (left + 3.5, -6.5), (left + 3.5, 6.5), (left, 6.5)].map(|(a, b)| (x + a * z, y + b * z)), sign.alpha(k));
             }
         }
     }
@@ -359,29 +531,29 @@ impl Ui {
         let is_link = self.now.track.is_some() && !self.mini;
         let mut links = [Rect::default(); 3];
         let at = self.seeking.unwrap_or(self.now.at);
-        let small = self.font(12.5, Weight::Regular);
+        let small = self.font(12.0, Weight::Regular);
         let mut wide = 0.0;
         if old {
             let r = self.clock_box(d);
             self.paint_clock(c, r, at);
             (links[2], wide) = (r, r.w + 4.0 * s);
-        } else if self.now.track.is_some() {
-            // In a narrow window the title needs the room more than the song's length does.
+        } else if self.now.track.is_some() && d.w >= 230.0 * s {
+            // Where it is, and under that how long it is or how much is left.
             let end = if self.left { format!("-{}", clock((self.now.seconds - at).max(0.0))) } else { clock(self.now.seconds) };
-            let time = match () {
-                () if d.w >= 250.0 * s => format!("{} / {end}", clock(at)),
-                () if self.left => end,
-                () => clock(at),
-            };
-            let r = Rect::new(d.right() - 124.0 * s, d.y + 5.0 * s, 110.0 * s, 20.0 * s);
-            wide = c.text(small, &time, r, mix(self.look.subtle, self.look.text, self.warm(Hit::Time)), Align::Right);
-            links[2] = Rect::new(r.right() - wide, r.y, wide, r.h);
-            wide += 14.0 * s;
+            let font = self.font(11.0, Weight::Regular);
+            let r = Rect::new(d.right() - 74.0 * s, d.y + 8.0 * s, 60.0 * s, 17.0 * s);
+            let first = c.text(font, &clock(at), r, self.look.subtle, Align::Right);
+            let r = Rect::new(r.x, d.y + 25.0 * s, r.w, 15.0 * s);
+            let second = c.text(font, &end, r, mix(self.look.faint, self.look.text, self.warm(Hit::Time)), Align::Right);
+            wide = first.max(second).max(26.0 * s);
+            links[2] = Rect::new(r.right() - wide, d.y + 8.0 * s, wide, 32.0 * s);
+            wide += 8.0 * s;
         }
-        let x = l.seek.x;
+        // The letters begin a little further in than the line under them.
+        let x = l.seek.x + 3.0 * s;
         let k = self.motion.at(Thing::Title, 1.0);
         let rise = 7.0 * (1.0 - k) * s;
-        let line = Rect::new(x, d.y + 5.0 * s + rise, l.seek.w - wide, 20.0 * s);
+        let line = Rect::new(x, d.y + 7.0 * s + rise, l.seek.right() - wide - x, 19.0 * s);
         if self.look.is_cyber() && k < 1.0 {
             // As on a screen that loses its hold for a moment: red at one side, cyan at the other.
             let step = (k * 6.0) as usize;
@@ -393,19 +565,23 @@ impl Ui {
         c.text(self.font(14.0, Weight::Semibold), title, line, self.look.text.alpha(k), Align::Left);
         let mut at_x = x;
         for (i, (text, hit)) in second.into_iter().zip([Hit::ToArtist, Hit::ToAlbum]).enumerate().filter(|(_, (text, _))| !text.is_empty()) {
-            let line = Rect::new(at_x, d.y + 23.0 * s + rise, l.seek.right() - at_x, 18.0 * s);
+            let line = Rect::new(at_x, d.y + 24.0 * s + rise, l.seek.right() - wide - at_x, 17.0 * s);
             if line.w < 24.0 * s {
                 break;
             }
             let warm = self.warm(hit);
             let done = c.text(small, text, line, mix(self.look.subtle, self.look.text, warm).alpha(k), Align::Left);
-            links[i] = Rect::new(at_x, d.y + 22.0 * s, done, 17.0 * s);
+            links[i] = Rect::new(at_x, d.y + 25.0 * s, done, 16.0 * s);
             if warm > 0.0 {
-                c.fill(Rect::new(at_x, (line.y + 16.0 * s).round(), done, s.round().max(1.0)), self.look.text.alpha(0.6 * warm * k));
+                c.fill(Rect::new(at_x, (line.y + 15.0 * s).round(), done, s.round().max(1.0)), self.look.text.alpha(0.6 * warm * k));
             }
             at_x += done;
             if i == 0 && !second[1].is_empty() {
-                at_x += c.text(small, "  ·  ", Rect::new(at_x, line.y, (l.seek.right() - at_x).max(0.0), line.h), self.look.subtle.alpha(k), Align::Left);
+                // Three letters of an album say less than none.
+                if l.seek.right() - wide - at_x < 58.0 * s {
+                    break;
+                }
+                at_x += c.text(small, if old { "  ·  " } else { "  •  " }, Rect::new(at_x, line.y, (l.seek.right() - wide - at_x).max(0.0), line.h), self.look.subtle.alpha(k), Align::Left);
             }
         }
         if is_link {
@@ -487,3 +663,6 @@ impl Ui {
         }
     }
 }
+
+#[cfg(test)]
+pub(super) mod tests;

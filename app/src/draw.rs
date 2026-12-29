@@ -362,6 +362,23 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// From point to point, with round ends.
+    pub fn line(&mut self, points: &[(f32, f32)], width: f32, c: Color) {
+        let mut line = PathBuilder::new();
+        points.iter().enumerate().for_each(|(i, (x, y))| if i == 0 { line.move_to(*x, *y) } else { line.line_to(*x, *y) });
+        if let Some(path) = line.finish() {
+            let stroke = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
+            self.pixels.stroke_path(&path, &paint(c), &stroke, Transform::from_translate(0.0, self.lower), None);
+        }
+    }
+
+    /// The edge of something round, half of it inside and half outside.
+    pub fn ring_of(&mut self, r: Rect, radius: f32, width: f32, c: Color) {
+        if let Some(path) = rounded(self.shape, r, radius) {
+            self.pixels.stroke_path(&path, &paint(c), &Stroke { width, ..Stroke::default() }, Transform::from_translate(0.0, self.lower), None);
+        }
+    }
+
     /// Lines along the two corners that are cut off.
     pub fn cuts(&mut self, r: Rect, radius: f32, width: f32, c: Color) {
         let n = cut(r, radius);
@@ -605,6 +622,8 @@ pub enum Icon {
     /// What somebody says.
     Lyrics,
     Queue,
+    /// The same lines, and a plus at their end.
+    AddTo,
     /// A wand with its sparks.
     Wand,
     Gear,
@@ -680,6 +699,7 @@ impl Icon {
             Icon::Shuffle => Small::Shuffle,
             Icon::Repeat => Small::Repeat,
             Icon::RepeatOne => Small::RepeatOne,
+            Icon::AddTo => Small::AddTo,
             _ => return None,
         })
     }
@@ -726,8 +746,8 @@ impl Icon {
             }
             Icon::Next | Icon::Previous => {
                 let x = |x: f32| if self == Icon::Next { x } else { 16.0 - x };
-                shape(&mut f, &[(x(3.0), 2.8), (x(10.8), 8.0), (x(3.0), 13.2)], true);
-                shape(&mut l, &[(x(12.4), 3.4), (x(12.4), 12.6)], false);
+                shape(&mut f, &[(x(3.25), 1.5), (x(9.75), 8.0), (x(3.25), 14.5)], true);
+                shape(&mut f, &[(x(10.15), 1.5), (x(12.75), 1.5), (x(12.75), 14.5), (x(10.15), 14.5)], true);
             }
             Icon::Shuffle => {
                 l.move_to(1.5, 4.5);
@@ -781,6 +801,11 @@ impl Icon {
                 shape(&mut l, &[(2.4, 4.0), (13.6, 4.0)], false);
                 shape(&mut l, &[(2.4, 8.0), (13.6, 8.0)], false);
                 shape(&mut l, &[(2.4, 12.0), (8.0, 12.0)], false);
+            }
+            Icon::AddTo => {
+                [3.6, 7.0, 10.4].into_iter().for_each(|y| shape(&mut l, &[(1.8, y), (8.6, y)], false));
+                shape(&mut l, &[(12.0, 7.4), (12.0, 13.8)], false);
+                shape(&mut l, &[(8.8, 10.6), (15.2, 10.6)], false);
             }
             Icon::Wand => {
                 let spark = |p: &mut PathBuilder, x: f32, y: f32, o: f32, i: f32| shape(p, &[(x, y - o), (x + i, y - i), (x + o, y), (x + i, y + i), (x, y + o), (x - i, y + i), (x - o, y), (x - i, y - i)], true);
