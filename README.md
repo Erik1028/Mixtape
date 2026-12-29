@@ -14,6 +14,8 @@ A music player for Windows and Linux that also looks after **click-wheel iPods**
 
 ## New since 1.0
 
+**1.2** asks an iPod classic, nano 3G or 4G for the ID that its song list is signed with, so 0.24.1 isn't needed for that any more. The song that plays can be given stars and put in a playlist from the strip at the top, which has the sizes it had before 1.0 again.
+
 **1.1** also runs on Linux: the same program, not a simpler one of its own as before. The Linux version is a trial: nobody has used it with a real iPod yet ([more](#first-start)).
 
 **1.0** is written anew in Rust. It is one file of 11 MB instead of 187 and needs no .NET. The first time it starts it takes over your music folders, playlists, settings and counts of plays from the earlier Mixtape and leaves that one's files as they are.
@@ -21,7 +23,6 @@ A music player for Windows and Linux that also looks after **click-wheel iPods**
 **What it doesn't do yet.** For these, [0.24.1](https://github.com/Erik1028/Mixtape/releases/tag/v0.24.1) stays there to download:
 
 - **iPods with Rockbox or Encore OS** can be browsed, played and copied from, but nothing is written to them.
-- **iPod classic, nano 3G and 4G** can be written to only if their FireWire ID is on them, and often it isn't. Then open the iPod in 0.24.1 once and press *Read device ID* on its page. That puts the ID on the iPod, and Mixtape finds it there from then on.
 - **iPods whose model Mixtape can't tell, the 1G–3G and the shuffle**: nothing is written to them. An iPod mini or 4G that was only used with Windows can be one of those, if no model number is on it. 0.24.1 writes to them if their list isn't signed.
 - **Smaller things**: photos that are there twice aren't looked for, a playlist can't be saved as a picture, and the calendars, photos and videos for Encore OS are missing.
 
@@ -53,7 +54,7 @@ Those with a click wheel that the computer shows as a drive.
 | iPod | Look, play, copy from it | Write to it |
 | --- | --- | --- |
 | 4G, photo, mini, 5G and 5.5G (video), nano 1G / 2G | ✅ | ✅ if Mixtape can tell which one it is |
-| classic, nano 3G / 4G | ✅ | ✅ if its FireWire ID is on it (see above) |
+| classic, nano 3G / 4G | ✅ | ✅ once its ID is on it: *Ask it…* on its page gets it from the iPod. Not tried on a real one yet |
 | nano 5G and later | not tried; the 5G and 6G keep their list in a form that Mixtape doesn't read yet | ❌ |
 | 1G–3G, shuffle | ✅ | ❌ not tried yet |
 | any with Rockbox or Encore OS | ✅ | ❌ not yet; 0.24.1 can |

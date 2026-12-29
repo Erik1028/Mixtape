@@ -15,7 +15,7 @@ Mixtape isn't signed, so Windows doesn't know who made it. *More info → Run an
 ### "Its songs can't be changed here"
 Mixtape writes only when it is sure that the iPod will understand the result. Click the iPod at the left, then the tab **iPod**: the reason is under *Care*.
 
-- **It wants its list signed, and that can't be done for it yet** (classic, nano 3G / 4G): its FireWire ID isn't on it. Open the iPod in [Mixtape 0.24.1](https://github.com/Erik1028/Mixtape/releases/tag/v0.24.1) once and press **Read device ID** on its page: that asks the iPod for the ID and puts it there. Then start the new one again.
+- **It wants its list signed, but the ID that this needs isn't known** (classic, nano 3G / 4G): press **Ask it…** next to that. Mixtape asks the iPod for its ID, checks that it fits the song list, and keeps it in a small file on the iPod. This is new in 1.2 and wasn't tried on a real iPod yet: please [tell how it went](https://github.com/Erik1028/Mixtape/issues). If the iPod doesn't answer, open it in [Mixtape 0.24.1](https://github.com/Erik1028/Mixtape/releases/tag/v0.24.1) once and press **Read device ID** on its page; the new one finds the ID from then on.
 - **Its song list can't be signed** (nano 5G and later): Mixtape can't make that signature. The nano 5G and 6G keep their songs in another file, too, which Mixtape doesn't read yet: they can look empty or damaged.
 - **It runs Rockbox or Encore OS**: Mixtape hasn't written to those since 1.0; 0.24.1 does.
 - **It isn't known which iPod this is**: no model number is on it, which is common if it was only used with Windows. 0.24.1 writes to such an iPod if its list isn't signed. Please send its report (see below), too.
