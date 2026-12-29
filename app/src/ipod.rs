@@ -15,7 +15,8 @@ use mixtape_core::edit::Database;
 use mixtape_core::pictures::{Of, sizes};
 use mixtape_core::read::Library;
 use mixtape_core::sign::Scheme;
-use mixtape_core::{play_counts, put};
+use mixtape_core::put::{self, Said};
+use mixtape_core::play_counts;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -78,6 +79,8 @@ pub struct Facts {
     pub whose: String,
     /// By what it is, it can be written to; so a damaged list can be replaced.
     pub writable: bool,
+    /// It isn't written to because something about it isn't known, and it can be asked for that.
+    pub may_know: bool,
     /// How its list has to be signed.
     pub signature: &'static str,
     /// How old the lists are that were kept: from before the last change, and from before the first one.
@@ -286,6 +289,25 @@ fn eject(root: &Path) -> Result<(), String> {
     drives::eject(root)
 }
 
+/// Ask the iPod what it is, and keep that on it if its songs can be changed then.
+pub fn introduce(root: &Path) -> Result<(), String> {
+    if !drives::is_real(root) {
+        return Err(t("Only an iPod that is plugged in can be asked what it is").into());
+    }
+    introduce_by(root, &drives::says)
+}
+
+fn introduce_by(root: &Path, ask: &dyn Fn(&Path) -> Result<Said, String>) -> Result<(), String> {
+    if !may_write(root) {
+        return Err(t("This is a test: a real iPod is only read").into());
+    }
+    let bytes = space(root).map_or(0, |s| s.1);
+    let device = Device::find(root, bytes).ok_or(t("The iPod isn't there any more"))?;
+    let said = ask(root).map_err(|e| say!("The iPod doesn't say what it is: {}", e))?;
+    put::introduce(&device, bytes, &said).map_err(|e| e.to_string())?;
+    drives::settle(root)
+}
+
 /// When it was changed last.
 pub fn age(file: &Path) -> Option<i64> {
     let time = std::fs::metadata(file).and_then(|m| m.modified()).ok()?;
@@ -331,12 +353,15 @@ fn read(root: &Path, stamp: Vec<Stamp>) -> Option<Ipod> {
     let mut refuses = put::refusal(&device, &system);
     let locked = drives::is_locked(root);
     let writable = may_write(root) && !locked && put::may_go_back(&device, &system);
+    let may_know = may_write(root) && !locked && is_there && put::may_know(&device, &system);
     if !may_write(root) {
         refuses = Some(t("This is a test: a real iPod is only read").into());
     } else if locked {
         refuses = Some(t("This computer can only read this iPod: it was formatted by a Mac, or its drive has errors that have to be repaired first").into());
     } else if writable && kept != [None, None] && (refuses.is_some() || !is_there) {
         refuses = Some(t(if is_there { "This iPod's song list is damaged. “Go back…” on its page brings an earlier one back" } else { "This iPod's song list is gone. “Go back…” on its page brings an earlier one back" }).into());
+    } else if let Some(why) = refuses.as_mut().filter(|_| may_know) {
+        *why = say!("{}. “Ask it…” on its page may change that", why);
     } else if !is_there {
         refuses = refuses.or(Some(t("This iPod has no song list yet: it has to be set up in iTunes first").into()));
     }
@@ -355,6 +380,7 @@ fn read(root: &Path, stamp: Vec<Stamp>) -> Option<Ipod> {
             Scheme::Unknown => t("Not known"),
         },
         writable,
+        may_know,
         kept,
         skipped: vec![],
     };

@@ -2,10 +2,13 @@
 #![allow(unsafe_code)]
 
 use super::Sign;
-use crate::words::t;
+use crate::words::{say, t};
+use mixtape_core::put::Said;
+use std::mem::{offset_of, size_of};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Storage::IscsiDisc::{IOCTL_SCSI_PASS_THROUGH, SCSI_PASS_THROUGH};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FlushFileBuffers, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, OPEN_EXISTING, QueryDosDeviceW,
 };
@@ -49,13 +52,57 @@ pub fn all() -> Vec<PathBuf> {
     letters.filter(|d| matches!(unsafe { GetDriveTypeW(&HSTRING::from(d)) }, 2 | 3)).map(PathBuf::from).collect()
 }
 
-pub fn eject(root: &Path) -> Result<(), String> {
+/// The drive itself, and not a file on it. It has to be closed again.
+fn open(root: &Path) -> Result<HANDLE, String> {
     let letter: String = root.to_string_lossy().chars().take(2).collect();
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    // SAFETY: the name outlives the call.
+    unsafe { CreateFileW(&HSTRING::from(format!(r"\\.\{letter}")), (GENERIC_READ | GENERIC_WRITE).0, share, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }.map_err(|e| e.message())
+}
+
+/// A question to the drive, and room for its answer.
+#[repr(C)]
+struct Question {
+    pass: SCSI_PASS_THROUGH,
+    sense: [u8; 32],
+    data: [u8; 256],
+}
+
+/// One page of what the drive says about itself: "INQUIRY", which changes nothing on it.
+fn page(drive: HANDLE, target: u8, page: u8) -> Result<Vec<u8>, String> {
+    const MOST: u8 = 252;
+    let mut cdb = [0; 16];
+    cdb[..6].copy_from_slice(&[0x12, 1, page, 0, MOST, 0]);
+    let pass = SCSI_PASS_THROUGH {
+        Length: size_of::<SCSI_PASS_THROUGH>() as u16, TargetId: target, CdbLength: 6, SenseInfoLength: 32, DataIn: 1, DataTransferLength: MOST as u32, TimeOutValue: 5,
+        DataBufferOffset: offset_of!(Question, data), SenseInfoOffset: offset_of!(Question, sense) as u32, Cdb: cdb, ..Default::default()
+    };
+    let mut q = Question { pass, sense: [0; 32], data: [0; 256] };
+    let (at, size) = ((&raw mut q).cast(), size_of::<Question>() as u32);
+    // SAFETY: the question is there until the call is over, and the places and lengths in it are those of its own parts.
+    unsafe { DeviceIoControl(drive, IOCTL_SCSI_PASS_THROUGH, Some(at), size, Some(at.cast_const().cast_mut()), size, None, None) }.map_err(|e| e.message())?;
+    match q.pass.ScsiStatus {
+        // How long it is stands in its fourth byte.
+        0 => Ok(q.data[4..][..(q.data[3] as usize).min(MOST as usize - 4)].to_vec()),
+        status => Err(say!("it doesn't answer ({})", status)),
+    }
+}
+
+/// Ask the iPod what it is. Nothing on it is changed; but Windows lets only those ask who might write, too.
+pub fn says(root: &Path) -> Result<Said, String> {
+    let drive = open(root)?;
+    // One page says in which others the list is, up to the first zero.
+    let ask = |target| page(drive, target, 0xC0)?.into_iter().take_while(|p| *p != 0).map(|p| page(drive, target, p)).collect::<Result<Vec<_>, _>>();
+    let said = ask(0).or_else(|why| ask(1).map_err(|_| why));
+    // SAFETY: it was opened above, and nothing uses it any more.
+    let _ = unsafe { CloseHandle(drive) };
+    said.map(|pages| Said::List(pages.concat()))
+}
+
+pub fn eject(root: &Path) -> Result<(), String> {
+    let drive = open(root)?;
     // SAFETY: the handle is closed at the end, and the one byte that is passed outlives its call.
     unsafe {
-        let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
-        let drive = CreateFileW(&HSTRING::from(format!(r"\\.\{letter}")), (GENERIC_READ | GENERIC_WRITE).0, share, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None);
-        let drive: HANDLE = drive.map_err(|e| e.message())?;
         let does = |what: u32| DeviceIoControl(drive, what, None, 0, None, 0, None, None);
         let _ = FlushFileBuffers(drive);
         // Something may hold it for a moment: the player, or a virus scanner.

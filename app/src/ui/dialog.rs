@@ -27,6 +27,8 @@ pub(super) enum What {
     AddFolders(Vec<PathBuf>),
     /// Covers or lyrics for all songs of the iPod there.
     Renew(Kind),
+    /// What the iPod is.
+    Ask,
     /// The number of the application on Discord.
     Discord,
     /// Another key for phones.
@@ -126,7 +128,7 @@ impl Dialog {
 
     /// Only what takes long is explained in more than one line. About as many letters go into one.
     fn note_lines(&self) -> usize {
-        if matches!(self.what, What::Renew(_)) { self.note.chars().count().div_ceil(60) } else { 1 }
+        if matches!(self.what, What::Renew(_) | What::Ask) { self.note.chars().count().div_ceil(60) } else { 1 }
     }
 
     fn for_songs(root: PathBuf, songs: Vec<Arc<Track>>) -> Dialog {
@@ -160,7 +162,7 @@ impl Dialog {
     fn is_ready(&self) -> bool {
         match &self.what {
             What::NewList(_) | What::Rename(_) => !self.lines[0].field.text().trim().is_empty(),
-            What::Delete(_) | What::DeleteSongs(_) | What::DeletePhotos(_) | What::AddMore(..) | What::AddFolders(_) | What::Renew(_) | What::NewLink | What::Picture(..) | What::Notes(_) | What::NoteOut(..) => true,
+            What::Delete(_) | What::DeleteSongs(_) | What::DeletePhotos(_) | What::AddMore(..) | What::AddFolders(_) | What::Renew(_) | What::Ask | What::NewLink | What::Picture(..) | What::Notes(_) | What::NoteOut(..) => true,
             // Its address has it in it, too; and it can be taken out.
             What::Discord => Some(self.lines[0].field.text().trim()).is_some_and(|t| t.is_empty() || t.contains(|c: char| c.is_ascii_digit())),
             What::Looking(..) => false,
@@ -184,7 +186,7 @@ impl Dialog {
             What::Delete(which) => Some(Change::Delete(which)),
             What::DeleteSongs(songs) => Some(Change::DeleteSongs(songs)),
             What::DeletePhotos(photos) => Some(Change::DeletePhotos(photos)),
-            What::AddMore(..) | What::AddFolders(_) | What::Renew(_) | What::Discord | What::NewLink | What::Picture(..) | What::Looking(..) | What::Cure(_) | What::Tidy(..) | What::Back(_) | What::Notes(_) | What::Note(..) | What::NoteOut(..) => None,
+            What::AddMore(..) | What::AddFolders(_) | What::Renew(_) | What::Ask | What::Discord | What::NewLink | What::Picture(..) | What::Looking(..) | What::Cure(_) | What::Tidy(..) | What::Back(_) | What::Notes(_) | What::Note(..) | What::NoteOut(..) => None,
             What::Smart => self.rules.and_then(|r| r.change(&self.lines)),
             What::Edit(songs) => {
                 let of = |name: &str| self.lines.iter().find(|l| l.name == name).and_then(Line::changed);
@@ -655,6 +657,8 @@ impl Ui {
         match d.what {
             What::Notes(_) => return,
             What::Note(..) | What::NoteOut(..) => return self.finish_note(d, acts),
+            // This is what it is for: that it can be changed.
+            What::Ask => return if let Some(root) = d.place { self.wait_for(root, Care::Ask, None, acts) },
             // It is kept here, whatever goes on with the iPod.
             What::Picture(list, which) => return self.set_picture(&d.place, list.0, which, acts),
             _ => {}

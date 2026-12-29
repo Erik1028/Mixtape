@@ -196,11 +196,19 @@ pub struct Device {
 impl Device {
     /// The iPod at a drive's root (or in a folder that looks like one); None if there is none.
     pub fn find(root: &Path, drive_bytes: u64) -> Option<Device> {
+        Device::find_with(root, drive_bytes, None)
+    }
+
+    /// As it would be if this file, by its name in the folder "Device", said this.
+    pub(crate) fn find_with(root: &Path, drive_bytes: u64, instead: Option<(&str, &[u8])>) -> Option<Device> {
         let control = root.join("iPod_Control");
         if !control.is_dir() {
             return None;
         }
-        let read = |name: &str| fs::read(control.join("Device").join(name)).ok();
+        let read = |name: &str| match instead {
+            Some((other, bytes)) if other == name => Some(bytes.to_vec()),
+            _ => fs::read(control.join("Device").join(name)).ok(),
+        };
         let info = read("SysInfo").map(|f| sysinfo::text(&f)).unwrap_or_default();
         let more = read("SysInfoExtended").and_then(|f| sysinfo::plist(&f)).unwrap_or_default();
         let text = |values: &Values, key: &str| values.get(key).filter(|v| !v.is_empty()).cloned();

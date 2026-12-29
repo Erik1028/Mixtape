@@ -112,6 +112,16 @@ fn swap_in(new: &Path, database: &Path) -> Result<()> {
     settle(database)
 }
 
+/// A small file that has no copies: it is there as a whole, or as it was before.
+pub fn write_plain(file: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let new = file.with_extension("tmp");
+    put(&new, bytes).inspect_err(|_| drop(fs::remove_file(&new)))?;
+    swap_in(&new, file)
+}
+
 /// A file that was given its name just now: also the name is to be on the drive, not only on its way there. Windows does
 /// that by itself with drives that can be pulled out.
 pub fn settle(file: &Path) -> Result<()> {

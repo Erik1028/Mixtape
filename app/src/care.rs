@@ -21,9 +21,13 @@ pub enum Care {
     /// A note, as it was if it isn't new, and its name and text now.
     Note(Option<Note>, String, String),
     NoteOut(Note),
+    /// Ask it what it is.
+    Ask,
 }
 
 pub enum Seen {
+    /// It is known now what the iPod is.
+    Known,
     Found(Found),
     /// And the songs that it is about.
     Tidy(Vec<Fix>, Vec<Track>),
@@ -52,6 +56,7 @@ pub fn care(root: &Path, what: Care) -> Result<Seen, String> {
             let tracks = library(&device()?)?.tracks;
             return Ok(Seen::Tidy(tidy::plan(&tracks), tracks));
         }
+        Care::Ask => return ipod::introduce(root).map(|()| Seen::Known),
         Care::Notes => {}
         Care::Note(was, name, text) => notes::write(root, was.as_ref(), &name, &text).map_err(|e| say!("The note can't be written: {}", e))?,
         Care::NoteOut(note) => notes::delete(root, &note).map_err(|e| say!("The note can't be deleted: {}", e))?,

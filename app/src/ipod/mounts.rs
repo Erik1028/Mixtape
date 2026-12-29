@@ -4,6 +4,7 @@
 use super::Sign;
 use crate::outside::program;
 use crate::words::t;
+use mixtape_core::put::Said;
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -109,6 +110,17 @@ fn udisks(what: &[&str], device: &Path) -> Result<(), String> {
     let done = program("udisksctl").args(what).arg(device).env("LC_ALL", "C").stdin(Stdio::null()).output();
     let done = done.map_err(|e| e.to_string())?;
     if done.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&done.stderr).trim().to_string()) }
+}
+
+/// Ask the iPod what it is. The whole list may only be asked for by an administrator; but its number on the cable is
+/// what is missing: the FireWire GUID.
+pub fn says(root: &Path) -> Result<Said, String> {
+    let mount = mounts().into_iter().find(|m| m.place == root).ok_or(t("it isn't there any more"))?;
+    let place = std::fs::canonicalize(Path::new("/sys/class/block").join(mount.device.file_name().unwrap_or_default())).map_err(|e| e.to_string())?;
+    let read = |folder: &Path, name: &str| std::fs::read_to_string(folder.join(name)).unwrap_or_default().trim().to_string();
+    let number = place.ancestors().find(|f| read(f, "idVendor") == "05ac").map(|f| read(f, "serial"));
+    let guid = number.and_then(|n| Some(n.get(..16)?.to_ascii_uppercase())).filter(|n| n.bytes().all(|b| b.is_ascii_hexdigit()));
+    guid.map(Said::Guid).ok_or(t("it doesn't say its ID").into())
 }
 
 pub fn eject(root: &Path) -> Result<(), String> {

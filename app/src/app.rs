@@ -2005,6 +2005,9 @@ impl ApplicationHandler<Msg> for App {
                     // Closing it now, nobody would read why, and what was written would be lost.
                     self.closing &= seen.is_ok();
                 }
+                if matches!(seen, Ok(care::Seen::Known)) {
+                    let _ = self.ask.send(Ask::Written(root.clone()));
+                }
                 self.ui.told(&root, &what, seen);
                 self.dirty = Dirty::All;
                 if self.closing && !self.is_busy() {
@@ -2449,7 +2452,7 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
         }
         "home" => ui.show(View::Home),
         "heard" => if ipods_shown { ui.open_page(View::Heard) } else { ui.show(View::Heard) },
-        "ipod" | "ipod-end" | "doctor" | "doctor-more" | "tidy" | "notes" | "note" | "back" | "renew" | "renew-words" => {
+        "ipod" | "ipod-end" | "doctor" | "doctor-more" | "tidy" | "notes" | "note" | "back" | "renew" | "renew-words" | "ask-id" => {
             ui.open_page(View::Device);
             let (care, place) = match page {
                 "doctor" | "doctor-more" => (Some(Care::Check), 0),
@@ -2460,6 +2463,9 @@ pub fn render(settings: &Settings, data: &Path, ipods: &[PathBuf], file: &Path, 
             };
             if let (true, Some(root)) = (page.starts_with("renew"), ui.root()) {
                 ui.ask_renew(root, if page == "renew" { Kind::Covers } else { Kind::Words });
+            }
+            if let (true, Some(root)) = (page == "ask-id", ui.root()) {
+                ui.ask_what_it_is(root);
             }
             if page == "ipod-end" {
                 ui.key(Key::End, &mut acts);

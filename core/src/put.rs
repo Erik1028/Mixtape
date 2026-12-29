@@ -53,9 +53,57 @@ pub fn refusal(device: &Device, system: &System) -> Option<String> {
         // The later ones want it signed: if it isn't, something is wrong already.
         (_, Scheme::None, _) if matches!(device.generation, Fourth | Photo | Mini1 | Mini2 | Video | Nano1 | Nano2) => return None,
         (_, Scheme::Hash58, Some(true)) if !matches!(device.generation, Nano5 | Nano6 | Nano7) => return None,
+        (_, Scheme::Hash58, None) if device.guid.is_none() => crate::say!("This {} wants its list signed, but the ID that this needs isn't known", model),
         // It would show no songs at all afterwards.
         (_, Scheme::None | Scheme::Hash58, _) if !matches!(device.generation, Nano5 | Nano6 | Nano7) => crate::say!("This {} wants its list signed, and that can't be done for it yet", model),
         _ => crate::say!("The song list of an {} can't be signed, so nothing is written to it", model),
+    })
+}
+
+/// What an iPod says when it is asked what it is, over its cable.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Said {
+    /// The property list that iTunes asks for, too, and keeps as "SysInfoExtended".
+    List(Vec<u8>),
+    /// Only its FireWire GUID.
+    Guid(String),
+}
+
+/// Nothing is written to it only because it isn't known well enough: it may know better itself.
+pub fn may_know(device: &Device, system: &System) -> bool {
+    let has_no_id = device.scheme == Scheme::Hash58 && device.guid.is_none();
+    *system == System::Apple && (device.generation == Generation::Unknown || has_no_id) && refusal(device, system).is_some()
+}
+
+/// Keep on the iPod what it said, if its songs can be changed with that. If not, nothing is written.
+pub fn introduce(device: &Device, drive_bytes: u64, said: &Said) -> Result<Device> {
+    let folder = device.root.join("iPod_Control").join("Device");
+    let (name, bytes) = match said {
+        Said::List(list) => ("SysInfoExtended", list.clone()),
+        Said::Guid(guid) => {
+            // One more line after those that are there.
+            let mut lines = fs::read(folder.join("SysInfo")).unwrap_or_default();
+            lines.truncate(lines.iter().rposition(|b| !b.is_ascii_whitespace() && *b != 0).map_or(0, |i| i + 1));
+            if !lines.is_empty() {
+                lines.push(b'\n');
+            }
+            lines.extend(format!("FirewireGuid: 0x{guid}\n").bytes());
+            ("SysInfo", lines)
+        }
+    };
+    let find = |instead| Device::find_with(&device.root, drive_bytes, instead).ok_or_else(|| Error::Refused(words::t("The iPod isn't there any more").into()));
+    let system = System::find(&device.root);
+    let known = find(Some((name, &bytes)))?;
+    if known.signature_matches == Some(false) {
+        return Err(Error::Refused(words::t("The ID that the iPod says doesn't fit its song list, so nothing was written to it").into()));
+    }
+    if let Some(why) = refusal(&known, &system) {
+        return Err(Error::Refused(crate::say!("What the iPod says doesn't help: {}", why)));
+    }
+    safe_write::write_plain(&folder.join(name), &bytes)?;
+    find(None).and_then(|now| match refusal(&now, &system) {
+        None => Ok(now),
+        Some(why) => Err(Error::NotVerified(why)),
     })
 }
 

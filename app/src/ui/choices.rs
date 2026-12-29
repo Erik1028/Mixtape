@@ -239,13 +239,14 @@ impl Ui {
     }
 
     /// `before`: what comes back if it fails.
-    fn wait_for(&mut self, root: PathBuf, care: Care, before: Option<Box<Dialog>>, acts: &mut Vec<Act>) {
+    pub(super) fn wait_for(&mut self, root: PathBuf, care: Care, before: Option<Box<Dialog>>, acts: &mut Vec<Act>) {
         let title = match care {
             Care::Check => t("Looking through the iPod…"),
             Care::Tidy => t("Looking at the tags…"),
             Care::Notes => t("Reading the notes…"),
             Care::Note(..) => t("Writing the note…"),
             Care::NoteOut(_) => t("Deleting the note…"),
+            Care::Ask => t("Asking the iPod…"),
         };
         self.dialog = Some(Dialog::new(Some(root.clone()), What::Looking(care.clone(), Instant::now(), before), title, ""));
         acts.push(Act::Care(root, care));
@@ -273,6 +274,10 @@ impl Ui {
             }
             // It has gone meanwhile; what was written isn't lost for that.
             (_, None) => before.map(|b| *b).filter(|b| matches!(b.what, What::Note(..))),
+            (Ok(Seen::Known), Some(ipod)) => {
+                self.say(say!("“{}” has said what it is: songs can be put on it now", ipod.name));
+                None
+            }
             (Ok(Seen::Found(found)), Some(ipod)) => Some(Dialog::of_found(place, found, &ipod)),
             (Ok(Seen::Tidy(fixes, tracks)), _) => Some(Dialog::of_tidy(place, fixes, tracks)),
             (Ok(Seen::Notes(notes)), Some(ipod)) => Some(Dialog { whose: Some(ipod.facts.whose.clone()), ..Dialog::of_notes(place, notes) }),

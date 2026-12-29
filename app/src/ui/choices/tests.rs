@@ -489,3 +489,27 @@ fn everything_has_its_place_in_any_window() {
         paint(&mut ui);
     }
 }
+
+#[test]
+fn an_ipod_is_asked_what_it_is() {
+    let mut ui = Ui::new(1.0, (1180.0, 720.0), (1, false));
+    let mut ipod = device("X:/");
+    ui.set_ipods(vec![Arc::new(ipod.clone())]);
+    ui.show_ipod(0);
+    ui.open_page(View::Device);
+    assert!((0..12).filter_map(|i| ui.does(i)).all(|d| d != Does::Ask));
+    // One that isn't known well enough: the button is at the line that says why it isn't written to.
+    (ipod.refuses, ipod.facts.may_know) = (Some("It isn't known".into()), true);
+    ui.set_ipods(vec![Arc::new(ipod)]);
+    assert_eq!(ui.does(0), Some(Does::Ask));
+    let is_waiting = |ui: &Ui| matches!(&ui.dialog, Some(d) if matches!(d.what, What::Looking(Care::Ask, ..)));
+    for told in [Ok(Seen::Known), Err("no".into())] {
+        assert!(does(&mut ui, Does::Ask).is_empty() && matches!(&ui.dialog, Some(d) if matches!(d.what, What::Ask)));
+        // Though nothing may be written to it.
+        assert!(matches!(&press(&mut ui, &[Key::Enter])[..], [Act::Care(r, Care::Ask)] if *r == root()) && is_waiting(&ui));
+        ui.told(&root(), &Care::Ask, told);
+        assert!(ui.dialog.is_none());
+    }
+    does(&mut ui, Does::Ask);
+    assert!(press(&mut ui, &[Key::Escape]).is_empty() && ui.dialog.is_none());
+}

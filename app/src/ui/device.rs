@@ -26,6 +26,7 @@ struct Row {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Does {
+    Ask,
     Check,
     Tidy,
     Covers,
@@ -96,7 +97,7 @@ impl Ui {
         };
         let mut rows = vec![];
         if let Some(why) = ipod.trouble.as_ref().or(ipod.refuses.as_ref()) {
-            rows.push(Row { name: t("Its songs can't be changed here"), note: why.clone(), warns: true, does: None, off: false });
+            rows.push(Row { name: t("Its songs can't be changed here"), note: why.clone(), warns: true, does: facts.may_know.then(|| (Does::Ask, t("Ask it…"))), off: false });
         }
         rows.extend([
             row(t("Library Doctor"), t("Looks for songs without a file, songs that are there twice, and files that belong to no song."), (Does::Check, t("Check…")), broken),
@@ -146,6 +147,7 @@ impl Ui {
     pub(super) fn do_care(&mut self, does: Does, acts: &mut Vec<Act>) {
         let Some(root) = self.ipod().map(|i| i.root.clone()) else { return };
         match does {
+            Does::Ask => self.ask_what_it_is(root),
             Does::Check => self.look_at(Care::Check, acts),
             Does::Tidy => self.look_at(Care::Tidy, acts),
             Does::Covers => self.ask_renew(root, Kind::Covers),
@@ -155,6 +157,15 @@ impl Ui {
             Does::Show => acts.push(Act::Explore(root)),
             Does::Report => acts.push(Act::Report(root)),
         }
+    }
+
+    /// It gets a new file.
+    pub fn ask_what_it_is(&mut self, root: PathBuf) {
+        if let Some(why) = self.is_written(&root) {
+            return self.say(why);
+        }
+        let note = t("Mixtape asks the iPod for its ID, as iTunes does. If its songs can be changed with that, what it says is kept in a small file on it. Nothing else on it is changed.");
+        self.dialog = Some(Dialog { note: note.into(), ..Dialog::new(Some(root), What::Ask, t("Ask the iPod what it is?"), t("Ask")) });
     }
 
     /// It takes a while, and all songs get something.

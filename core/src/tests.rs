@@ -641,3 +641,58 @@ fn walk(folder: &Path) -> Vec<PathBuf> {
     all.sort();
     all
 }
+
+#[test]
+fn what_an_ipod_says_when_it_is_asked() {
+    use put::Said;
+    let folder = Folder::new("ask");
+    let guid = "000A270013579BDF";
+    let mut db = database();
+    sign::sign(&mut db, Scheme::Hash58, Some(guid)).unwrap();
+    let list = |guid: &str| Said::List(format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>FireWireGUID</key><string>{guid}</string><key>FamilyID</key><integer>11</integer><key>DBVersion</key><integer>3</integer></dict></plist>").into_bytes());
+    let apple = System::Apple;
+    let known = |root: &std::path::Path| Device::find(root, 0).unwrap();
+    let files = |root: &std::path::Path| {
+        let mut all: Vec<_> = fs::read_dir(root.join("iPod_Control/Device")).unwrap().flatten().map(|f| (f.file_name().into_string().unwrap(), fs::read(f.path()).unwrap())).collect();
+        all.sort();
+        all
+    };
+
+    // It is known what it is, but not its ID; as a whole list, or only the ID.
+    let info = "ModelNumStr: xMB562LL/A\n\0\0";
+    for said in [list(guid), Said::Guid(guid.into())] {
+        let root = ipod(&folder, info, &db);
+        let device = known(&root);
+        assert!(put::may_know(&device, &apple) && !put::may_know(&device, &System::Rockbox(None)) && put::refusal(&device, &apple).is_some());
+        let before = files(&root);
+        // Another one's ID, and what says nothing: nothing is written.
+        let nonsense = Said::List(b"<plist><dict><key>Fire".to_vec());
+        for other in [list("000A270099999999"), Said::Guid("000A270099999999".into()), nonsense, Said::List(vec![])] {
+            assert!(matches!(put::introduce(&device, 0, &other), Err(Error::Refused(_))));
+        }
+        assert_eq!(files(&root), before);
+        let now = put::introduce(&device, 0, &said).unwrap();
+        assert_eq!((now.guid.as_deref(), now.signature_matches, put::refusal(&now, &apple)), (Some(guid), Some(true), None));
+        // As it is found the next time; and there is nothing more to ask.
+        let again = known(&root);
+        assert!(again.signature_matches == Some(true) && again.model_number.as_deref() == Some("xMB562LL/A") && !put::may_know(&again, &apple));
+        let after = files(&root);
+        match &said {
+            Said::List(list) => assert!(after.len() == 2 && after[0] == before[0] && after[1] == ("SysInfoExtended".into(), list.clone())),
+            Said::Guid(_) => assert_eq!(after, [("SysInfo".to_string(), format!("ModelNumStr: xMB562LL/A\nFirewireGuid: 0x{guid}\n").into_bytes())]),
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    // One that nothing is known of: the list says that, too.
+    let root = ipod(&folder, "", &db);
+    let device = known(&root);
+    assert!(device.generation == Generation::Unknown && put::may_know(&device, &apple));
+    let now = put::introduce(&device, 0, &list(guid)).unwrap();
+    assert!(now.generation != Generation::Unknown && now.known_by == Some("FamilyID") && put::refusal(&now, &apple).is_none(), "{now:?}");
+
+    // One that is written to already, and one that can't be in any case, aren't asked.
+    for number in ["MA446LL/A", "MC027"] {
+        assert!(!put::may_know(&known(&ipod(&folder, &format!("ModelNumStr: {number}\n"), &database())), &apple), "{number}");
+    }
+}
